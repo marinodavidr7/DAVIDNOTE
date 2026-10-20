@@ -1,4 +1,4 @@
-﻿import jsPDF from 'jspdf';
+import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Movimiento } from '../types';
 import { formatoMoneda, obtenerQuincenaActual } from './paymentCycle';
@@ -894,3 +894,339 @@ export function generarHistorialCompletoClientePDF(
   const safeNombre = String(cliente.nombre || 'Cliente').replace(/[^a-zA-Z0-9]/g, '_');
   doc.save(`Historial_Detallado_${safeNombre}_${new Date().toISOString().split('T')[0]}.pdf`);
 }
+
+/**
+ * Genera y descarga un PDF con el resumen detallado de movimientos de TODO el mes actual,
+ * incluyendo totales de fiados y abonos, balance neto, y formato optimizado para impresión (A4).
+ */
+export function generarResumenMensualPDF(
+  movimientosFuente?: Movimiento[],
+  opciones?: {
+    fechaReferencia?: Date;
+    tituloPersonalizado?: string;
+  }
+): void {
+  const ref = opciones?.fechaReferencia || new Date();
+  const anio = ref.getFullYear();
+  const mesIndex = ref.getMonth(); // 0-11
+  const meses = [
+    'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+    'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+  ];
+  const nombreMes = meses[mesIndex];
+  const ultimoDiaNum = new Date(anio, mesIndex + 1, 0).getDate();
+  const periodoTexto = `01 al ${ultimoDiaNum} de ${nombreMes} de ${anio}`;
+
+  const datosColmado = store.getDatosColmado();
+
+  // Obtener movimientos base
+  const listaBase = (movimientosFuente && movimientosFuente.length > 0)
+    ? movimientosFuente
+    : store.getHistorialAdmin();
+
+  // Filtrar movimientos pertenecientes al mes actual
+  let movsMes = listaBase.filter(m => {
+    if (!m.fechaHora) return false;
+    const f = new Date(m.fechaHora);
+    return f.getFullYear() === anio && f.getMonth() === mesIndex;
+  });
+
+  // Si no hay registrados con esa fecha específica pero hay historial general disponible,
+  // se muestran los movimientos disponibles para no entregar una hoja vacía
+  let avisoPeriodo = '';
+  if (movsMes.length === 0 && listaBase.length > 0) {
+    movsMes = [...listaBase];
+    avisoPeriodo = ' (Movimientos disponibles del período)';
+  }
+
+  // Ordenar cronológicamente (del 1ro al último del mes) para secuencia contable clara
+  movsMes = [...movsMes].sort((a, b) => new Date(a.fechaHora).getTime() - new Date(b.fechaHora).getTime());
+
+  // Métricas financieras
+  const totalFiados = movsMes.filter(m => m.tipo === 'Fiado').reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+  const totalAbonos = movsMes.filter(m => m.tipo === 'Abono').reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+  const cantFiados = movsMes.filter(m => m.tipo === 'Fiado').length;
+  const cantAbonos = movsMes.filter(m => m.tipo === 'Abono').length;
+  const balanceNeto = totalFiados - totalAbonos;
+  const clientesSet = new Set(movsMes.map(m => m.idCliente));
+  const cantClientes = clientesSet.size;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4'
+  });
+
+  const pageWidth = 210;
+  const marginX = 14;
+  const contentWidth = pageWidth - (marginX * 2); // 182mm
+
+  // ================= ENCABEZADO OPTIMIZADO PARA IMPRESIÓN =================
+  // Banda institucional superior #1e3a8a
+  doc.setFillColor(30, 58, 138);
+  doc.rect(0, 0, pageWidth, 32, 'F');
+
+  // Nombre del Colmado
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text((datosColmado.nombre || 'SÚPER COLMADO DAVID').toUpperCase(), marginX, 11);
+
+  // Título del Reporte
+  doc.setFontSize(10.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(250, 204, 21); // Amarillo dorado
+  doc.text(
+    opciones?.tituloPersonalizado || `RESUMEN DE MOVIMIENTOS · MES DE ${nombreMes.toUpperCase()} ${anio}`,
+    marginX,
+    18
+  );
+
+  // Datos fiscales y de contacto
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(219, 234, 254);
+  const detallesHeader = [
+    datosColmado.rnc ? `RNC: ${datosColmado.rnc}` : '',
+    datosColmado.telefono ? `Tel: ${datosColmado.telefono}` : '',
+    datosColmado.whatsapp ? `WhatsApp: ${datosColmado.whatsapp}` : '',
+    datosColmado.direccion ? datosColmado.direccion.substring(0, 48) : ''
+  ].filter(Boolean).join(' · ');
+  doc.text(detallesHeader, marginX, 23);
+
+  const fechaImpresion = new Date().toLocaleDateString('es-DO', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+  doc.text(`Período: ${periodoTexto}${avisoPeriodo} · Emisión: ${fechaImpresion}`, marginX, 28);
+
+  // ================= TARJETAS RESUMEN DE TOTALES (KPIS) =================
+  const yKpi = 36;
+  const cardH = 17;
+  const cardGap = 3.3;
+  const cardW = (contentWidth - (cardGap * 3)) / 4; // ~43mm
+
+  // Tarjeta 1: Total Fiados (+)
+  doc.setFillColor(254, 242, 242);
+  doc.setDrawColor(252, 165, 165);
+  doc.roundedRect(marginX, yKpi, cardW, cardH, 2, 2, 'FD');
+  doc.setFontSize(6.8);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(185, 28, 28);
+  doc.text('TOTAL EN FIADOS (+)', marginX + 3, yKpi + 4.5);
+  doc.setFontSize(10.5);
+  doc.text(formatoMoneda(totalFiados), marginX + 3, yKpi + 10.5);
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(127, 29, 29);
+  doc.text(`${cantFiados} compras / fiados`, marginX + 3, yKpi + 14.5);
+
+  // Tarjeta 2: Total Abonos (-)
+  const xCard2 = marginX + cardW + cardGap;
+  doc.setFillColor(240, 253, 244);
+  doc.setDrawColor(134, 239, 172);
+  doc.roundedRect(xCard2, yKpi, cardW, cardH, 2, 2, 'FD');
+  doc.setFontSize(6.8);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(4, 120, 87);
+  doc.text('TOTAL EN ABONOS (-)', xCard2 + 3, yKpi + 4.5);
+  doc.setFontSize(10.5);
+  doc.text(formatoMoneda(totalAbonos), xCard2 + 3, yKpi + 10.5);
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(6, 95, 70);
+  doc.text(`${cantAbonos} abonos cobrados`, xCard2 + 3, yKpi + 14.5);
+
+  // Tarjeta 3: Balance Neto del Mes
+  const xCard3 = xCard2 + cardW + cardGap;
+  const esAumentoCartera = balanceNeto > 0;
+  if (esAumentoCartera) {
+    doc.setFillColor(255, 251, 235);
+    doc.setDrawColor(252, 211, 77);
+  } else {
+    doc.setFillColor(240, 249, 255);
+    doc.setDrawColor(147, 197, 253);
+  }
+  doc.roundedRect(xCard3, yKpi, cardW, cardH, 2, 2, 'FD');
+  doc.setFontSize(6.8);
+  doc.setFont('helvetica', 'bold');
+  if (esAumentoCartera) {
+    doc.setTextColor(180, 83, 9);
+  } else {
+    doc.setTextColor(30, 64, 175);
+  }
+  doc.text('BALANCE NETO DEL MES', xCard3 + 3, yKpi + 4.5);
+  doc.setFontSize(10.5);
+  doc.text(formatoMoneda(Math.abs(balanceNeto)), xCard3 + 3, yKpi + 10.5);
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(100, 116, 139);
+  doc.text(esAumentoCartera ? '↑ Fiado > Cobrado' : '↓ Cobrado > Fiado', xCard3 + 3, yKpi + 14.5);
+
+  // Tarjeta 4: Resumen de Operaciones
+  const xCard4 = xCard3 + cardW + cardGap;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(xCard4, yKpi, cardW, cardH, 2, 2, 'FD');
+  doc.setFontSize(6.8);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(71, 85, 105);
+  doc.text('REGISTROS Y CLIENTES', xCard4 + 3, yKpi + 4.5);
+  doc.setFontSize(10.5);
+  doc.text(`${movsMes.length} operaciones`, xCard4 + 3, yKpi + 10.5);
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(100, 116, 139);
+  doc.text(`${cantClientes} clientes activos`, xCard4 + 3, yKpi + 14.5);
+
+  // ================= TABLA DE MOVIMIENTOS DETALLADA =================
+  const tablaDatos = movsMes.map(m => {
+    const esFiado = m.tipo === 'Fiado';
+    const fecha = m.fechaHora ? new Date(m.fechaHora) : null;
+    const fechaFmt = fecha
+      ? `${fecha.getDate().toString().padStart(2, '0')}/${(fecha.getMonth() + 1).toString().padStart(2, '0')} ${fecha.getHours().toString().padStart(2, '0')}:${fecha.getMinutes().toString().padStart(2, '0')}`
+      : (m.fechaTexto || '-');
+    const clienteStr = m.nombreCliente || 'Cliente';
+    const quien = (m.autorizadoNombre && m.autorizadoNombre !== '-')
+      ? `${m.autorizadoNombre} (${m.autorizadoParentesco || 'Aut.'})`
+      : 'Titular';
+    const obs = m.observaciones || (esFiado ? 'Compra a crédito' : 'Abono recibido');
+
+    return [
+      `#${m.idMov}`,
+      fechaFmt,
+      clienteStr,
+      quien,
+      obs,
+      esFiado ? formatoMoneda(m.monto) : '—',
+      !esFiado ? formatoMoneda(m.monto) : '—'
+    ];
+  });
+
+  autoTable(doc, {
+    startY: 57,
+    margin: { left: marginX, right: marginX, bottom: 20 },
+    head: [[
+      'No.',
+      'Fecha / Hora',
+      'Cliente Titular',
+      'Quién Retiró / Pagó',
+      'Detalle / Observaciones',
+      'Fiado (+)',
+      'Abono (-)'
+    ]],
+    body: tablaDatos.length > 0 ? tablaDatos : [
+      ['—', '—', 'No se registran movimientos en el mes seleccionado', '—', '—', '—', '—']
+    ],
+    foot: [
+      [
+        '',
+        '',
+        '',
+        '',
+        'TOTALES DEL MES:',
+        formatoMoneda(totalFiados),
+        formatoMoneda(totalAbonos)
+      ],
+      [
+        '',
+        '',
+        '',
+        '',
+        `BALANCE NETO (${nombreMes.toUpperCase()}):`,
+        formatoMoneda(balanceNeto),
+        esAumentoCartera ? 'Crédito Neto ↑' : 'Recuperación Neta ↓'
+      ]
+    ],
+    theme: 'grid',
+    showHead: 'everyPage',
+    headStyles: {
+      fillColor: [30, 58, 138],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8,
+      cellPadding: 2,
+      halign: 'left'
+    },
+    styles: {
+      fontSize: 7.5,
+      cellPadding: 2,
+      textColor: [30, 41, 59],
+      valign: 'middle',
+      lineColor: [226, 232, 240],
+      lineWidth: 0.1
+    },
+    columnStyles: {
+      0: { cellWidth: 12, halign: 'center', fontStyle: 'bold' },
+      1: { cellWidth: 26 },
+      2: { cellWidth: 38, fontStyle: 'bold' },
+      3: { cellWidth: 30 },
+      4: { cellWidth: 'auto' },
+      5: { cellWidth: 24, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
+      6: { cellWidth: 24, halign: 'right', fontStyle: 'bold', textColor: [4, 120, 87] }
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252]
+    },
+    footStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [30, 41, 59],
+      fontStyle: 'bold',
+      fontSize: 8,
+      cellPadding: 2.2
+    }
+  });
+
+  // Espacio para firmas en la última página
+  const lastY = (doc as any).lastAutoTable?.finalY || 200;
+  let firmaY = lastY + 12;
+  if (firmaY > 255) {
+    doc.addPage();
+    firmaY = 30;
+  }
+
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.3);
+
+  // Línea firma 1
+  doc.line(marginX + 8, firmaY + 12, marginX + 70, firmaY + 12);
+  doc.setFontSize(7.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(100, 116, 139);
+  doc.text('Elaborado y Revisado (Cajero / Admin)', marginX + 9, firmaY + 16);
+
+  // Línea firma 2
+  doc.line(pageWidth - marginX - 70, firmaY + 12, pageWidth - marginX - 8, firmaY + 12);
+  doc.text('Aprobado y Conforme (Propietario)', pageWidth - marginX - 69, firmaY + 16);
+
+  // Paginación y pie institucional en todas las páginas
+  const totalPages = (doc as any).internal.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(marginX, 286, pageWidth - marginX, 286);
+
+    doc.setFontSize(7);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `Página ${i} de ${totalPages} · Resumen Mensual de Movimientos · ${datosColmado.nombre} · Tel: ${datosColmado.telefono}`,
+      marginX,
+      290
+    );
+    doc.text(
+      `Documento Contable Interno · Sistema de Fiados`,
+      pageWidth - marginX,
+      290,
+      { align: 'right' }
+    );
+  }
+
+  const mesNum = String(mesIndex + 1).padStart(2, '0');
+  const nombreArchivo = `Resumen_Mensual_ColmadoDAVID_${anio}_${mesNum}.pdf`;
+  doc.save(nombreArchivo);
+}
+

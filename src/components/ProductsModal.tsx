@@ -134,7 +134,7 @@ export const ProductsModal: React.FC<ProductsModalProps> = ({
           </div>
         </div>
 
-        {/* Products Grid: grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 */}
+        {/* Products Grid: grid-cols-1 lg:grid-cols-3 xl:grid-cols-4 gap-4 */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1">
           {filtered.length === 0 ? (
             <div className="py-16 text-center text-slate-400">
@@ -143,7 +143,7 @@ export const ProductsModal: React.FC<ProductsModalProps> = ({
               <p className="text-xs text-slate-400 mt-1">Prueba con otro término de búsqueda</p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 grid-productos">
+            <div className="grid grid-cols-1 lg:grid-cols-3 xl:grid-cols-4 gap-4 grid-productos">
               {filtered.map(p => (
                 <div
                   key={p.id}

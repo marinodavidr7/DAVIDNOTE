@@ -222,7 +222,7 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
                   <Phone className="w-3.5 h-3.5" /> Canales de Contacto
                 </span>
                 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
                       Teléfono de Llamadas *
@@ -260,7 +260,7 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
                   <Clock className="w-3.5 h-3.5" /> Horarios de Servicio
                 </span>
                 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
                       Horario Diario *

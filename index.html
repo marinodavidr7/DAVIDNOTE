@@ -7,6 +7,7 @@
     <meta name="description" content="Sistema de gestión de fiados y clientes para Súper Colmado DAVID con soporte para Google Sheets y generación de APK / PWA móvil." />
     
     <!-- PWA / Mobile Meta Tags -->
+    <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#2563eb">
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -30,9 +31,13 @@
 
     <style id="responsive-fix">
 /* Evita desbordamiento horizontal */
-html, body {
+html {
   max-width: 100%;
   overflow-x: hidden;
+  box-sizing: border-box;
+}
+body {
+  max-width: 100%;
   box-sizing: border-box;
 }
 *, *::before, *::after {
@@ -45,7 +50,7 @@ html, body {
   display: flex;
   flex-direction: column;
   width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 /* Inputs y botones táctiles */
@@ -55,12 +60,20 @@ input, select, textarea, button {
 }
 
 /* Evitar desbordes de texto largo */
-h1, h2, h3, h4, p {
-  overflow-wrap: break-word;
+h1, h2, h3, h4, p, span {
+  word-break: break-word;
 }
     </style>
   </head>
-  <body class="bg-slate-900 text-slate-800 antialiased">
+  <body class="bg-slate-900 text-slate-800 antialiased select-none">
+    <!-- Pinta de NEGRO el area de la barra de navegacion del sistema Android
+         (botones Atras / Inicio / Recientes). Se dimensiona con el
+         safe-area-inset-bottom; en escritorio vale 0 y queda invisible. -->
+    <div
+      id="system-nav-blackout"
+      aria-hidden="true"
+      style="position:fixed;left:0;right:0;bottom:0;height:env(safe-area-inset-bottom);background:#000000;z-index:2147483647;pointer-events:none;"
+    ></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

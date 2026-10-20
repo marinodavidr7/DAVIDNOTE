@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import jsQR from 'jsqr';
 import { ClienteCalculado } from '../types';
+import { isNfcAvailable, startNfcRead, type NfcReader } from '../services/nfcService';
 
 interface ClientSearchScannerProps {
   clientes: ClienteCalculado[];
@@ -48,20 +49,19 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
   const [nfcSupported, setNfcSupported] = useState(false);
   const [nfcManualUid, setNfcManualUid] = useState('');
   const [nfcLastDetected, setNfcLastDetected] = useState<string | null>(null);
+  const nfcReaderRef = useRef<NfcReader | null>(null);
 
-  // Chequeo de soporte nativo Web NFC
+  // Chequeo de soporte nativo (APK Capacitor) o Web NFC
   useEffect(() => {
-    if (typeof window !== 'undefined' && 'NDEFReader' in window) {
-      setNfcSupported(true);
-    } else {
-      setNfcSupported(false);
-    }
+    setNfcSupported(isNfcAvailable());
   }, []);
 
   // Limpieza y activación al cambiar de modo
   useEffect(() => {
     if (activeMode !== 'qr') {
       stopCamera();
+    } else {
+      startCamera();
     }
     if (activeMode !== 'nfc') {
       stopNfc();
@@ -172,6 +172,7 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
           clean === `CLIENTE:${idStr}` ||
           clean.includes(`QR-${idStr}`) ||
           clean.includes(`CLIENTE-${idStr}`) ||
+          (c.codigoQR && clean.toLowerCase() === c.codigoQR.toLowerCase()) ||
           (telLimpio.length >= 7 && clean.includes(telLimpio)) ||
           clean.toLowerCase() === c.nombre.toLowerCase() ||
           (c.apodo && clean.toLowerCase() === c.apodo.toLowerCase())
@@ -215,46 +216,52 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // Lector Web NFC Real
+  // Lector NFC Real (Plugin nativo Capacitor en APK Android + Web NFC en navegador)
   const startNfc = async () => {
     setNfcError(null);
     setNfcReading(true);
 
-    if (typeof window !== 'undefined' && 'NDEFReader' in window) {
-      try {
-        const ndef = new (window as any).NDEFReader();
-        await ndef.scan();
-        ndef.addEventListener('reading', ({ message, serialNumber }: any) => {
-          try {
-            if (navigator.vibrate) navigator.vibrate([40, 80, 40]);
-          } catch {}
+    nfcReaderRef.current?.stop();
+    nfcReaderRef.current = null;
 
-          let tagPayload = serialNumber || '';
-          if (message && message.records) {
-            for (const record of message.records) {
-              const textDecoder = new TextDecoder(record.encoding || 'utf-8');
-              tagPayload += ' ' + textDecoder.decode(record.data);
-            }
+    if (isNfcAvailable()) {
+      try {
+        nfcReaderRef.current = await startNfcRead(
+          (uid, raw) => {
+            try {
+              if (navigator.vibrate) navigator.vibrate([40, 80, 40]);
+            } catch {}
+            const payload = [uid, raw].filter(Boolean).join(' ').trim();
+            setNfcLastDetected(payload || uid);
+            processDetectedNfc(payload || uid, uid);
+          },
+          (errMsg) => {
+            console.warn('Aviso escaneo NFC:', errMsg);
+            setNfcError(errMsg);
           }
-          setNfcLastDetected(tagPayload);
-          processDetectedNfc(tagPayload, serialNumber);
-        });
+        );
       } catch (err: any) {
-        console.warn('Error iniciando escaneo NFC nativo:', err);
-        setNfcError('No se pudo activar el sensor NFC. Puedes usar la simulación táctil a continuación.');
+        console.warn('Error iniciando escaneo NFC:', err);
       }
-    } else {
-      // Navegador sin API NDEFReader (ej. Desktop o Safari)
-      // Mantenemos activo el modo de lectura virtual
     }
   };
 
   const stopNfc = () => {
     setNfcReading(false);
+    nfcReaderRef.current?.stop();
+    nfcReaderRef.current = null;
   };
 
   // Procesar lectura NFC
   const processDetectedNfc = (payload: string, serialNumber?: string) => {
+    try {
+      localStorage.setItem('colma_nfc_broadcast', JSON.stringify({ payload, serialNumber, ts: Date.now() }));
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel('colma_nfc_channel');
+        bc.postMessage({ payload, serialNumber, ts: Date.now() });
+        bc.close();
+      }
+    } catch {}
     const cleanPayload = payload.trim().toLowerCase();
     const cleanSerial = (serialNumber || '').trim().toLowerCase();
     const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -308,8 +315,11 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
         <button
           type="button"
           onClick={() => {
-            onChangeMode('qr');
-            startCamera();
+            if (activeMode !== 'qr') {
+              onChangeMode('qr');
+            } else {
+              startCamera();
+            }
           }}
           className={`flex-1 min-h-[42px] py-2 px-1.5 sm:px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 min-w-0 touch-manipulation cursor-pointer ${
             activeMode === 'qr'
@@ -324,8 +334,11 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
         <button
           type="button"
           onClick={() => {
-            onChangeMode('nfc');
-            startNfc();
+            if (activeMode !== 'nfc') {
+              onChangeMode('nfc');
+            } else {
+              startNfc();
+            }
           }}
           className={`flex-1 min-h-[42px] py-2 px-1.5 sm:px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 min-w-0 touch-manipulation cursor-pointer ${
             activeMode === 'nfc'
@@ -343,19 +356,19 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
       {/* ============================================================ */}
       {activeMode === 'nombre' && (
         <div className="relative">
-          <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search className="w-4 h-4 sm:w-5 sm:h-5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={e => onSearchChange(e.target.value)}
             placeholder="Buscar por nombre, apodo o teléfono..."
-            className="w-full pl-11 pr-10 py-3.5 bg-white text-slate-900 rounded-2xl text-xs sm:text-sm font-medium border-2 border-slate-200 placeholder-slate-400 focus:outline-hidden focus:border-blue-600 shadow-2xs transition"
+            className="w-full pl-9 pr-8 py-3.5 bg-white text-slate-900 rounded-2xl text-xs sm:text-sm font-medium border-2 border-slate-200 placeholder-slate-400 focus:outline-hidden focus:border-blue-600 shadow-2xs transition"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
-              className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
             >
               <X className="w-4 h-4" />
             </button>
@@ -600,7 +613,7 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
               <span className="text-[10px] text-slate-400">Haz clic para probar</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1">
               {clientes.slice(0, 6).map(c => (
                 <button
                   key={c.id}

@@ -4,12 +4,15 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
+  // Build nativa (Capacitor/Android): se desactiva PWA/Service Worker.
+  // Usa `npm run build:native` (--mode capacitor) o CAPACITOR=1.
+  const isNative = mode === 'capacitor' || process.env.CAPACITOR === '1';
   return {
     plugins: [
       react(),
       tailwindcss(),
-      VitePWA({
+      ...(isNative ? [] : [VitePWA({
         registerType: 'autoUpdate',
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
@@ -45,6 +48,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
@@ -54,7 +58,7 @@ export default defineConfig(() => {
         devOptions: {
           enabled: false,
         },
-      }),
+      })]),
     ],
     resolve: {
       alias: {

@@ -77,25 +77,25 @@ export const TopDebtorsChart: React.FC<TopDebtorsChartProps> = ({
   return (
     <div className="bg-white rounded-3xl p-5 shadow-xs border border-slate-100 overflow-hidden">
       {/* Header del gráfico */}
-      <div className="flex items-center justify-between mb-2">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <div className="w-9 h-9 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
             <TrendingUp className="w-5 h-5" />
           </div>
-          <div>
-            <h3 className="font-extrabold text-sm text-slate-900 leading-tight">
+          <div className="min-w-0">
+            <h3 className="font-extrabold text-sm text-slate-900 leading-tight truncate">
               Top 5 Clientes con Mayor Deuda
             </h3>
-            <p className="text-[11px] text-slate-500 font-medium">
+            <p className="text-[11px] text-slate-500 font-medium truncate">
               Distribución de los mayores fiados pendientes
             </p>
           </div>
         </div>
-        <div className="text-right">
-          <span className="text-[10px] font-bold text-slate-400 block uppercase tracking-wider">
+        <div className="text-right shrink-0 whitespace-nowrap ml-2">
+          <span className="text-[10px] font-bold text-slate-400 block uppercase tracking-wider whitespace-nowrap">
             Total Top 5
           </span>
-          <span className="text-xs font-black text-red-600">
+          <span className="text-xs font-black text-red-600 whitespace-nowrap">
             {formatoMoneda(totalTop5)}
           </span>
         </div>
@@ -170,7 +170,8 @@ export const TopDebtorsChart: React.FC<TopDebtorsChartProps> = ({
             />
             <Bar
               dataKey="saldo"
-              radius={[6, 6, 0, 0]}
+              radius={[8, 8, 0, 0]}
+              maxBarSize={48}
               animationDuration={800}
             >
               {topClientes.map((entry, index) => (

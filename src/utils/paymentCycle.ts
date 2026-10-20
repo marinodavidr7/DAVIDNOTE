@@ -1,8 +1,9 @@
 import { EstadoPago, Movimiento } from '../types';
 
 export function parseDiasPago(diasPago?: string): number[] {
-  const dias = (diasPago || '15,30')
-    .toString()
+  const raw = (diasPago || '15,30').toString().trim();
+  const normalized = raw === '15.3' || raw === '15.30' ? '15,30' : raw.replace(/\./g, ',');
+  const dias = normalized
     .split(',')
     .map(d => parseInt(d.trim(), 10))
     .filter(d => !isNaN(d) && d >= 1 && d <= 31);

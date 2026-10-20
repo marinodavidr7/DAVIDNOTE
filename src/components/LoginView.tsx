@@ -138,7 +138,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       </div>
 
       {/* Columna del formulario */}
-      <div className="w-full flex-1 flex flex-col justify-between bg-white p-4 sm:p-6 lg:p-10">
+      <div className="w-full flex-1 flex flex-col justify-between bg-white p-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 lg:p-10">
         {/* Top Navigation Bar */}
         <div className="w-full max-w-md mx-auto flex items-center justify-end pt-1 pb-4">
           <button
@@ -206,7 +206,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 flex items-center justify-between">
                   <span>Número de Teléfono</span>
-                  <span className="text-[10px] text-blue-600 font-semibold normal-case">Registrado en colmado</span>
+                  <span className="text-[10px] text-blue-600 font-semibold normal-case">10 dígitos · 809, 829, 849</span>
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -214,13 +214,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   </div>
                   <input
                     type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
                     value={clientPhone}
-                    onChange={e => setClientPhone(e.target.value)}
-                    placeholder="829 555 0101"
+                    onChange={e => {
+                      const digitsOnly = e.target.value.replace(/[^0-9]/g, '').slice(0, 10);
+                      setClientPhone(digitsOnly);
+                    }}
+                    placeholder="8295550101"
                     className="w-full pl-10 pr-4 py-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-base font-semibold text-slate-800 placeholder-slate-400 focus:border-blue-600 focus:bg-white focus:outline-hidden transition"
                     required
                   />
                 </div>
+                {clientPhone && clientPhone.length >= 3 && !['809', '829', '849'].includes(clientPhone.slice(0, 3)) && (
+                  <p className="text-[11px] text-red-500 font-bold mt-1 pl-1">
+                    El teléfono debe iniciar con 809, 829 u 849.
+                  </p>
+                )}
+                {clientPhone && clientPhone.length > 0 && clientPhone.length < 10 && ['809', '829', '849'].includes(clientPhone.slice(0, 3)) && (
+                  <p className="text-[11px] text-amber-600 font-medium mt-1 pl-1">
+                    Faltan {10 - clientPhone.length} dígitos (10 dígitos en total).
+                  </p>
+                )}
               </div>
 
               <div>
@@ -301,7 +316,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     type="email"
                     value={adminEmail}
                     onChange={e => setAdminEmail(e.target.value)}
-                    placeholder="admin@colmado.com"
+                    placeholder="admin@demo.com"
                     className="w-full pl-10 pr-4 py-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-base font-semibold text-slate-800 placeholder-slate-400 focus:border-blue-600 focus:bg-white focus:outline-hidden transition"
                     required
                   />

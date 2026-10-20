@@ -48,20 +48,20 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
   };
 
   return (
-    <div className="mb-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-blue-950/80 via-slate-900 to-indigo-950/80 border border-blue-500/30 shadow-lg relative overflow-hidden animate-in fade-in slide-in-from-top-2 duration-300">
-      <div className="flex items-start sm:items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-3">
+    <div className="mb-4 p-3.5 sm:p-4 rounded-none lg:rounded-2xl bg-gradient-to-r from-blue-950/80 via-slate-900 to-indigo-950/80 border border-blue-500/30 shadow-lg relative overflow-hidden animate-in fade-in slide-in-from-top-2 duration-300">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex items-start lg:items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-blue-600/30 border border-blue-500/40 flex items-center justify-center text-blue-400 shrink-0">
             <Bell className="w-5 h-5 animate-bounce" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm font-bold text-white">
                 {rol === 'admin'
                   ? 'Activar Notificaciones Push del Colmado'
                   : 'Recibe Alertas de tus Consumos al Instante'}
               </span>
-              <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-600/30 text-blue-300 border border-blue-500/30">
+              <span className="shrink-0 whitespace-nowrap px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-600/30 text-blue-300 border border-blue-500/30">
                 Service Worker
               </span>
             </div>
@@ -73,7 +73,7 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 self-end lg:self-auto">
           <button
             onClick={handleEnable}
             className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-xl shadow-md transition flex items-center gap-1.5"

@@ -11,6 +11,23 @@ export interface DatosColmado {
   etiquetaCliente?: string; // Etiqueta/badge que se muestra al cliente (ej. "Cliente VIP", "Cliente Oro")
 }
 
+export interface CuentaCliente {
+  id?: string; // UUID en Supabase (undefined en modo local)
+  numeroCuenta: string;
+  tipo: 'Principal' | 'Secundaria' | 'Ahorro';
+  activa: boolean;
+  createdAt?: string;
+}
+
+export interface IdentificadorCliente {
+  id?: string; // UUID en Supabase
+  tipo: 'QR' | 'NFC' | 'CodigoBarras';
+  valor: string;
+  etiqueta?: string;
+  activo: boolean;
+  createdAt?: string;
+}
+
 export interface Cliente {
   id: number;
   nombre: string;
@@ -24,6 +41,8 @@ export interface Cliente {
   nfcUid?: string; // Identificador / serial de tarjeta o llavero NFC
   codigoQR?: string; // Código QR del cliente
   numeroCuenta?: string; // Formato requerido: CU-27001-161001 ... CU-27001-161009, luego CU-27001-171001 ...
+  cuentas?: CuentaCliente[]; // Todas las cuentas/tarjetas del cliente (tabla cuentas en Supabase)
+  identificadores?: IdentificadorCliente[]; // QR/NFC/códigos de barras (tabla identificadores_cliente)
 }
 
 /**
@@ -71,13 +90,27 @@ export interface Movimiento {
   hora?: string;
 }
 
+export type RolUsuario = 'Desarrollador' | 'Admin' | 'Supervisor' | 'Cajero';
+
+export interface PermisosRol {
+  rol: RolUsuario;
+  titulo: string;
+  descripcion: string;
+  badgeColor: string;
+  badgeBg: string;
+  permisos: string[];
+  nivelAcceso: 'Super' | 'Total' | 'Medio' | 'Operativo';
+}
+
 export interface Usuario {
   id: number;
   nombre: string;
   email: string;
   password?: string;
-  rol: string;
+  rol: RolUsuario | string;
   activo: boolean;
+  telefono?: string;
+  cargo?: string;
   fechaCreacion?: string;
   ultimoAcceso?: string | null;
 }

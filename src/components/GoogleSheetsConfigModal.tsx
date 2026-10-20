@@ -152,6 +152,8 @@ function handleApiRequest(action, data) {
       return actualizarLimiteCliente(data.idCliente, data.nuevoLimite, data.esCliente);
     case 'generarPINCliente':
       return generarPINCliente(data.idCliente);
+    case 'eliminarCliente':
+      return eliminarCliente(data.idCliente || data.id, data.telefono);
     case 'getHistorialAdmin':
       return getHistorialAdmin();
     case 'getGastosDiariosCliente':
@@ -197,6 +199,33 @@ function exportarDatosMasivos(data) {
   }
 
   return { success: true, message: 'Datos exportados correctamente' };
+}
+
+function eliminarCliente(idCliente, telefono) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetClientes = ss.getSheetByName('Clientes');
+  if (sheetClientes) {
+    var data = sheetClientes.getDataRange().getValues();
+    for (var i = data.length - 1; i >= 1; i--) {
+      var rowId = String(data[i][0]).trim();
+      var rowTel = String(data[i][2]).replace(/[^0-9]/g, '');
+      var targetId = String(idCliente || '').trim();
+      var targetTel = telefono ? String(telefono).replace(/[^0-9]/g, '') : '';
+      if ((targetId && rowId === targetId) || (targetTel && rowTel === targetTel)) {
+        sheetClientes.deleteRow(i + 1);
+      }
+    }
+  }
+  var sheetAuts = ss.getSheetByName('Autorizados');
+  if (sheetAuts) {
+    var autData = sheetAuts.getDataRange().getValues();
+    for (var j = autData.length - 1; j >= 1; j--) {
+      if (String(autData[j][1]).trim() === String(idCliente).trim()) {
+        sheetAuts.deleteRow(j + 1);
+      }
+    }
+  }
+  return { success: true, message: 'Cliente eliminado correctamente de Google Sheets' };
 }`;
 
   const copyCode = () => {
@@ -302,7 +331,7 @@ function exportarDatosMasivos(data) {
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
                 <button
                   onClick={handleSyncWebApp}
                   disabled={syncing || exporting}

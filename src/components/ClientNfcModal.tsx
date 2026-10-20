@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Wifi,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ClienteCalculado } from '../types';
 import { store } from '../services/storeService';
+import { isNfcAvailable, startNfcRead, type NfcReader } from '../services/nfcService';
 
 interface ClientNfcModalProps {
   cliente: ClienteCalculado | null;
@@ -32,6 +33,7 @@ export const ClientNfcModal: React.FC<ClientNfcModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const nfcReaderRef = useRef<NfcReader | null>(null);
 
   useEffect(() => {
     if (!cliente) return;
@@ -40,8 +42,8 @@ export const ClientNfcModal: React.FC<ClientNfcModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    // Comprobar soporte Web NFC nativo
-    if (typeof window !== 'undefined' && 'NDEFReader' in window) {
+    // NFC nativo dentro del APK (plugin Capacitor) o Web NFC en el navegador
+    if (isNfcAvailable()) {
       setNfcSupported(true);
       startNfcScan();
     } else {
@@ -50,6 +52,8 @@ export const ClientNfcModal: React.FC<ClientNfcModalProps> = ({
 
     return () => {
       setIsScanning(false);
+      nfcReaderRef.current?.stop();
+      nfcReaderRef.current = null;
     };
   }, [cliente]);
 
@@ -58,41 +62,21 @@ export const ClientNfcModal: React.FC<ClientNfcModalProps> = ({
     setSuccessMsg(null);
     setIsScanning(true);
 
-    if (typeof window !== 'undefined' && 'NDEFReader' in window) {
-      try {
-        const ndef = new (window as any).NDEFReader();
-        await ndef.scan();
-        ndef.addEventListener('reading', ({ message, serialNumber }: any) => {
-          if (navigator.vibrate) {
-            navigator.vibrate([60, 40, 60]);
-          }
-          let uid = (serialNumber || '').trim().toUpperCase();
-          if (!uid && message && message.records) {
-            for (const record of message.records) {
-              try {
-                const textDecoder = new TextDecoder(record.encoding || 'utf-8');
-                const text = textDecoder.decode(record.data);
-                if (text && text.trim()) {
-                  uid = text.trim().toUpperCase();
-                  break;
-                }
-              } catch {}
-            }
-          }
-          if (uid) {
-            setDetectedUid(uid);
-            setInputUid(uid);
-            setSuccessMsg(`¡Tag NFC detectado con éxito! UID: ${uid}`);
-          }
-        });
-      } catch (err: any) {
-        console.warn('Error leyendo NFC en modal:', err);
-        setErrorMsg('No se pudo activar el sensor NFC. Puedes ingresar o generar el UID manualmente abajo.');
+    nfcReaderRef.current?.stop();
+    nfcReaderRef.current = await startNfcRead(
+      (_uid, raw) => {
+        const uid = (_uid || raw || '').trim().toUpperCase();
+        if (!uid) return;
+        try { navigator.vibrate?.([60, 40, 60]); } catch {}
+        setDetectedUid(uid);
+        setInputUid(uid);
+        setSuccessMsg(`¡Tag NFC detectado con éxito! UID: ${uid}`);
+      },
+      (msg) => {
+        setErrorMsg(msg);
         setIsScanning(false);
       }
-    } else {
-      setIsScanning(false);
-    }
+    );
   };
 
   const handleSimularLectura = (tipo: 'tarjeta' | 'llavero' | 'celular') => {
@@ -212,7 +196,7 @@ export const ClientNfcModal: React.FC<ClientNfcModalProps> = ({
               <span>
                 {nfcSupported
                   ? isScanning
-                    ? 'Sensor Web NFC Escuchando en Vivo'
+                    ? 'Sensor NFC Escuchando en Vivo'
                     : 'Sensor NFC Listo'
                   : 'Modo Sensor Activo'}
               </span>
