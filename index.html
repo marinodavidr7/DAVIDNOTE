@@ -15,11 +15,43 @@
     <meta name="apple-mobile-web-app-title" content="Colmado DAVID" />
     <meta name="format-detection" content="telephone=no" />
     
-    <!-- OpenGraph / Social -->
-    <meta property="og:title" content="Súper Colmado DAVID" />
-    <meta property="og:description" content="Sistema de gestión de fiados y clientes para Súper Colmado DAVID con soporte para Google Sheets y generación de APK / PWA móvil." />
+    <!-- OpenGraph / Social / WhatsApp Preview -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Súper Colmado DAVID" />
+    <meta property="og:title" content="Súper Colmado DAVID · ColmApp" />
+    <meta property="og:description" content="Sistema de gestión de fiados y clientes para Súper Colmado DAVID con soporte para Google Sheets y generación de APK / PWA móvil." />
+    <meta property="og:url" content="https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app/" />
+    <meta property="og:image" content="https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app/og-image.png" />
+    <meta property="og:image:secure_url" content="https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="600" />
+    <meta property="og:image:height" content="600" />
+    <meta property="og:image:alt" content="ColmApp - Súper Colmado DAVID" />
+
+    <!-- Twitter / X Card -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Súper Colmado DAVID · ColmApp" />
+    <meta name="twitter:description" content="Sistema de gestión de fiados y clientes para Súper Colmado DAVID con soporte para Google Sheets y generación de APK / PWA móvil." />
+    <meta name="twitter:image" content="https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app/og-image.png" />
+
+    <script>
+      (function() {
+        try {
+          var origin = window.location.origin;
+          if (origin && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
+            var fullImg = origin + '/og-image.png';
+            var ogImg = document.querySelector('meta[property="og:image"]');
+            var ogSec = document.querySelector('meta[property="og:image:secure_url"]');
+            var twImg = document.querySelector('meta[name="twitter:image"]');
+            var ogUrl = document.querySelector('meta[property="og:url"]');
+            if (ogImg) ogImg.setAttribute('content', fullImg);
+            if (ogSec) ogSec.setAttribute('content', fullImg);
+            if (twImg) twImg.setAttribute('content', fullImg);
+            if (ogUrl) ogUrl.setAttribute('content', origin + window.location.pathname);
+          }
+        } catch(e) {}
+      })();
+    </script>
 
     <!-- Icons -->
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />

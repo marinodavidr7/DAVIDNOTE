@@ -21,7 +21,6 @@ import {
   Sliders,
   Key,
   CheckCircle,
-  CheckCircle2,
   CheckSquare,
   DollarSign,
   Database,
@@ -30,9 +29,11 @@ import {
   AlertTriangle,
   FileText,
   ChevronRight,
+  ChevronLeft,
   TrendingDown,
   TrendingUp,
   Activity,
+  BarChart3,
   Trash2,
   Edit2,
   Share2,
@@ -121,8 +122,10 @@ import { UsersManagementView } from './components/UsersManagementView';
 import { ClientDetailCarousel } from './components/ClientDetailCarousel';
 import { AdminAutorizadoView } from './components/AdminAutorizadoView';
 import { AdminAuditoriaView } from './components/AdminAuditoriaView';
+import { AdminAnaliticaView } from './components/AdminAnaliticaView';
 import { AdminFiadoView } from './components/AdminFiadoView';
 import { AdminAbonoView } from './components/AdminAbonoView';
+import { AdminFormShell } from './components/AdminFormShell';
 import { ejecutarAperturaWhatsApp, normalizarTelefonoWhatsApp } from './utils/whatsapp';
 import { Usuario } from './types';
 
@@ -135,11 +138,32 @@ type AppView =
   | 'admin-crear-cliente'
   | 'admin-detalle-cliente'
   | 'admin-auditoria'
+  | 'admin-analitica'
   | 'admin-usuarios'
   | 'client-login'
   | 'client-dashboard';
 
 export type AdminTab = 'inicio' | 'clientes' | 'historial' | 'auditoria';
+
+const normalizarNfcUid = (uid?: string | null): string =>
+  (uid || '').replace(/[^0-9a-zA-Z]/g, '').toUpperCase();
+
+const extraerUidNfc = (valor: unknown): string => {
+  if (typeof valor === 'string') {
+    try {
+      const parsed = JSON.parse(valor);
+      if (parsed && typeof parsed === 'object') {
+        return extraerUidNfc(parsed);
+      }
+    } catch {}
+    return valor;
+  }
+  if (valor && typeof valor === 'object') {
+    const data = valor as any;
+    return String(data.serialNumber || data.uid || data.payload || '');
+  }
+  return '';
+};
 
 export default function App() {
   const { isInstallable, install, isInstalled } = usePWAInstall();
@@ -149,7 +173,16 @@ export default function App() {
     const saved = localStorage.getItem('colmado_current_admin_user');
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const u = JSON.parse(saved);
+        if (
+          u.uuid === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
+          (u.email && String(u.email).toLowerCase() === 'marinodavidr06@de.com')
+        ) {
+          u.uuid = 'adce807a-6a87-48b2-bad2-95b5ff17af7c';
+          u.rol = 'Desarrollador';
+          store.setDeveloperSession(true);
+        }
+        return u;
       } catch {
         return null;
       }
@@ -167,6 +200,7 @@ export default function App() {
       saved === 'admin-autorizado' ||
       saved === 'admin-crear-cliente' ||
       saved === 'admin-auditoria' ||
+      saved === 'admin-analitica' ||
       saved === 'admin-usuarios'
     ) {
       return 'admin-dashboard';
@@ -184,8 +218,29 @@ export default function App() {
     return (saved as any) || 'inicio';
   });
   const [clientTab, setClientTab] = useState<'inicio' | 'tarjeta' | 'movimientos' | 'perfil' | 'historial'>('inicio');
+  const [clientHomeFilter, setClientHomeFilter] = useState<'hoy' | 'ayer' | 'todos'>('todos');
+  const [showClientBalance, setShowClientBalance] = useState(true);
   const [showClientPin, setShowClientPin] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('colmado_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebar = () => {
+    vibrate(10);
+    setIsSidebarCollapsed(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('colmado_sidebar_collapsed', String(next));
+      } catch {}
+      return next;
+    });
+  };
+
   const [isChangePinModalOpen, setIsChangePinModalOpen] = useState(false);
 
   useEffect(() => {
@@ -360,6 +415,62 @@ export default function App() {
       }
     })();
   }, []);
+
+  const handleDescargarTarjetaVip = async (cliente: ClienteCalculado) => {
+    vibrate(15);
+    try {
+      await descargarTarjetaVipImagen(cliente, datosColmado);
+      showToast('Tarjeta VIP', `Imagen de ${cliente.nombre} descargada`, 'success');
+    } catch {
+      showToast('Error', 'No se pudo generar la imagen de la tarjeta', 'error');
+    }
+  };
+
+  // Recarga la vista del cliente logueado con el estado más reciente del store
+  const refreshClientSession = async () => {
+    const savedId = localStorage.getItem('colmado_current_client_id');
+    if (!savedId) return;
+    const data = await store.getDashboardAdmin();
+    const cli = data.clientes.find(c => c.id === Number(savedId));
+    if (!cli) return;
+    setCurrentClient(prev => (prev && JSON.stringify(prev) === JSON.stringify(cli) ? prev : cli));
+    const dias = store.getGastosDiariosCliente(cli.id);
+    setClientGastos(prev => (JSON.stringify(prev) === JSON.stringify(dias) ? prev : dias));
+    const movs: Movimiento[] = [];
+    dias.forEach(d => movs.push(...d.movimientos));
+    setClientMovimientos(prev => (JSON.stringify(prev) === JSON.stringify(movs) ? prev : movs));
+    const auts = store.getAutorizadosDeCliente(cli.id);
+    setClientAutorizados(prev => (JSON.stringify(prev) === JSON.stringify(auts) ? prev : auts));
+  };
+
+  // Portal del cliente: fiados al instante (eventos del store, realtime y sondeo corto)
+  useEffect(() => {
+    if (currentView !== 'client-dashboard') return;
+
+    const refrescar = () => {
+      if (document.visibilityState !== 'visible') return;
+      void refreshClientSession().catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refrescar();
+    };
+
+    window.addEventListener('colmado_store_updated', refrescar);
+    window.addEventListener('focus', refrescar);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const interval = setInterval(async () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine || store.isDemoSession()) return;
+      await store.loadDataFromSupabase();
+    }, 15000);
+
+    return () => {
+      window.removeEventListener('colmado_store_updated', refrescar);
+      window.removeEventListener('focus', refrescar);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(interval);
+    };
+  }, [currentView]);
 
   // Event handler global y capa de interacción para registrar touchstart en navegación ('inicio', 'clientes', 'historial')
   // sin interferencia de modales ni delays de toque en iOS/Android/WebViews
@@ -601,8 +712,12 @@ export default function App() {
         if (!store.isDemoSession()) {
           await store.loadDataFromSupabase();
           if (!cancelado) {
+            await refreshAdminDashboard();
             startSupabaseRealtime(() => {
-              void store.loadDataFromSupabase();
+              void (async () => {
+                await store.loadDataFromSupabase();
+                await refreshAdminDashboard();
+              })();
             });
           }
         }
@@ -615,7 +730,10 @@ export default function App() {
 
     const onFocus = () => {
       if (!store.isDemoSession()) {
-        void store.loadDataFromSupabase();
+        void (async () => {
+          await store.loadDataFromSupabase();
+          await refreshAdminDashboard();
+        })();
       }
     };
     window.addEventListener('focus', onFocus);
@@ -747,18 +865,46 @@ export default function App() {
   const [isNfcCardPopupOpen, setIsNfcCardPopupOpen] = useState(false);
 
   // Referencia siempre actualizada para disparar la Card automáticamente al detectar NFC
-  const triggerClientNfcRef = useRef<() => void>(() => {});
+  const triggerClientNfcRef = useRef<(uid?: string) => void>(() => {});
   const webNfcListeningRef = useRef(false);
   const webNfcStartingRef = useRef(false);
   const ndefInstanceRef = useRef<any>(null);
+  const lastNfcTriggerRef = useRef(0);
 
-  // Cuando el cliente YA LOGUEADO en su portal acerca su tarjeta NFC, mostrar su Card automáticamente en pantalla
-  const handleClientNfcCardDetected = () => {
+  // Cuando el cliente YA LOGUEADO acerca SU tarjeta NFC, mostrar la Card automáticamente.
+  // Se exige que el UID leído coincida con el tag vinculado al cliente: cualquier otro tag se ignora.
+  const handleClientNfcCardDetected = (uid?: string) => {
     if (currentView !== 'client-dashboard' || !currentClient) return;
+
+    const telActual = String(currentClient.telefono || '').replace(/[^0-9]/g, '').slice(-10);
+    const clientesGuardados = store.getClientesRaw();
+    const clienteGuardado =
+      (telActual
+        ? clientesGuardados.find(c => String(c.telefono || '').replace(/[^0-9]/g, '').slice(-10) === telActual)
+        : undefined) ||
+      (currentClient.id > 0 ? clientesGuardados.find(c => c.id === currentClient.id) : undefined);
+
+    const esperado = normalizarNfcUid(clienteGuardado?.nfcUid || currentClient.nfcUid);
+    const detectado = normalizarNfcUid(uid);
+    const tokensDetectados = String(uid || '')
+      .split(/\s+/)
+      .map(t => normalizarNfcUid(t))
+      .filter(Boolean);
+    const cuentaCliente = normalizarNfcUid(clienteGuardado?.numeroCuenta || currentClient.numeroCuenta);
+    const coincideUid = !!esperado && tokensDetectados.includes(esperado);
+    const coincideCuenta =
+      !!cuentaCliente &&
+      !!detectado &&
+      (detectado === cuentaCliente || (cuentaCliente.length >= 8 && detectado.includes(cuentaCliente)));
+    if (!coincideUid && !coincideCuenta) return;
+
+    const ahora = Date.now();
+    if (ahora - lastNfcTriggerRef.current < 2500) return;
+    lastNfcTriggerRef.current = ahora;
+
     vibrate(50);
     setClientTab('tarjeta');
     setIsNfcCardPopupOpen(true);
-    showToast('Tarjeta NFC Detectada', `Mostrando la tarjeta de ${currentClient.nombre}`, 'success');
   };
 
   triggerClientNfcRef.current = handleClientNfcCardDetected;
@@ -766,6 +912,7 @@ export default function App() {
   // Activa el lector Web NFC nativo con bloqueo sincrónico para evitar llamadas concurrentes que aborten scan()
   const ensureWebNfcScanning = async () => {
     if (typeof window === 'undefined' || !('NDEFReader' in window)) return;
+    if (Capacitor.isNativePlatform()) return;
     if (webNfcListeningRef.current || webNfcStartingRef.current) return;
 
     webNfcStartingRef.current = true;
@@ -774,14 +921,23 @@ export default function App() {
       ndefInstanceRef.current = ndef;
       (window as any).__colmaPersistentNdefReader = ndef;
 
-      const onTag = () => {
-        triggerClientNfcRef.current();
+      // Un único listener: Web NFC dispara "reading" tanto por onreading como por addEventListener,
+      // así que registrar ambos provocaba la Card/notificación varias veces por un solo toque.
+      const onTag = (event: any) => {
+        const serial = (event?.serialNumber || '').trim();
+        const textos: string[] = [];
+        for (const record of event?.message?.records || []) {
+          try {
+            const text = new TextDecoder(record.encoding || 'utf-8').decode(record.data).trim();
+            if (text) textos.push(text);
+          } catch {}
+        }
+        const payload = [serial, ...textos].filter(Boolean).join(' ').trim();
+        if (payload) triggerClientNfcRef.current(payload);
       };
+      (ndef as any).__colmaClientOnTag = onTag;
 
-      ndef.onreading = onTag;
-      ndef.onreadingerror = onTag;
       ndef.addEventListener('reading', onTag);
-      ndef.addEventListener('readingerror', onTag);
 
       await ndef.scan();
       webNfcListeningRef.current = true;
@@ -840,9 +996,6 @@ export default function App() {
 
   // Lector NFC SIEMPRE ACTIVO automáticamente dentro del portal del cliente logueado (client-dashboard)
   useEffect(() => {
-    // 1. Intentar activar Web NFC de inmediato y en el primer gesto válido del usuario
-    ensureWebNfcScanning();
-
     const onValidUserActivation = () => {
       if (!webNfcListeningRef.current && !webNfcStartingRef.current) {
         ensureWebNfcScanning();
@@ -861,39 +1014,28 @@ export default function App() {
       };
     }
 
+    // 1. Activar Web NFC al entrar al portal del cliente (y en el primer gesto válido)
+    ensureWebNfcScanning();
+
     let active = true;
-    const onNfcDetected = () => {
+    const onNfcDetected = (uid?: string) => {
       if (!active) return;
-      triggerClientNfcRef.current();
+      triggerClientNfcRef.current(uid);
     };
 
-    // 2. Soporte para plugin nativo Capacitor NFC (si corre dentro del APK Android)
-    let offNativeRead: (() => void) | undefined;
+    // 2. Plugin nativo Capacitor NFC (solo dentro del APK; en navegador lo maneja Web NFC)
     let nativeNfcReader: NfcReader | null = null;
-    startNfcRead(() => {
-      if (!active) return;
-      onNfcDetected();
-    }).then((reader) => {
-      if (active) {
-        nativeNfcReader = reader;
-      } else {
-        reader.stop();
-      }
-    }).catch(() => {});
-
-    const capNfc = (window as any)?.Capacitor?.Plugins?.NFC;
-    if (capNfc) {
-      try {
-        if (typeof capNfc.onRead === 'function') {
-          offNativeRead = capNfc.onRead(() => {
-            if (!active) return;
-            onNfcDetected();
-          });
+    if (Capacitor.isNativePlatform()) {
+      startNfcRead((uid, raw) => {
+        if (!active) return;
+        onNfcDetected([uid, raw].filter(Boolean).join(' ').trim());
+      }).then((reader) => {
+        if (active) {
+          nativeNfcReader = reader;
+        } else {
+          reader.stop();
         }
-        if (typeof capNfc.startScan === 'function') {
-          capNfc.startScan({ mode: 'auto' }).catch(() => {});
-        }
-      } catch {}
+      }).catch(() => {});
     }
 
     // 3. Soporte automático para lectores NFC USB / Bluetooth HID (con o sin tecla Enter al final)
@@ -916,8 +1058,9 @@ export default function App() {
       if ((e.key === 'Enter' || e.key === 'Tab') && wedgeBuffer.length >= 4) {
         e.preventDefault();
         if (wedgeTimeout) clearTimeout(wedgeTimeout);
+        const uid = wedgeBuffer;
         wedgeBuffer = '';
-        onNfcDetected();
+        onNfcDetected(uid);
       } else if (e.key.length === 1) {
         wedgeBuffer += e.key;
         if (wedgeTimeout) clearTimeout(wedgeTimeout);
@@ -925,8 +1068,9 @@ export default function App() {
         if (wedgeBuffer.length >= 4 && delta >= 0 && delta < 140) {
           wedgeTimeout = setTimeout(() => {
             if (wedgeBuffer.length >= 4) {
+              const uid = wedgeBuffer;
               wedgeBuffer = '';
-              onNfcDetected();
+              onNfcDetected(uid);
             }
           }, 110);
         }
@@ -934,13 +1078,15 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
 
-    // 4. Soporte para eventos NFC personalizados o BroadcastChannel / localStorage
-    const onCustomNfcEvent = () => onNfcDetected();
+    // 4. Eventos NFC personalizados / BroadcastChannel / localStorage (siempre con UID)
+    const onCustomNfcEvent = (event: Event) => {
+      onNfcDetected(extraerUidNfc((event as CustomEvent).detail));
+    };
     window.addEventListener('nfc-tag-detected', onCustomNfcEvent);
 
     const onStorageEvent = (ev: StorageEvent) => {
       if (ev.key === 'colma_nfc_broadcast' && ev.newValue) {
-        onNfcDetected();
+        onNfcDetected(extraerUidNfc(ev.newValue));
       }
     };
     window.addEventListener('storage', onStorageEvent);
@@ -949,59 +1095,37 @@ export default function App() {
     if (typeof BroadcastChannel !== 'undefined') {
       try {
         bc = new BroadcastChannel('colma_nfc_channel');
-        bc.onmessage = () => onNfcDetected();
+        bc.onmessage = (ev) => {
+          onNfcDetected(extraerUidNfc(ev.data));
+        };
       } catch {}
     }
-
-    // 5. Soporte para intercepción nativa del sistema Android NFC (cuando se accede por HTTP LAN donde Chrome delega el tag al SO Android)
-    let lastExternalActionTime = 0;
-    let blurTimestamp = 0;
-    const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-
-    const onDocClick = (e: MouseEvent) => {
-      const el = (e.target as HTMLElement | null)?.closest('a, input[type="file"]');
-      if (el) {
-        lastExternalActionTime = Date.now();
-      }
-    };
-
-    const onWindowBlur = () => {
-      if (!isMobileDevice) return;
-      if (Date.now() - lastExternalActionTime < 3000) return;
-      blurTimestamp = Date.now();
-      // Cuando el sistema Android detecta la tarjeta NFC en segundo plano y muestra su aviso nativo de NFC, abrir la Card de inmediato
-      onNfcDetected();
-    };
-
-    const onWindowFocus = () => {
-      if (!isMobileDevice) return;
-      if (blurTimestamp > 0 && Date.now() - blurTimestamp < 8000 && Date.now() - lastExternalActionTime >= 3000) {
-        blurTimestamp = 0;
-        onNfcDetected();
-      }
-    };
-
-    document.addEventListener('click', onDocClick, true);
-    window.addEventListener('blur', onWindowBlur);
-    window.addEventListener('focus', onWindowFocus);
 
     return () => {
       active = false;
       if (wedgeTimeout) clearTimeout(wedgeTimeout);
+
+      // Detener el lector Web NFC al salir del portal para no chocar con otros lectores (p. ej. el escáner admin).
+      const ndef = ndefInstanceRef.current;
+      const onWebTag = ndef?.__colmaClientOnTag;
+      if (ndef && onWebTag) {
+        try { ndef.removeEventListener('reading', onWebTag); } catch {}
+      }
+      ndefInstanceRef.current = null;
+      if ((window as any).__colmaPersistentNdefReader === ndef) {
+        (window as any).__colmaPersistentNdefReader = null;
+      }
+      webNfcListeningRef.current = false;
+      webNfcStartingRef.current = false;
+
       window.removeEventListener('click', onValidUserActivation, true);
       window.removeEventListener('touchend', onValidUserActivation, true);
       window.removeEventListener('keydown', onValidUserActivation, true);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('nfc-tag-detected', onCustomNfcEvent);
       window.removeEventListener('storage', onStorageEvent);
-      document.removeEventListener('click', onDocClick, true);
-      window.removeEventListener('blur', onWindowBlur);
-      window.removeEventListener('focus', onWindowFocus);
       try {
         bc?.close();
-      } catch {}
-      try {
-        offNativeRead?.();
       } catch {}
       try {
         nativeNfcReader?.stop();
@@ -1021,6 +1145,12 @@ export default function App() {
       return;
     }
 
+    const auths = store.getAutorizadosDeCliente(idC);
+    if (!auths.some(a => a.id === idA)) {
+      showToast('Autorizado inválido', 'Elige quién vino a comprar para este cliente', 'warning');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const res = await store.registrarFiado(idC, idA, monto, formFiadoObs);
@@ -1029,7 +1159,6 @@ export default function App() {
         
         // Datos para alertas y notificaciones push
         const clientObj = adminClientes.find(c => c.id === idC);
-        const auths = store.getAutorizadosDeCliente(idC);
         const authObj = auths.find(a => a.id === idA);
         const quienCompro = authObj ? `${authObj.nombre} (${authObj.parentesco})` : (clientObj?.nombre || 'Cliente');
         const nuevoSaldo = (clientObj?.saldo || 0) + monto;
@@ -1339,6 +1468,9 @@ export default function App() {
     try {
       const hoy = new Date();
       const mDate = new Date(m.fechaHora);
+      if (Number.isNaN(mDate.getTime())) {
+        return [m.fechaTexto, m.hora].filter(Boolean).join(' · ') || 'Fecha no disponible';
+      }
       const isHoy = hoy.toDateString() === mDate.toDateString();
       const ayer = new Date();
       ayer.setDate(ayer.getDate() - 1);
@@ -1356,6 +1488,35 @@ export default function App() {
       return `${m.fechaTexto || ''} · ${m.hora || ''}`;
     }
   };
+
+  const inicialesNombre = (nombre: string) =>
+    (nombre || '?').split(' ').filter(Boolean).slice(0, 2).map(n => n[0]?.toUpperCase()).join('');
+
+  const pastelAvatar = [
+    'bg-blue-50 text-blue-700',
+    'bg-indigo-50 text-indigo-700',
+    'bg-emerald-50 text-emerald-700',
+    'bg-amber-50 text-amber-700',
+    'bg-rose-50 text-rose-700'
+  ];
+
+  const ocultarMonto = (valor: number) =>
+    showClientBalance
+      ? `RD$ ${valor.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : 'RD$ ••••••';
+
+  const clientHomeMovimientos = useMemo(() => {
+    const ordenados = [...clientMovimientos].sort(
+      (a, b) => new Date(b.fechaHora).getTime() - new Date(a.fechaHora).getTime()
+    );
+    if (clientHomeFilter === 'todos') return ordenados;
+    const objetivo = new Date();
+    if (clientHomeFilter === 'ayer') objetivo.setDate(objetivo.getDate() - 1);
+    return ordenados.filter(m => {
+      const fecha = new Date(m.fechaHora);
+      return !Number.isNaN(fecha.getTime()) && fecha.toDateString() === objetivo.toDateString();
+    });
+  }, [clientMovimientos, clientHomeFilter]);
 
   const clientGroupedMovimientos = useMemo(() => {
     const groups: { label: string; items: Movimiento[] }[] = [];
@@ -1397,24 +1558,23 @@ export default function App() {
   // Client Fiado selection autorizados
   const fiadoAutorizados = useMemo(() => {
     if (!formFiadoCliente) return [];
-    const cliente = adminClientes.find(c => c.id === Number(formFiadoCliente));
-    const auths = store.getAutorizadosDeCliente(Number(formFiadoCliente));
-    if (!cliente) return auths;
-    const titularAsAuth = {
-      id: -1,
-      clienteId: cliente.id,
-      nombre: `${cliente.nombre} (Titular)`,
-      parentesco: 'Titular',
-      telefono: cliente.telefono,
-      bloqueado: cliente.bloqueada
-    };
-    return [titularAsAuth, ...auths];
+    return store.getAutorizadosDeCliente(Number(formFiadoCliente));
   }, [formFiadoCliente, adminClientes]);
 
   const fiadoClienteSeleccionado = useMemo(() => {
     if (!formFiadoCliente) return null;
     return adminClientes.find(c => c.id === Number(formFiadoCliente)) || null;
   }, [formFiadoCliente, adminClientes]);
+
+  // Mantener el autorizado siempre dentro del cliente seleccionado
+  useEffect(() => {
+    if (!formFiadoCliente) {
+      if (formFiadoAutorizado) setFormFiadoAutorizado('');
+      return;
+    }
+    if (fiadoAutorizados.some(a => String(a.id) === formFiadoAutorizado)) return;
+    setFormFiadoAutorizado(fiadoAutorizados.length > 0 ? String(fiadoAutorizados[0].id) : '');
+  }, [formFiadoCliente, fiadoAutorizados, formFiadoAutorizado]);
 
   const abonoClienteSeleccionado = useMemo(() => {
     if (!formAbonoCliente) return null;
@@ -1656,16 +1816,26 @@ export default function App() {
         onClose={() => setIsNotificationModalOpen(false)}
         rol={currentView.startsWith('admin') ? 'admin' : 'cliente'}
         clienteId={currentClient?.id}
-        onSelectNotification={(notif) => {
-          if (notif.clienteId && currentView.startsWith('admin')) {
-            const target = adminClientes.find(c => c.id === notif.clienteId);
-            if (target) {
-              openClientDetail(target);
-              setIsNotificationModalOpen(false);
+          onSelectNotification={(notif) => {
+            setIsNotificationModalOpen(false);
+            if (currentView.startsWith('admin')) {
+              if (notif.clienteId) {
+                const target = adminClientes.find(c => c.id === notif.clienteId);
+                if (target) openClientDetail(target);
+              }
+            } else if (notif.tipo === 'consumo' || notif.tipo === 'abono') {
+              setClientTab('movimientos');
             }
-          }
-        }}
-      />
+          }}
+          onOpenSettings={() => {
+            setIsNotificationModalOpen(false);
+            if (currentView.startsWith('admin')) {
+              setIsColmadoSettingsOpen(true);
+            } else {
+              setClientTab('perfil');
+            }
+          }}
+        />
       <EditLimitModal
         isOpen={editLimitModal.isOpen}
         nombreCliente={editLimitModal.nombre}
@@ -1701,12 +1871,12 @@ export default function App() {
         modo={authModal.modo}
         autorizado={authModal.autorizado}
         onClose={() => setAuthModal(prev => ({ ...prev, isOpen: false }))}
-        onSave={async (nombre, parentesco) => {
+        onSave={async (nombre, parentesco, telefono) => {
           if (authModal.modo === 'editar' && authModal.autorizado) {
-            await store.editarAutorizado(authModal.autorizado.id, nombre, parentesco, authModal.esCliente);
+            await store.editarAutorizado(authModal.autorizado.id, nombre, parentesco, authModal.esCliente, telefono);
             showToast('Autorizado actualizado', nombre, 'success');
           } else {
-            await store.agregarAutorizadoCliente(authModal.targetClienteId, nombre, parentesco, authModal.esCliente);
+            await store.agregarAutorizadoCliente(authModal.targetClienteId, nombre, parentesco, authModal.esCliente, telefono);
             const cli = adminClientes.find(c => c.id === authModal.targetClienteId);
             notificationService.notifyNuevoAutorizado(
               cli?.nombre || 'Cliente',
@@ -1715,6 +1885,10 @@ export default function App() {
               authModal.targetClienteId
             ).catch(() => {});
             showToast('Autorizado agregado', nombre, 'success');
+            if (currentView === 'admin-autorizado') {
+              setCurrentView('admin-dashboard');
+              setAdminTab('clientes');
+            }
           }
           if (authModal.esCliente) {
             setClientAutorizados(store.getAutorizadosDeCliente(authModal.targetClienteId));
@@ -1839,252 +2013,404 @@ export default function App() {
         {currentView.startsWith('admin-') && currentView !== 'admin-login' && (
           <div id="view-admin-dashboard" className="w-full flex-1 flex flex-col lg:flex-row relative bg-slate-50 min-h-[100dvh] lg:h-screen lg:overflow-hidden">
             
-            {/* Sidebar Desktop y Tablet (≥ 1024px) - Permanente en todas las vistas de Admin */}
-            <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-slate-900 sticky top-0 h-screen border-r border-slate-800 z-30 shrink-0 select-none overflow-y-auto">
-              <div className="p-5 border-b border-slate-800">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-blue-600 rounded-2xl flex items-center justify-center text-white shadow-md shadow-blue-500/20">
-                    <ShoppingBag className="w-5 h-5 text-yellow-300" />
+            {/* Sidebar Desktop y Tablet (≥ 1024px) - Retraíble/Expandible */}
+            <aside
+              className={`hidden lg:flex lg:flex-col bg-slate-900 sticky top-0 h-screen border-r border-slate-800 z-30 shrink-0 select-none overflow-y-auto overflow-x-hidden transition-all duration-300 ease-in-out ${
+                isSidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-64'
+              }`}
+            >
+              {/* Sidebar Header */}
+              <div className={`border-b border-slate-800 transition-all duration-300 ${isSidebarCollapsed ? 'p-3 flex flex-col items-center gap-2' : 'p-4 flex items-center justify-between gap-2'}`}>
+                {!isSidebarCollapsed ? (
+                  <>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 bg-blue-600 rounded-2xl flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
+                        <ShoppingBag className="w-5 h-5 text-yellow-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-black text-white text-sm leading-tight truncate">{datosColmado.nombre}</h3>
+                        <p className="text-blue-400 text-[10px] font-bold">Panel Colmadero</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={toggleSidebar}
+                      className="w-8 h-8 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition shrink-0 cursor-pointer"
+                      title="Retraer barra lateral"
+                      aria-label="Retraer barra lateral"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  </>
+                ) : (
+                  <div className="w-full flex flex-col items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={toggleSidebar}
+                      className="w-10 h-10 bg-blue-600 hover:bg-blue-500 rounded-2xl flex items-center justify-center text-white shadow-md shadow-blue-500/20 transition cursor-pointer relative group"
+                      title="Expandir barra lateral"
+                      aria-label="Expandir barra lateral"
+                    >
+                      <ShoppingBag className="w-5 h-5 text-yellow-300" />
+                      <div className="absolute -bottom-1 -right-1 w-4 h-4 bg-slate-800 border border-slate-700 rounded-full flex items-center justify-center text-slate-300 shadow-xs">
+                        <ChevronRight className="w-3 h-3" />
+                      </div>
+                    </button>
                   </div>
-                  <div className="min-w-0">
-                    <h3 className="font-black text-white text-sm leading-tight truncate">{datosColmado.nombre}</h3>
-                    <p className="text-blue-400 text-[10px] font-bold">Panel Colmadero</p>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* Sidebar Navigation */}
-              <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+              <nav className="flex-1 p-2 space-y-1 overflow-y-auto">
                 <button
                   type="button"
                   data-nav-tab="inicio"
+                  title="Inicio & Métricas"
                   onTouchStart={() => { vibrate(10); setAdminTab('inicio'); setCurrentView('admin-dashboard'); }}
                   onClick={() => { vibrate(10); setAdminTab('inicio'); setCurrentView('admin-dashboard'); }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition touch-manipulation cursor-pointer ${
+                  className={`w-full flex items-center rounded-xl text-xs font-bold transition touch-manipulation cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-3' : 'gap-3 px-3.5 py-2.5'
+                  } ${
                     currentView === 'admin-dashboard' && adminTab === 'inicio'
                       ? 'bg-blue-600 text-white shadow-sm'
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
                   }`}
                 >
-                  <Home className="w-4 h-4" />
-                  <span>Inicio & Métricas</span>
+                  <Home className="w-4 h-4 shrink-0" />
+                  {!isSidebarCollapsed && <span className="truncate">Inicio & Métricas</span>}
                 </button>
 
                 <button
                   type="button"
                   data-nav-tab="clientes"
+                  title="Clientes"
                   onTouchStart={() => { vibrate(10); setAdminTab('clientes'); setCurrentView('admin-dashboard'); }}
                   onClick={() => { vibrate(10); setAdminTab('clientes'); setCurrentView('admin-dashboard'); }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition touch-manipulation cursor-pointer ${
+                  className={`w-full flex items-center rounded-xl text-xs font-bold transition touch-manipulation cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-3' : 'gap-3 px-3.5 py-2.5'
+                  } ${
                     (currentView === 'admin-dashboard' && adminTab === 'clientes') || currentView === 'admin-detalle-cliente'
                       ? 'bg-blue-600 text-white shadow-sm'
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
                   }`}
                 >
-                  <Users className="w-4 h-4" />
-                  <span>Clientes</span>
+                  <Users className="w-4 h-4 shrink-0" />
+                  {!isSidebarCollapsed && <span className="truncate">Clientes</span>}
                 </button>
 
                 <button
                   type="button"
                   data-nav-tab="historial"
+                  title="Historial General"
                   onTouchStart={() => { vibrate(10); setAdminTab('historial'); setCurrentView('admin-dashboard'); }}
                   onClick={() => { vibrate(10); setAdminTab('historial'); setCurrentView('admin-dashboard'); }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition touch-manipulation cursor-pointer ${
+                  className={`w-full flex items-center rounded-xl text-xs font-bold transition touch-manipulation cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-3' : 'gap-3 px-3.5 py-2.5'
+                  } ${
                     currentView === 'admin-dashboard' && adminTab === 'historial'
                       ? 'bg-blue-600 text-white shadow-sm'
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
                   }`}
                 >
-                  <Clock className="w-4 h-4" />
-                  <span>Historial General</span>
+                  <Clock className="w-4 h-4 shrink-0" />
+                  {!isSidebarCollapsed && <span className="truncate">Historial General</span>}
                 </button>
 
-                <div className="pt-3 pb-1 px-3 text-[10px] font-black text-slate-500 uppercase tracking-wider">
-                  Acciones Rápidas
-                </div>
+                {!isSidebarCollapsed ? (
+                  <div className="pt-3 pb-1 px-3 text-[10px] font-black text-slate-500 uppercase tracking-wider truncate">
+                    Acciones Rápidas
+                  </div>
+                ) : (
+                  <div className="my-2 border-t border-slate-800/80 mx-1" />
+                )}
 
                 <button
                   onClick={() => { vibrate(); setCurrentView('admin-fiado'); }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  title="Registrar Fiado"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium transition cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                  } ${
                     currentView === 'admin-fiado'
                       ? 'bg-blue-600 text-white font-bold shadow-sm'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800'
                   }`}
                 >
-                  <PlusCircle className={`w-4 h-4 ${currentView === 'admin-fiado' ? 'text-white' : 'text-blue-400'}`} />
-                  <span>Registrar Fiado</span>
+                  <PlusCircle className={`w-4 h-4 shrink-0 ${currentView === 'admin-fiado' ? 'text-white' : 'text-blue-400'}`} />
+                  {!isSidebarCollapsed && <span className="truncate">Registrar Fiado</span>}
                 </button>
 
                 <button
                   onClick={() => { vibrate(); setCurrentView('admin-abono'); }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  title="Registrar Abono"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium transition cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                  } ${
                     currentView === 'admin-abono'
                       ? 'bg-blue-600 text-white font-bold shadow-sm'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800'
                   }`}
                 >
-                  <ArrowDownLeft className={`w-4 h-4 ${currentView === 'admin-abono' ? 'text-white' : 'text-emerald-400'}`} />
-                  <span>Registrar Abono</span>
+                  <ArrowDownLeft className={`w-4 h-4 shrink-0 ${currentView === 'admin-abono' ? 'text-white' : 'text-emerald-400'}`} />
+                  {!isSidebarCollapsed && <span className="truncate">Registrar Abono</span>}
                 </button>
 
                 <button
                   onClick={() => { vibrate(); setCurrentView('admin-crear-cliente'); }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  title="Nuevo Cliente"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium transition cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                  } ${
                     currentView === 'admin-crear-cliente'
                       ? 'bg-blue-600 text-white font-bold shadow-sm'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800'
                   }`}
                 >
-                  <Users className={`w-4 h-4 ${currentView === 'admin-crear-cliente' ? 'text-white' : 'text-indigo-400'}`} />
-                  <span>Nuevo Cliente</span>
+                  <Users className={`w-4 h-4 shrink-0 ${currentView === 'admin-crear-cliente' ? 'text-white' : 'text-indigo-400'}`} />
+                  {!isSidebarCollapsed && <span className="truncate">Nuevo Cliente</span>}
                 </button>
 
                 <button
                   onClick={() => { vibrate(); setCurrentView('admin-autorizado'); }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  title="Agregar Autorizado"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium transition cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                  } ${
                     currentView === 'admin-autorizado'
                       ? 'bg-blue-600 text-white font-bold shadow-sm'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800'
                   }`}
                 >
-                  <UserCheck className={`w-4 h-4 ${currentView === 'admin-autorizado' ? 'text-white' : 'text-purple-400'}`} />
-                  <span>Agregar Autorizado</span>
+                  <UserCheck className={`w-4 h-4 shrink-0 ${currentView === 'admin-autorizado' ? 'text-white' : 'text-purple-400'}`} />
+                  {!isSidebarCollapsed && <span className="truncate">Agregar Autorizado</span>}
                 </button>
 
                 <button
                   onClick={() => { vibrate(); setIsProductsModalOpen(true); }}
-                  className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                  title="Productos"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                  }`}
                 >
-                  <Tag className="w-4 h-4 text-amber-400" />
-                  <span>Productos</span>
+                  <Tag className="w-4 h-4 text-amber-400 shrink-0" />
+                  {!isSidebarCollapsed && <span className="truncate">Productos</span>}
                 </button>
 
-                <div className="pt-3 pb-1 px-3 text-[10px] font-black text-slate-500 uppercase tracking-wider">
-                  Configuración
-                </div>
+                {!isSidebarCollapsed ? (
+                  <div className="pt-3 pb-1 px-3 text-[10px] font-black text-slate-500 uppercase tracking-wider truncate">
+                    Configuración
+                  </div>
+                ) : (
+                  <div className="my-2 border-t border-slate-800/80 mx-1" />
+                )}
 
                 <button
                   onClick={() => { vibrate(); setIsColmadoSettingsOpen(true); }}
-                  className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                  title="Datos del Colmado"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                  }`}
                 >
-                  <Store className="w-4 h-4 text-amber-400" />
-                  <span>Datos del Colmado</span>
+                  <Store className="w-4 h-4 text-amber-400 shrink-0" />
+                  {!isSidebarCollapsed && <span className="truncate">Datos del Colmado</span>}
                 </button>
 
                 {store.isDeveloperSession() && (
                   <>
                     <button
                       onClick={() => { vibrate(); setIsSupabaseModalOpen(true); }}
-                      className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                      title="Supabase DB"
+                      className={`w-full flex items-center rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer ${
+                        isSidebarCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2'
+                      }`}
                     >
                       <div className="flex items-center gap-3">
-                        <Database className="w-4 h-4 text-emerald-400" />
-                        <span>Supabase DB</span>
+                        <Database className="w-4 h-4 text-emerald-400 shrink-0" />
+                        {!isSidebarCollapsed && <span className="truncate">Supabase DB</span>}
                       </div>
-                      <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-1.5 py-0.5 rounded">
-                        Conectado
-                      </span>
+                      {!isSidebarCollapsed && (
+                        <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-1.5 py-0.5 rounded">
+                          Conectado
+                        </span>
+                      )}
                     </button>
 
                     <button
                       onClick={() => { vibrate(); setIsSheetsConfigOpen(true); }}
-                      className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                      title="Google Sheets API"
+                      className={`w-full flex items-center rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer ${
+                        isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                      }`}
                     >
-                      <FileSpreadsheet className="w-4 h-4 text-teal-400" />
-                      <span>Google Sheets API</span>
+                      <FileSpreadsheet className="w-4 h-4 text-teal-400 shrink-0" />
+                      {!isSidebarCollapsed && <span className="truncate">Google Sheets API</span>}
                     </button>
                   </>
                 )}
 
                 <button
                   onClick={() => { vibrate(); setCurrentView('admin-usuarios'); }}
-                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  title="Usuarios y Roles"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium transition cursor-pointer relative ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2'
+                  } ${
                     currentView === 'admin-usuarios'
                       ? 'bg-blue-600 text-white font-bold shadow-sm'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800'
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <UserCheck className={`w-4 h-4 ${currentView === 'admin-usuarios' ? 'text-white' : 'text-purple-400'}`} />
-                    <span>Usuarios y Roles</span>
+                    <UserCheck className={`w-4 h-4 shrink-0 ${currentView === 'admin-usuarios' ? 'text-white' : 'text-purple-400'}`} />
+                    {!isSidebarCollapsed && <span className="truncate">Usuarios y Roles</span>}
                   </div>
-                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                    currentView === 'admin-usuarios'
-                      ? 'bg-white/20 text-white'
-                      : 'bg-purple-500/20 text-purple-300'
-                  }`}>
-                    {store.getUsuarios().length}
-                  </span>
+                  {!isSidebarCollapsed ? (
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                      currentView === 'admin-usuarios'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-purple-500/20 text-purple-300'
+                    }`}>
+                      {store.getUsuarios().length}
+                    </span>
+                  ) : (
+                    <span className="absolute top-1.5 right-1.5 min-w-3.5 h-3.5 px-0.5 bg-purple-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
+                      {store.getUsuarios().length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => { vibrate(); setCurrentView('admin-analitica'); }}
+                  title="Análisis del Negocio"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium transition cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                  } ${
+                    currentView === 'admin-analitica'
+                      ? 'bg-blue-600 text-white font-bold shadow-sm'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <BarChart3 className={`w-4 h-4 shrink-0 ${currentView === 'admin-analitica' ? 'text-white' : 'text-emerald-400'}`} />
+                  {!isSidebarCollapsed && <span className="truncate">Análisis del Negocio</span>}
                 </button>
 
                 <button
                   onClick={() => { vibrate(); setCurrentView('admin-auditoria'); }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  title="Auditoría"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium transition cursor-pointer ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                  } ${
                     currentView === 'admin-auditoria'
                       ? 'bg-blue-600 text-white font-bold shadow-sm'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800'
                   }`}
                 >
-                  <Shield className={`w-4 h-4 ${currentView === 'admin-auditoria' ? 'text-white' : 'text-blue-400'}`} />
-                  <span>Auditoría</span>
+                  <Shield className={`w-4 h-4 shrink-0 ${currentView === 'admin-auditoria' ? 'text-white' : 'text-blue-400'}`} />
+                  {!isSidebarCollapsed && <span className="truncate">Auditoría</span>}
                 </button>
 
                 <button
                   onClick={() => { vibrate(); setIsNotificationModalOpen(true); }}
-                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                  title="Notificaciones"
+                  className={`w-full flex items-center rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer relative ${
+                    isSidebarCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2'
+                  }`}
                 >
                   <div className="flex items-center gap-3">
-                    <Bell className="w-4 h-4 text-rose-400" />
-                    <span>Notificaciones</span>
+                    <Bell className="w-4 h-4 text-rose-400 shrink-0" />
+                    {!isSidebarCollapsed && <span className="truncate">Notificaciones</span>}
                   </div>
                   {notificationService.getUnreadCount('admin') > 0 && (
-                    <span className="text-[10px] bg-red-600 text-white font-black px-1.5 py-0.5 rounded-full">
-                      {notificationService.getUnreadCount('admin')}
-                    </span>
+                    !isSidebarCollapsed ? (
+                      <span className="text-[10px] bg-red-600 text-white font-black px-1.5 py-0.5 rounded-full">
+                        {notificationService.getUnreadCount('admin')}
+                      </span>
+                    ) : (
+                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                    )
                   )}
                 </button>
               </nav>
 
               {/* Sidebar Footer */}
-              <div className="p-4 border-t border-slate-800 bg-slate-950/40 flex items-center justify-between">
-                <div className="min-w-0 pr-2">
-                  <div className="text-xs font-bold text-white truncate">
-                    {currentAdminUser?.nombre || 'Administrador'}
-                  </div>
-                  <div className="text-[10px] text-slate-400 truncate flex items-center gap-1.5 mt-0.5">
-                    <span
-                      className={`inline-block w-1.5 h-1.5 rounded-full ${
-                        currentAdminUser?.rol === 'Desarrollador'
-                          ? 'bg-amber-400'
-                          : currentAdminUser?.rol === 'Admin'
-                          ? 'bg-purple-400'
-                          : currentAdminUser?.rol === 'Supervisor'
-                          ? 'bg-blue-400'
-                          : 'bg-emerald-400'
-                      }`}
-                    />
-                    <span className="font-semibold text-slate-300">
-                      Rol: {currentAdminUser?.rol || 'Admin'}
-                    </span>
-                  </div>
-                </div>
-                <button
-                  onClick={() => {
-                    vibrate();
-                    setCurrentAdminUser(null);
-                    void signOutStaffSupabase();
-                    stopSupabaseRealtime();
-                    store.setDeveloperSession(false);
-                    localStorage.removeItem('colmado_current_admin_user');
-                    setCurrentView('admin-login');
-                    showToast('Sesión Cerrada', '', 'info');
-                  }}
-                  className="p-2 rounded-xl text-slate-400 hover:text-red-400 hover:bg-slate-800 transition cursor-pointer"
-                  title="Cerrar Sesión"
-                >
-                  <LogOut className="w-4 h-4" />
-                </button>
+              <div className={`border-t border-slate-800 bg-slate-950/40 transition-all duration-300 ${isSidebarCollapsed ? 'p-2 flex flex-col items-center gap-2' : 'p-4 flex items-center justify-between'}`}>
+                {!isSidebarCollapsed ? (
+                  <>
+                    <div className="min-w-0 pr-2">
+                      <div className="text-xs font-bold text-white truncate">
+                        {currentAdminUser?.nombre || 'Administrador'}
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate flex items-center gap-1.5 mt-0.5">
+                        <span
+                          className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+                            currentAdminUser?.rol === 'Desarrollador'
+                              ? 'bg-amber-400'
+                              : currentAdminUser?.rol === 'Admin'
+                              ? 'bg-purple-400'
+                              : currentAdminUser?.rol === 'Supervisor'
+                              ? 'bg-blue-400'
+                              : 'bg-emerald-400'
+                          }`}
+                        />
+                        <span className="font-semibold text-slate-300 truncate">
+                          Rol: {currentAdminUser?.rol || 'Admin'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        vibrate();
+                        setCurrentAdminUser(null);
+                        void signOutStaffSupabase();
+                        stopSupabaseRealtime();
+                        store.setDeveloperSession(false);
+                        store.setDemoSession(false);
+                        localStorage.removeItem('colmado_current_admin_user');
+                        setCurrentView('admin-login');
+                        showToast('Sesión Cerrada', '', 'info');
+                      }}
+                      className="p-2 rounded-xl text-slate-400 hover:text-red-400 hover:bg-slate-800 transition cursor-pointer shrink-0"
+                      title="Cerrar Sesión"
+                    >
+                      <LogOut className="w-4 h-4" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div
+                      className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center font-black text-xs text-white relative"
+                      title={`${currentAdminUser?.nombre || 'Administrador'} (Rol: ${currentAdminUser?.rol || 'Admin'})`}
+                    >
+                      {(currentAdminUser?.nombre || 'A').charAt(0).toUpperCase()}
+                      <span
+                        className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border border-slate-900 ${
+                          currentAdminUser?.rol === 'Desarrollador'
+                            ? 'bg-amber-400'
+                            : currentAdminUser?.rol === 'Admin'
+                            ? 'bg-purple-400'
+                            : currentAdminUser?.rol === 'Supervisor'
+                            ? 'bg-blue-400'
+                            : 'bg-emerald-400'
+                        }`}
+                      />
+                    </div>
+                    <button
+                      onClick={() => {
+                        vibrate();
+                        setCurrentAdminUser(null);
+                        void signOutStaffSupabase();
+                        stopSupabaseRealtime();
+                        store.setDeveloperSession(false);
+                        store.setDemoSession(false);
+                        localStorage.removeItem('colmado_current_admin_user');
+                        setCurrentView('admin-login');
+                        showToast('Sesión Cerrada', '', 'info');
+                      }}
+                      className="w-9 h-9 rounded-xl text-slate-400 hover:text-red-400 hover:bg-slate-800 flex items-center justify-center transition cursor-pointer"
+                      title="Cerrar Sesión"
+                    >
+                      <LogOut className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
               </div>
             </aside>
 
@@ -2143,6 +2469,17 @@ export default function App() {
                   >
                     <Clock className="w-5 h-5 text-blue-600" />
                     Historial de Movimientos
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => { vibrate(10); setCurrentView('admin-analitica'); setDrawerOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-6 py-3.5 text-sm font-bold transition touch-manipulation cursor-pointer ${
+                      currentView === 'admin-analitica' ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <BarChart3 className="w-5 h-5 text-emerald-600" />
+                    Análisis del Negocio
                   </button>
 
                   <button
@@ -2280,6 +2617,7 @@ export default function App() {
                     void signOutStaffSupabase();
                     stopSupabaseRealtime();
                     store.setDeveloperSession(false);
+                    store.setDemoSession(false);
                     localStorage.removeItem('colmado_current_admin_user');
                     setCurrentView('admin-login');
                     showToast('Sesión Cerrada', '', 'info');
@@ -2487,6 +2825,24 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+
+                {/* Acceso a la sesión de análisis del negocio */}
+                <button
+                  type="button"
+                  onClick={() => { vibrate(); setCurrentView('admin-analitica'); }}
+                  className="w-full text-left bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-4 flex items-center gap-3 shadow-md hover:shadow-lg transition active:scale-[0.99] cursor-pointer"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                    <BarChart3 className="w-5 h-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-black text-white uppercase tracking-wide">Sesión de Análisis</div>
+                    <div className="text-[11px] text-slate-300 truncate">
+                      Deudores, retrasos y recuperación con recomendaciones
+                    </div>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+                </button>
 
 
 
@@ -2857,7 +3213,7 @@ export default function App() {
 
             {/* TAB CLIENTES */}
             {adminTab === 'clientes' && (
-              <div className="w-full flex flex-col pb-44 lg:pb-24 px-3 sm:px-4 lg:px-0">
+              <div className="page-content w-full flex flex-col">
 
                 {/* Header Desktop y Tablet (≥ 768px) */}
                 <div className="hidden lg:block mb-6">
@@ -2877,7 +3233,7 @@ export default function App() {
                 </div>
 
                 {/* Scanner / Búsqueda: una sola instancia para todos los tamaños */}
-                <div className="w-full mb-4 bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-2xs">
+                <div className="search-wrapper w-full mb-4">
                   <ClientSearchScanner
                     clientes={adminClientes}
                     activeMode={clienteSearchModo}
@@ -2922,7 +3278,7 @@ export default function App() {
 
                   {/* Clientes List (Grid fluido: las tarjetas ocupan todo el ancho disponible) */}
                   <div
-                    className="grid gap-4 w-full auto-rows-fr"
+                    className="clientes-grid grid gap-4 w-full auto-rows-fr"
                     style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))' }}
                   >
                     {filteredClientes.map(c => {
@@ -2940,7 +3296,7 @@ export default function App() {
                               openClientDetail(c);
                             }
                           }}
-                          className={`cliente-card w-full h-full p-4 rounded-2xl flex flex-col justify-between gap-3 cursor-pointer hover:shadow-md transition active:scale-[0.99] select-none touch-manipulation ${
+                          className={`client-card cliente-card w-full h-full p-4 rounded-2xl flex flex-col justify-between gap-3 cursor-pointer hover:shadow-md transition active:scale-[0.99] select-none touch-manipulation ${
                             pagaHoy && c.saldo > 0
                               ? 'bg-red-50/40 border-2 border-red-300 shadow-xs'
                               : 'bg-white border border-slate-200/80 shadow-xs hover:border-slate-300'
@@ -2984,7 +3340,7 @@ export default function App() {
                           </div>
 
                           {/* Nivel Inferior: Límite acordado y etiquetas a la izquierda; botones de acción rápida a la derecha */}
-                          <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
+                          <div className="pt-2.5 border-t border-slate-100">
                             <div className="flex items-center gap-2 min-w-0 flex-nowrap overflow-hidden py-0.5 whitespace-nowrap">
                               <span className="hidden xl:inline-block text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-lg shrink-0 whitespace-nowrap">
                                 Lím: {formatoMoneda(c.limite)}
@@ -3014,7 +3370,7 @@ export default function App() {
                               )}
                             </div>
 
-                            <div className="flex items-center gap-3 md:gap-2 shrink-0 whitespace-nowrap">
+                            <div className="client-actions mt-2.5">
                               {c.telefono && (
                                 <a
                                   href={`tel:${c.telefono}`}
@@ -3022,7 +3378,7 @@ export default function App() {
                                     e.stopPropagation();
                                     vibrate(10);
                                   }}
-                                  className="w-8 h-8 rounded-xl bg-blue-50 border border-blue-200 text-blue-600 hover:bg-blue-100 flex items-center justify-center transition shadow-2xs"
+                                  className="action-btn bg-blue-50 border border-blue-200 text-blue-600 hover:bg-blue-100 flex items-center justify-center transition shadow-2xs"
                                   title={`Llamar al ${c.telefono}`}
                                 >
                                   <Phone className="w-3.5 h-3.5" />
@@ -3034,6 +3390,7 @@ export default function App() {
                                   nombreColmado={datosColmado.nombre}
                                   pagaHoy={pagaHoy}
                                   size="sm"
+                                  className="action-btn"
                                   onOpenModal={(cli) => {
                                     vibrate(15);
                                     setWhatsAppModalCliente(cli as ClienteCalculado);
@@ -3051,7 +3408,7 @@ export default function App() {
                                   generarHistorialCompletoClientePDF(c, movs);
                                   showToast('Historial en PDF', `Descargando historial detallado de ${c.nombre}...`, 'success');
                                 }}
-                                className="w-8 h-8 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-700 hover:bg-amber-100 flex items-center justify-center transition shadow-2xs hover:scale-105 active:scale-95"
+                                className="action-btn bg-amber-50 border border-amber-200/80 text-amber-700 hover:bg-amber-100 flex items-center justify-center transition shadow-2xs hover:scale-105 active:scale-95"
                                 title={`Descargar historial detallado de ${c.nombre} en PDF`}
                                 aria-label="Descargar historial en PDF"
                               >
@@ -3065,7 +3422,7 @@ export default function App() {
                                   vibrate(10);
                                   setActiveNfcModalCliente(c);
                                 }}
-                                className={`w-8 h-8 rounded-xl flex items-center justify-center transition border ${
+                                className={`action-btn flex items-center justify-center transition border ${
                                   c.nfcUid
                                     ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100 shadow-2xs'
                                     : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600'
@@ -3082,16 +3439,11 @@ export default function App() {
                                   vibrate(10);
                                   setActiveQrModalCliente(c);
                                 }}
-                                className="w-8 h-8 rounded-xl bg-blue-50/70 border border-blue-200 text-blue-600 hover:bg-blue-100 flex items-center justify-center transition shadow-2xs"
-                                title="Ver código QR personal"
+                                className="action-btn bg-blue-50/70 border border-blue-200 text-blue-600 hover:bg-blue-100 flex items-center justify-center transition shadow-2xs"
+                                title="Ver c��digo QR personal"
                               >
                                 <QrCode className="w-3.5 h-3.5" />
                               </button>
-
-
-                              <div className="w-8 h-8 md:w-6 md:h-6 flex items-center justify-center text-slate-300">
-                                <ChevronRight className="w-3.5 h-3.5 md:w-4 md:h-4" />
-                              </div>
                             </div>
                           </div>
                         </div>
@@ -3344,7 +3696,7 @@ export default function App() {
         {/* 4. ADMIN DETALLE CLIENTE */}
         {/* ======================================================== */}
         {currentView === 'admin-detalle-cliente' && selectedClientDetail && (
-          <div className="flex-1 w-full bg-slate-50 min-h-[100dvh] lg:h-screen lg:overflow-y-auto lg:overscroll-contain main-content-scroll pb-36 lg:pb-12 relative">
+          <div className="flex-1 w-full bg-slate-50 min-h-[100dvh] lg:h-screen lg:overflow-y-auto lg:overscroll-contain pb-36 lg:pb-24 relative">
             {/* HEADER MOVIL (< 1024px) - fijo arriba con safe-area (Fiel a detalle_clientes.html) */}
             <div className="lg:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between gap-2 bg-gradient-to-r from-[#1f4df2] to-[#3260fb] text-white p-4 shadow-md pt-[calc(1.25rem+env(safe-area-inset-top))]">
               <div className="flex items-center gap-3 min-w-0">
@@ -3386,18 +3738,51 @@ export default function App() {
             </div>
 
             {/* HEADER ESCRITORIO (>= 1024px) */}
-            <div className="hidden lg:flex justify-between items-center gap-3 w-full px-8 xl:px-10 pt-6 pb-4 border-b border-slate-200">
-              <div className="flex items-center gap-3 min-w-0">
+            <div className="hidden lg:flex justify-between items-center gap-4 w-full px-3 lg:px-6 pt-6 pb-4 border-b border-slate-200">
+              <div className="flex items-center gap-3.5 min-w-0">
                 <button
                   onClick={() => setCurrentView('admin-dashboard')}
                   className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer"
-                  title="Volver"
+                  title="Volver al panel"
                 >
                   <ArrowLeft className="w-5 h-5" />
                 </button>
                 <div className="min-w-0">
-                  <h2 className="text-2xl font-black text-slate-900 tracking-tight">Detalle del Cliente</h2>
-                  <p className="text-xs text-slate-500">Ficha comercial y estado de cuenta</p>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="text-2xl lg:text-3xl font-black text-slate-900 tracking-tight uppercase">
+                      {selectedClientDetail.nombre}
+                    </h2>
+                    {selectedClientDetail.apodo && (
+                      <span className="text-xs font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
+                        "{selectedClientDetail.apodo}"
+                      </span>
+                    )}
+                    <span className={`inline-flex items-center text-xs font-black px-2.5 py-0.5 rounded-full ${
+                      selectedClientDetail.saldo > 0
+                        ? 'bg-rose-50 text-rose-600 border border-rose-200'
+                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    }`}>
+                      {selectedClientDetail.saldo > 0 ? 'Con Deuda' : 'Al Día'}
+                    </span>
+                    {selectedClientDetail.bloqueada && (
+                      <span className="inline-flex items-center text-xs font-black px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-300">
+                        Bloqueado
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 flex items-center gap-2 mt-1 font-medium">
+                    <span className="font-semibold text-slate-600">Cuenta:</span>
+                    <span className="font-mono font-bold text-slate-700">{selectedClientDetail.numeroCuenta || generarNumeroCuentaCliente(selectedClientDetail.id)}</span>
+                    {selectedClientDetail.telefono && (
+                      <>
+                        <span>·</span>
+                        <span className="flex items-center gap-1 text-slate-600">
+                          <Phone className="w-3 h-3 text-slate-400" />
+                          <span>{selectedClientDetail.telefono}</span>
+                        </span>
+                      </>
+                    )}
+                  </p>
                 </div>
               </div>
 
@@ -3425,7 +3810,7 @@ export default function App() {
             </div>
 
             {/* Contenedor principal con Grid de 12 Columnas (Ancho fluido completo) */}
-            <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 pt-[calc(4.75rem+env(safe-area-inset-top))] lg:pt-4 pb-12">
+            <div className="w-full px-3 sm:px-4 lg:px-4 pt-[calc(4.75rem+env(safe-area-inset-top))] lg:pt-4 pb-12">
               {/* VISTA MOVIL (< 1024px): Carrusel Deslizable Elegante que reduce la saturación */}
               <div className="block lg:hidden mb-6">
                 <ClientDetailCarousel
@@ -3500,15 +3885,7 @@ export default function App() {
                       await refreshAdminDashboard();
                     }
                   }}
-                  onDownloadVipCard={async () => {
-                    vibrate(15);
-                    try {
-                      await descargarTarjetaVipImagen(selectedClientDetail, datosColmado);
-                      showToast('Tarjeta VIP', `Imagen de ${selectedClientDetail.nombre} descargada`, 'success');
-                    } catch {
-                      showToast('Error', 'No se pudo generar la imagen de la tarjeta', 'error');
-                    }
-                  }}
+                  onDownloadVipCard={() => void handleDescargarTarjetaVip(selectedClientDetail)}
                   onDownloadFullHistoryPdf={() => {
                     vibrate(10);
                     generarHistorialCompletoClientePDF(selectedClientDetail, selectedClientHistory);
@@ -3540,16 +3917,17 @@ export default function App() {
                         {selectedClientDetail.nombre.charAt(0).toUpperCase()}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <h3 className="font-black text-lg text-slate-900 leading-tight">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 block">CLIENTE</span>
+                        <h3 className="font-black text-xl text-slate-900 leading-tight uppercase truncate" title={selectedClientDetail.nombre}>
                           {selectedClientDetail.nombre}
-                          {selectedClientDetail.apodo && (
-                            <span className="text-xs font-bold text-indigo-600 block mt-0.5">
-                              "{selectedClientDetail.apodo}"
-                            </span>
-                          )}
                         </h3>
-                        <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1">
-                          <Phone className="w-3 h-3 text-slate-400" />
+                        {selectedClientDetail.apodo && (
+                          <span className="text-xs font-bold text-indigo-600 block mt-0.5">
+                            "{selectedClientDetail.apodo}"
+                          </span>
+                        )}
+                        <p className="text-xs text-slate-500 mt-1 flex items-center gap-1 font-medium">
+                          <Phone className="w-3.5 h-3.5 text-slate-400" />
                           <span>{selectedClientDetail.telefono}</span>
                         </p>
                         <div className="mt-1 flex items-center gap-1.5 flex-wrap">
@@ -3567,33 +3945,6 @@ export default function App() {
                           )}
                         </div>
                       </div>
-                    </div>
-
-                    {/* Tarjeta de descarga de la Tarjeta VIP del cliente */}
-                    <div className="mb-4 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50 to-indigo-50 p-3.5 flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-500/25 shrink-0">
-                        <CreditCard className="w-5 h-5" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-black text-slate-800 leading-tight">Tarjeta VIP del Cliente</div>
-                        <div className="text-[10px] text-slate-500 font-medium leading-snug">Descárgala como imagen para imprimir o compartir</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          vibrate(15);
-                          try {
-                            await descargarTarjetaVipImagen(selectedClientDetail, datosColmado);
-                            showToast('Tarjeta VIP', `Imagen de ${selectedClientDetail.nombre} descargada`, 'success');
-                          } catch {
-                            showToast('Error', 'No se pudo generar la imagen de la tarjeta', 'error');
-                          }
-                        }}
-                        className="shrink-0 py-2.5 px-3 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-xl font-bold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Descargar</span>
-                      </button>
                     </div>
 
                     {/* Botón limpio para abrir Modal de WhatsApp */}
@@ -3811,6 +4162,29 @@ export default function App() {
                 {/* COLUMNA PRINCIPAL DERECHA: lg:col-span-8 xl:col-span-9 */}
                 {/* ======================================================== */}
                 <div className="hidden lg:block lg:col-span-8 xl:col-span-9 space-y-6">
+                  {/* Tarjeta VIP del cliente (misma que el portal) */}
+                  <div className="rounded-3xl border border-slate-100 bg-white p-4 shadow-md sm:p-5">
+                    <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:gap-6">
+                      <div className="mx-auto w-full max-w-sm">
+                        <ClientVipCard cliente={selectedClientDetail} datosColmado={datosColmado} />
+                      </div>
+                      <div className="min-w-0 flex-1 text-center xl:text-left">
+                        <div className="text-xs font-black uppercase tracking-wider text-slate-800">Tarjeta VIP del Cliente</div>
+                        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                          Descárgala como imagen para imprimir o compartirla con {selectedClientDetail.nombre.split(' ')[0]}.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void handleDescargarTarjetaVip(selectedClientDetail)}
+                          className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-blue-700 active:scale-95 cursor-pointer xl:w-auto"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Descargar tarjeta</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Fila Superior: 2 Columnas (Acciones + Abonos vs Autorizados + Resumen) */}
                   <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
                     
@@ -4059,9 +4433,11 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                </div>
+              </div>
 
-                  {/* Fila Inferior AMPLIADA: Movimientos de este cliente a Ancho Completo */}
-                  <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-xs w-full">
+              {/* Fila Inferior AMPLIADA: Movimientos de este cliente a todo el ancho */}
+              <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-xs w-full mt-6">
                     <div className="flex flex-col gap-2.5 mb-3">
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <h4 className="font-bold text-slate-800 text-xs sm:text-sm uppercase tracking-wide flex items-center gap-1.5">
@@ -4217,11 +4593,7 @@ export default function App() {
                       </div>
                     )}
                   </div>
-                </div>
-
-              </div>
             </div>
-
             {/* Barra de Acciones Fija Inferior Siempre Visible: [ Salir ] [ Fiado ] [ Abono ] (Fiel a detalle_clientes.html) */}
             <div className="fixed bottom-0 left-0 lg:left-64 right-0 z-40 bg-white border-t border-[#e0e0e0] px-4 py-3 pb-[calc(12px+env(safe-area-inset-bottom))] shadow-[0_-2px_10px_rgba(0,0,0,0.05)] flex items-center justify-center">
               <div className="w-full max-w-5xl lg:max-w-6xl mx-auto flex items-center gap-2.5">
@@ -4245,7 +4617,7 @@ export default function App() {
                   disabled={selectedClientDetail.bloqueada}
                   onClick={() => {
                     vibrate(15);
-                    setFormFiadoCliente(String(selectedClientDetail.id));
+                    handleFiadoClienteChange(String(selectedClientDetail.id));
                     setCurrentView('admin-fiado');
                   }}
                   className={`flex-1 py-3 px-3 font-bold text-sm rounded-xl flex items-center justify-center gap-1.5 transition active:scale-95 border-none cursor-pointer ${
@@ -4359,28 +4731,109 @@ export default function App() {
         {/* 8. FORM NUEVO CLIENTE (Admin) */}
         {/* ======================================================== */}
         {currentView === 'admin-crear-cliente' && (
-          <div className="flex-1 w-full bg-slate-50 min-h-[100dvh] lg:h-screen lg:overflow-y-auto lg:overscroll-contain main-content-scroll pb-32 relative">
-            {/* Header móvil FIXED con safe-area superior */}
-            <header className="fixed top-0 left-0 right-0 z-40 flex items-center justify-between gap-3 bg-blue-700 text-white p-4 shadow-md pt-[calc(1.25rem+env(safe-area-inset-top))]">
-              <div className="flex items-center gap-3 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setCurrentView('admin-dashboard')}
-                  className="w-10 h-10 rounded-xl bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer"
-                  title="Volver"
-                >
-                  <ArrowLeft className="w-5 h-5 text-white" />
-                </button>
-                <div className="min-w-0">
-                  <h2 className="text-base font-black leading-tight text-white truncate">Nuevo Cliente</h2>
-                  <p className="text-[10px] text-blue-200 truncate">Crear cuenta comercial y libreta de fiados</p>
-                </div>
-              </div>
-            </header>
+          <AdminFormShell
+            tone="indigo"
+            title="Nuevo cliente"
+            subtitle="Crea la cuenta comercial y su libreta de fiados"
+            onVolver={() => setCurrentView('admin-dashboard')}
+            aside={
+              <>
+                <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Vista previa</p>
 
-            <div className="w-full max-w-2xl lg:max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-[calc(5rem+env(safe-area-inset-top))] pb-20">
-              <form onSubmit={handleCrearCliente} className="space-y-4">
-                <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-100 shadow-md space-y-4">
+                  <div className="mt-4 flex items-center gap-3">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-indigo-100 text-base font-black text-indigo-700">
+                      {formNewClientNombre.trim()
+                        ? formNewClientNombre
+                            .trim()
+                            .split(/\s+/)
+                            .slice(0, 2)
+                            .map(parte => parte[0]?.toUpperCase())
+                            .join('')
+                        : '?'}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-lg font-black leading-tight text-slate-900">
+                        {formNewClientNombre.trim() || 'Nombre del cliente'}
+                      </p>
+                      <p className="truncate text-xs font-medium text-slate-500">
+                        {formNewClientApodo.trim() ? `“${formNewClientApodo.trim()}”` : 'Sin apodo'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-5 space-y-2.5 border-t border-slate-100 pt-4 text-sm">
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="font-medium text-slate-500">Teléfono</span>
+                      <span className="text-right font-bold text-slate-900">
+                        {formNewClientTel
+                          ? formNewClientTel.length === 10
+                            ? `${formNewClientTel.slice(0, 3)}-${formNewClientTel.slice(3, 6)}-${formNewClientTel.slice(6)}`
+                            : formNewClientTel
+                          : 'Pendiente'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="font-medium text-slate-500">PIN</span>
+                      <span className="font-bold tracking-widest text-slate-900">
+                        {formNewClientPin ? '•'.repeat(formNewClientPin.length) : 'Pendiente'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="font-medium text-slate-500">Límite de fiado</span>
+                      <span className="text-right font-bold text-slate-900">
+                        {formatoMoneda(Number(formNewClientLimite) || 0)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="font-medium text-slate-500">Días de pago</span>
+                      <span className="text-right font-bold text-slate-900">{formNewClientDias || '15,30'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="font-medium text-slate-500">Autorizados</span>
+                      <span className="text-right font-bold text-slate-900">
+                        {formNewClientAuts.filter(aut => aut.nombre.trim()).length + 1}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="mt-4 rounded-2xl border border-indigo-100 bg-indigo-50 p-3 text-[11px] font-medium leading-relaxed text-indigo-900">
+                    El titular se agrega automáticamente con el nombre y el teléfono indicados.
+                  </p>
+                </section>
+
+                <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <button
+                    type="submit"
+                    form="form-nuevo-cliente"
+                    disabled={isSubmitting}
+                    className="w-full cursor-pointer rounded-2xl bg-indigo-600 py-3.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {isSubmitting ? 'Creando cliente...' : 'Crear cliente'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentView('admin-dashboard')}
+                    className="mt-2 w-full cursor-pointer rounded-2xl px-3 py-2.5 text-xs font-bold text-slate-500 transition hover:bg-slate-50 hover:text-slate-700"
+                  >
+                    Cancelar y volver
+                  </button>
+                </section>
+              </>
+            }
+          >
+            <form id="form-nuevo-cliente" onSubmit={handleCrearCliente} className="space-y-4">
+                <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+                      <User className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black text-slate-900">Datos del cliente</h3>
+                      <p className="text-xs font-medium text-slate-500">Identificación y acceso a su cuenta</p>
+                    </div>
+                  </div>
+
                   {/* Grid 2 campos: Nombre y Apodo */}
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <div>
@@ -4471,6 +4924,11 @@ export default function App() {
                     </div>
                   </div>
 
+                  <div className="border-t border-slate-100 pt-5">
+                    <h3 className="text-sm font-black text-slate-900">Condiciones del crédito</h3>
+                    <p className="text-xs font-medium text-slate-500">Límite y calendario de pago acordados</p>
+                  </div>
+
                   {/* Grid 2 campos: Límite de fiado y Días de pago */}
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <div>
@@ -4521,25 +4979,30 @@ export default function App() {
                 </div>
 
               {/* Dynamic Authorized persons */}
-              <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-md">
-                <div className="flex justify-between items-center mb-3">
-                  <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
-                    <UserCheck className="w-4 h-4 text-purple-600" />
-                    Autorizados iniciales (Opcional)
-                  </h3>
+              <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-purple-50 text-purple-600">
+                      <UserCheck className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black text-slate-900">Autorizados iniciales</h3>
+                      <p className="text-xs font-medium text-slate-500">Opcional · pueden retirar fiado a su nombre</p>
+                    </div>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setFormNewClientAuts(prev => [...prev, { nombre: '', parentesco: '' }])}
-                    className="text-xs text-blue-600 font-bold hover:underline"
+                    className="shrink-0 cursor-pointer rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100"
                   >
                     + Agregar
                   </button>
                 </div>
 
                 {formNewClientAuts.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-2">
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-xs text-slate-500">
                     El titular se agrega automáticamente. Puedes añadir parientes aquí o más tarde.
-                  </p>
+                  </div>
                 ) : (
                   <div className="space-y-2">
                     {formNewClientAuts.map((aut, idx) => (
@@ -4576,7 +5039,9 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => setFormNewClientAuts(prev => prev.filter((_, i) => i !== idx))}
-                            className="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0"
+                            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-red-50 text-red-600 transition hover:bg-red-100"
+                            title="Eliminar autorizado"
+                            aria-label="Eliminar autorizado"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -4587,16 +5052,17 @@ export default function App() {
                 )}
               </div>
 
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full py-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-2xl text-base shadow-lg transition active:scale-98 disabled:opacity-50"
-              >
-                {isSubmitting ? 'Creando Cliente...' : 'Crear Cliente'}
-              </button>
+              <div className="xl:hidden">
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full cursor-pointer rounded-2xl bg-indigo-600 py-4 text-base font-bold text-white shadow-lg transition hover:bg-indigo-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {isSubmitting ? 'Creando Cliente...' : 'Crear Cliente'}
+                </button>
+              </div>
             </form>
-            </div>
-          </div>
+          </AdminFormShell>
         )}
 
         {/* ======================================================== */}
@@ -4605,6 +5071,19 @@ export default function App() {
         {currentView === 'admin-auditoria' && (
           <AdminAuditoriaView
             historial={adminHistorial}
+            onVolver={() => setCurrentView('admin-dashboard')}
+            vibrate={vibrate}
+          />
+        )}
+
+        {/* ======================================================== */}
+        {/* 9.0 SESIÓN DE ANÁLISIS DEL NEGOCIO (Admin) */}
+        {/* ======================================================== */}
+        {currentView === 'admin-analitica' && (
+          <AdminAnaliticaView
+            clientes={adminClientes}
+            historial={adminHistorial}
+            nombreColmado={datosColmado.nombre}
             onVolver={() => setCurrentView('admin-dashboard')}
             vibrate={vibrate}
           />
@@ -4741,68 +5220,19 @@ export default function App() {
 
             <header className="bg-white px-4 sm:px-6 pb-3.5 pt-[calc(0.875rem+env(safe-area-inset-top))] lg:pt-3.5 border-b border-slate-100 flex items-center justify-between sticky top-0 z-30 shadow-xs">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
-                  <Crown className="w-6 h-6 fill-white text-white" />
+                <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white shadow-md shadow-blue-500/20 ring-4 ring-blue-50 shrink-0">
+                  <span className="text-sm font-black tracking-wider">
+                    {inicialesNombre(currentClient.nombre)}
+                  </span>
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-base sm:text-lg font-black text-slate-900 leading-tight truncate">
-                    Hola, {currentClient.nombre.split(' ')[0]}
+                  <h2 className="text-lg sm:text-xl font-black text-slate-900 leading-tight truncate">
+                    Hola, {currentClient.nombre.trim().split(/\s+/)[0]} 👋
                   </h2>
-                  <p className="text-xs font-semibold text-slate-400 truncate">
+                  <p className="text-[11px] sm:text-xs font-semibold text-slate-400 truncate">
                     {datosColmado.nombre} · {etiquetaCliente}
                   </p>
                 </div>
-              </div>
-
-              {/* Navegación integrada en el Header (solo escritorio ya no; el bottom nav cubre móvil y tablet) */}
-              <div className="hidden items-center gap-1 bg-slate-100/90 p-1 rounded-2xl border border-slate-200/80">
-                <button
-                  onClick={() => { vibrate(); setClientTab('inicio'); }}
-                  className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition flex items-center gap-1.5 ${
-                    clientTab === 'inicio'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Home className="w-3.5 h-3.5" />
-                  <span>Inicio</span>
-                </button>
-
-                <button
-                  onClick={() => { vibrate(); setClientTab('movimientos'); }}
-                  className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition flex items-center gap-1.5 ${
-                    clientTab === 'movimientos' || clientTab === 'historial'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <ListOrdered className="w-3.5 h-3.5" />
-                  <span>Historial</span>
-                </button>
-
-                <button
-                  onClick={() => { vibrate(); setClientTab('tarjeta'); }}
-                  className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition flex items-center gap-1.5 ${
-                    clientTab === 'tarjeta'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <CreditCard className="w-3.5 h-3.5" />
-                  <span>Mi Tarjeta</span>
-                </button>
-
-                <button
-                  onClick={() => { vibrate(); setClientTab('perfil'); }}
-                  className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition flex items-center gap-1.5 ${
-                    clientTab === 'perfil'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <User className="w-3.5 h-3.5" />
-                  <span>Perfil</span>
-                </button>
               </div>
 
               {/* Botones de la derecha */}
@@ -4840,31 +5270,50 @@ export default function App() {
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                   {/* Columna Principal / Izquierda en Desktop */}
                   <div className="lg:col-span-8 space-y-4">
-                    {/* Tarjeta Azul: DEUDA ACTUAL */}
+                    {/* Tarjeta de saldo: DEUDA ACTUAL */}
                     <div className="rounded-3xl p-6 sm:p-7 bg-gradient-to-br from-blue-600 via-blue-600 to-indigo-700 text-white shadow-xl shadow-blue-500/20 relative overflow-hidden">
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-blue-100 tracking-wider uppercase">
-                        <CreditCard className="w-4 h-4 text-blue-200" />
-                        <span>DEUDA ACTUAL</span>
-                      </div>
+                      <div className="absolute -right-20 -top-24 w-60 h-60 rounded-full border border-white/10 pointer-events-none" />
+                      <div className="absolute -right-8 -bottom-28 w-52 h-52 rounded-full border border-white/10 pointer-events-none" />
 
-                      <div className="text-3xl sm:text-4xl font-black text-white tracking-tight mt-1 mb-2.5">
-                        RD$ {currentClient.saldo.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </div>
-
-                      <div className="mb-4">
-                        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-bold text-white shadow-xs">
-                          <span className={`w-2 h-2 rounded-full ${currentClient.saldo <= 0 ? 'bg-emerald-300' : currentClient.estadoPago === 'pendiente' ? 'bg-amber-300' : 'bg-emerald-300'}`}></span>
-                          Estado: {currentClient.saldo <= 0 ? 'Al día' : currentClient.estadoPago === 'pendiente' ? 'Pendiente' : 'Al día'}
+                      <div className="relative flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-blue-100 tracking-wider uppercase">
+                            <CreditCard className="w-3.5 h-3.5 text-blue-200" />
+                            <span>Saldo pendiente</span>
+                          </div>
+                          <div className="flex items-center gap-2 mt-2">
+                            <div className="text-3xl sm:text-4xl font-black tracking-tight truncate">
+                              {ocultarMonto(currentClient.saldo)}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => { vibrate(8); setShowClientBalance(v => !v); }}
+                              className="shrink-0 p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-blue-100 transition active:scale-90 touch-manipulation"
+                              aria-label={showClientBalance ? 'Ocultar saldo' : 'Mostrar saldo'}
+                            >
+                              {showClientBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                            </button>
+                          </div>
                         </div>
+
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-md text-[10px] font-bold text-white shrink-0">
+                          <span className={`w-1.5 h-1.5 rounded-full ${currentClient.saldo <= 0 || currentClient.estadoPago === 'al_dia' ? 'bg-emerald-300' : 'bg-amber-300'}`}></span>
+                          {currentClient.saldo <= 0 || currentClient.estadoPago === 'al_dia' ? 'Al día' : currentClient.estadoPago === 'pendiente' ? 'Pendiente' : 'Sin pagos'}
+                        </span>
                       </div>
 
-                      <div className="flex items-center justify-between text-xs font-bold text-blue-100 mb-1.5">
-                        <span>Límite: RD$ {currentClient.limite.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                        <span>Disponible: RD$ {Math.max(0, currentClient.limite - currentClient.saldo).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                      <div className="relative flex items-center gap-1.5 mt-3 text-[10px] font-bold text-blue-100">
+                        <Calendar className="w-3.5 h-3.5" />
+                        <span>Próximo pago: {formatearFechaCorta(currentClient.proximoPago)}</span>
+                      </div>
+
+                      <div className="relative flex items-center justify-between text-[11px] font-bold text-blue-100 mt-5 mb-1.5">
+                        <span>Límite {ocultarMonto(currentClient.limite)}</span>
+                        <span>Disponible {ocultarMonto(Math.max(0, currentClient.limite - currentClient.saldo))}</span>
                       </div>
 
                       {/* Barra de progreso */}
-                      <div className="w-full h-2.5 rounded-full bg-black/25 overflow-hidden">
+                      <div className="relative w-full h-2 rounded-full bg-black/25 overflow-hidden">
                         <div
                           className="h-full bg-amber-400 rounded-full transition-all duration-500"
                           style={{
@@ -4874,134 +5323,176 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Dos mini tarjetas (Próximo Pago & Estado) */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-xs border border-slate-100 flex flex-col justify-between">
-                        <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mb-3">
-                          <Calendar className="w-5 h-5 text-blue-600" />
-                        </div>
-                        <div>
-                          <div className="text-[10px] font-black text-slate-400 tracking-wider uppercase">
-                            PRÓXIMO PAGO
-                          </div>
-                          <div className="text-base sm:text-lg font-black text-slate-900 mt-0.5">
-                            {formatearFechaCorta(currentClient.proximoPago)}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-xs border border-slate-100 flex flex-col justify-between">
-                        <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-3">
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                        </div>
-                        <div>
-                          <div className="text-[10px] font-black text-slate-400 tracking-wider uppercase">
-                            ESTADO
-                          </div>
-                          <div className={`text-base sm:text-lg font-black mt-0.5 ${currentClient.saldo <= 0 ? 'text-emerald-600' : currentClient.estadoPago === 'pendiente' ? 'text-amber-600' : 'text-emerald-600'}`}>
-                            {currentClient.saldo <= 0 ? 'Al día' : currentClient.estadoPago === 'pendiente' ? 'Pendiente' : 'Al día'}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
                     {/* ACCIONES RÁPIDAS */}
                     <div>
-                      <div className="text-xs font-black text-slate-800 uppercase tracking-wider mb-2.5">
-                        ACCIONES RÁPIDAS
+                      <div className="flex items-center justify-between mb-3">
+                        <span className="text-sm font-black text-slate-900">Acciones rápidas</span>
                       </div>
-                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="grid grid-cols-4 gap-2.5">
                         <button
                           type="button"
                           onClick={() => { vibrate(); setClientTab('tarjeta'); }}
-                          className="bg-white rounded-2xl p-4 shadow-xs border border-slate-100 flex flex-col items-center justify-center hover:bg-slate-50 active:scale-95 transition group cursor-pointer touch-manipulation"
+                          className="bg-slate-900 text-white rounded-2xl py-3.5 px-2 shadow-lg shadow-slate-900/15 flex flex-col items-center justify-center gap-2 active:scale-95 transition touch-manipulation"
                         >
-                          <CreditCard className="w-6 h-6 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                          <span className="text-xs font-bold text-slate-700">Mi Tarjeta</span>
+                          <CreditCard className="w-5 h-5" />
+                          <span className="text-[10px] font-bold leading-none">Mi Tarjeta</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => { vibrate(); setClientTab('movimientos'); }}
-                          className="bg-white rounded-2xl p-4 shadow-xs border border-slate-100 flex flex-col items-center justify-center hover:bg-slate-50 active:scale-95 transition group cursor-pointer touch-manipulation"
+                          className="bg-white rounded-2xl py-3.5 px-2 border border-slate-200/80 flex flex-col items-center justify-center gap-2 text-slate-700 hover:bg-slate-50 active:scale-95 transition touch-manipulation"
                         >
-                          <ListOrdered className="w-6 h-6 text-purple-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                          <span className="text-xs font-bold text-slate-700 truncate">Historial</span>
+                          <ListOrdered className="w-5 h-5" />
+                          <span className="text-[10px] font-bold leading-none">Historial</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => { vibrate(); setClientTab('perfil'); }}
-                          className="bg-white rounded-2xl p-4 shadow-xs border border-slate-100 flex flex-col items-center justify-center hover:bg-slate-50 active:scale-95 transition group cursor-pointer touch-manipulation"
+                          className="bg-white rounded-2xl py-3.5 px-2 border border-slate-200/80 flex flex-col items-center justify-center gap-2 text-slate-700 hover:bg-slate-50 active:scale-95 transition touch-manipulation"
                         >
-                          <User className="w-6 h-6 text-slate-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                          <span className="text-xs font-bold text-slate-700">Mi Perfil</span>
+                          <User className="w-5 h-5" />
+                          <span className="text-[10px] font-bold leading-none">Mi Perfil</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => { vibrate(); setIsChangePinModalOpen(true); }}
-                          className="bg-white rounded-2xl p-4 shadow-xs border border-slate-100 flex flex-col items-center justify-center hover:bg-amber-50/50 active:scale-95 transition group cursor-pointer touch-manipulation border-amber-100/60"
+                          className="bg-white rounded-2xl py-3.5 px-2 border border-slate-200/80 flex flex-col items-center justify-center gap-2 text-slate-700 hover:bg-slate-50 active:scale-95 transition touch-manipulation"
                         >
-                          <Key className="w-6 h-6 text-amber-500 mb-1.5 group-hover:scale-110 transition-transform" />
-                          <span className="text-xs font-bold text-slate-700 truncate">Cambiar PIN</span>
+                          <Key className="w-5 h-5" />
+                          <span className="text-[10px] font-bold leading-none">Cambiar PIN</span>
                         </button>
                       </div>
                     </div>
 
-                    {/* Últimos movimientos */}
-                    <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-xs">
-                      <div className="flex items-center justify-between mb-4">
+                    {/* AUTORIZADOS */}
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
                         <div className="flex items-center gap-2">
-                          <Clock className="w-4 h-4 text-blue-600" />
-                          <span className="text-sm font-black text-slate-900">Últimos movimientos</span>
+                          <UserCheck className="w-4 h-4 text-slate-500" />
+                          <span className="text-sm font-black text-slate-900">Autorizados</span>
+                          <span className="text-[10px] font-bold text-slate-400">({clientAutorizados.length})</span>
                         </div>
                         <button
-                          onClick={() => { vibrate(); setClientTab('movimientos'); }}
-                          className="text-xs font-bold text-blue-600 hover:text-blue-700 hover:underline"
+                          onClick={() => { vibrate(); setClientTab('perfil'); }}
+                          className="text-[11px] font-bold text-slate-600 hover:text-slate-900 transition"
                         >
                           Ver todos →
                         </button>
                       </div>
 
+                      <div className="flex gap-3 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 snap-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                        {clientAutorizados.map((a, i) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => { vibrate(8); setClientTab('perfil'); }}
+                            className="snap-start shrink-0 w-[76px] flex flex-col items-center gap-1.5 touch-manipulation"
+                          >
+                            <div className="relative">
+                              <div className={`w-16 h-16 rounded-full flex items-center justify-center text-sm font-black ${pastelAvatar[i % pastelAvatar.length]}`}>
+                                {inicialesNombre(a.nombre)}
+                              </div>
+                              <span className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full border-2 border-white ${a.bloqueado ? 'bg-red-500' : 'bg-emerald-500'}`} />
+                            </div>
+                            <span className="text-[11px] font-bold text-slate-700 truncate w-full text-center">
+                              {a.nombre.split(' ')[0]}
+                            </span>
+                            <span className="text-[9px] font-semibold text-slate-400 truncate w-full text-center">
+                              {a.bloqueado ? 'Bloqueado' : a.parentesco}
+                            </span>
+                          </button>
+                        ))}
+
+                        <button
+                          type="button"
+                          onClick={() => { vibrate(8); setClientTab('perfil'); }}
+                          className="snap-start shrink-0 w-[76px] flex flex-col items-center gap-1.5 touch-manipulation"
+                        >
+                          <div className="w-16 h-16 rounded-full border-2 border-dashed border-slate-300 bg-slate-50 flex items-center justify-center text-slate-400">
+                            <PlusCircle className="w-6 h-6" />
+                          </div>
+                          <span className="text-[11px] font-bold text-slate-600 truncate w-full text-center">Agregar</span>
+                          <span className="text-[9px] font-semibold text-slate-400 truncate w-full text-center">Gestionar</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Movimientos */}
+                    <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-xs">
+                      <div className="flex items-center justify-between gap-3 mb-4">
+                        <span className="text-sm font-black text-slate-900">Movimientos</span>
+                        <div className="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl">
+                          {(['hoy', 'ayer', 'todos'] as const).map(f => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => { vibrate(8); setClientHomeFilter(f); }}
+                              aria-pressed={clientHomeFilter === f}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition touch-manipulation ${
+                                clientHomeFilter === f ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-500 hover:text-slate-700'
+                              }`}
+                            >
+                              {f === 'hoy' ? 'Hoy' : f === 'ayer' ? 'Ayer' : 'Todos'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
                       <div className="divide-y divide-slate-100">
-                        {clientMovimientos.length === 0 ? (
-                          <div className="py-6 text-center text-xs text-slate-400">
-                            Sin movimientos registrados
+                        {clientHomeMovimientos.length === 0 ? (
+                          <div className="py-8 text-center text-xs text-slate-400">
+                            {clientHomeFilter === 'todos'
+                              ? 'Sin movimientos registrados'
+                              : `Sin movimientos de ${clientHomeFilter === 'hoy' ? 'hoy' : 'ayer'}`}
                           </div>
                         ) : (
-                          clientMovimientos.slice(0, 4).map(m => {
+                          clientHomeMovimientos.slice(0, 5).map(m => {
                             const esFiado = m.tipo === 'Fiado';
                             return (
-                              <div
+                              <button
+                                type="button"
                                 key={m.idMov}
                                 onClick={() => { vibrate(10); setActiveReceipt(m); }}
-                                className="py-3 flex items-center justify-between cursor-pointer hover:bg-slate-50/80 -mx-2 px-2 rounded-xl transition"
+                                className="w-full text-left py-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 -mx-2 px-2 rounded-xl transition touch-manipulation"
                               >
-                                <div className="flex items-center gap-3 min-w-0">
-                                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${esFiado ? 'bg-red-50 text-red-500' : 'bg-emerald-50 text-emerald-600'}`}>
+                                <span className="flex items-center gap-3 min-w-0">
+                                  <span className={`w-11 h-11 rounded-2xl inline-flex items-center justify-center shrink-0 ${esFiado ? 'bg-red-50 text-red-500' : 'bg-emerald-50 text-emerald-600'}`}>
                                     {esFiado ? <ShoppingBag className="w-5 h-5" /> : <ArrowDown className="w-5 h-5" />}
-                                  </div>
-                                  <div className="min-w-0">
-                                    <div className="font-bold text-xs text-slate-800 truncate">
+                                  </span>
+                                  <span className="block min-w-0">
+                                    <span className="block font-bold text-xs text-slate-800 truncate">
                                       {m.observaciones || (esFiado ? (m.autorizadoNombre || 'Compra') : 'Abono realizado')}
-                                    </div>
-                                    <div className="text-[10px] text-slate-400">
-                                      {formatMovementRelative(m)}
-                                    </div>
-                                  </div>
-                                </div>
+                                    </span>
+                                    <span className="block text-[10px] font-semibold text-slate-400 truncate">
+                                      {esFiado ? `Fiado${m.autorizadoNombre ? ` · ${m.autorizadoNombre}` : ''}` : 'Abono'}
+                                    </span>
+                                  </span>
+                                </span>
 
-                                <div className="text-right shrink-0">
-                                  <div className={`text-sm font-black ${esFiado ? 'text-red-600' : 'text-emerald-600'}`}>
-                                    {esFiado ? '-' : '+'}RD$ {m.monto.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                  </div>
-                                </div>
-                              </div>
+                                <span className="block text-right shrink-0">
+                                  <span className={`block text-sm font-black ${esFiado ? 'text-red-600' : 'text-emerald-600'}`}>
+                                    {esFiado ? '-' : '+'}{ocultarMonto(m.monto)}
+                                  </span>
+                                  <span className="block text-[10px] font-semibold text-slate-400">
+                                    {formatMovementRelative(m)}
+                                  </span>
+                                </span>
+                              </button>
                             );
                           })
                         )}
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => { vibrate(); setClientTab('movimientos'); }}
+                        className="mt-2 w-full py-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-slate-600 transition touch-manipulation"
+                      >
+                        Ver todos los movimientos
+                      </button>
                     </div>
                   </div>
 
@@ -5081,31 +5572,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Resumen de Autorizados */}
-                    <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-xs">
-                      <div className="flex justify-between items-center mb-2">
-                        <span className="text-xs font-black text-slate-800 uppercase tracking-wider">
-                          Autorizados ({clientAutorizados.length})
-                        </span>
-                        <button
-                          onClick={() => { vibrate(); setClientTab('perfil'); }}
-                          className="text-xs text-blue-600 font-bold hover:underline"
-                        >
-                          Gestionar →
-                        </button>
-                      </div>
-                      <p className="text-[11px] text-slate-400 mb-2">Personas que pueden retirar fiado a tu nombre:</p>
-                      <div className="space-y-1.5">
-                        {clientAutorizados.slice(0, 3).map(a => (
-                          <div key={a.id} className="text-xs flex items-center justify-between p-2 rounded-xl bg-slate-50">
-                            <span className="font-bold text-slate-800 truncate">{a.nombre}</span>
-                            <span className={`text-[9px] px-1.5 py-0.5 rounded-md font-bold ${a.bloqueado ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                              {a.bloqueado ? 'Bloqueado' : a.parentesco}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
                   </div>
                 </div>
               </div>
@@ -5702,15 +6168,15 @@ export default function App() {
             </div>
 
             {/* Bottom Nav Client (solo móvil < 768px para evitar tapar la pantalla en desktop) */}
-            <nav className="lg:hidden fixed bottom-0 left-0 right-0 w-full bg-white/95 backdrop-blur-md border-t border-slate-200/80 px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex items-center justify-around z-30 shadow-lg">
+            <nav className="lg:hidden fixed bottom-3 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] max-w-md bg-white/95 backdrop-blur-md border border-slate-200/80 rounded-2xl px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex items-center justify-around z-30 shadow-xl shadow-slate-900/10">
               <button
                 type="button"
                 onClick={() => { vibrate(); setClientTab('inicio'); }}
                 className={`flex-1 flex flex-col items-center py-1 font-bold text-[10px] transition touch-manipulation cursor-pointer ${
-                  clientTab === 'inicio' ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
+                  clientTab === 'inicio' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
                 }`}
               >
-                <Home className="w-5 h-5 mb-0.5" />
+                <Home className={`w-5 h-5 mb-0.5 ${clientTab === 'inicio' ? 'text-blue-600' : ''}`} />
                 <span>Inicio</span>
               </button>
 
@@ -5718,10 +6184,10 @@ export default function App() {
                 type="button"
                 onClick={() => { vibrate(); setClientTab('tarjeta'); }}
                 className={`flex-1 flex flex-col items-center py-1 font-bold text-[10px] transition touch-manipulation cursor-pointer ${
-                  clientTab === 'tarjeta' ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
+                  clientTab === 'tarjeta' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
                 }`}
               >
-                <CreditCard className="w-5 h-5 mb-0.5" />
+                <CreditCard className={`w-5 h-5 mb-0.5 ${clientTab === 'tarjeta' ? 'text-blue-600' : ''}`} />
                 <span>Card</span>
               </button>
 
@@ -5729,10 +6195,10 @@ export default function App() {
                 type="button"
                 onClick={() => { vibrate(); setClientTab('movimientos'); }}
                 className={`flex-1 flex flex-col items-center py-1 font-bold text-[10px] transition touch-manipulation cursor-pointer ${
-                  clientTab === 'movimientos' || clientTab === 'historial' ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
+                  clientTab === 'movimientos' || clientTab === 'historial' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
                 }`}
               >
-                <ListOrdered className="w-5 h-5 mb-0.5" />
+                <ListOrdered className={`w-5 h-5 mb-0.5 ${clientTab === 'movimientos' || clientTab === 'historial' ? 'text-blue-600' : ''}`} />
                 <span className="truncate">Historial</span>
               </button>
 
@@ -5740,10 +6206,10 @@ export default function App() {
                 type="button"
                 onClick={() => { vibrate(); setClientTab('perfil'); }}
                 className={`flex-1 flex flex-col items-center py-1 font-bold text-[10px] transition touch-manipulation cursor-pointer ${
-                  clientTab === 'perfil' ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
+                  clientTab === 'perfil' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
                 }`}
               >
-                <User className="w-5 h-5 mb-0.5" />
+                <User className={`w-5 h-5 mb-0.5 ${clientTab === 'perfil' ? 'text-blue-600' : ''}`} />
                 <span>Perfil</span>
               </button>
             </nav>

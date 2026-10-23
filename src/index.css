@@ -315,3 +315,63 @@ main, .main-content-scroll {
 .animate-spin-fast {
   animation: spin 0.7s linear infinite;
 }
+
+/* =============================================================== */
+/* 10. PORTAL DEL COLMADERO — PESTAÑA CLIENTES                    */
+/* =============================================================== */
+
+/* Contenedor principal: casi borde a borde */
+.page-content {
+  padding: 10px max(10px, env(safe-area-inset-right)) calc(88px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  max-width: none;          /* quita cualquier límite tipo escritorio */
+  width: 100%;
+}
+
+/* Quita la tarjeta que envuelve buscador + pestañas */
+.search-wrapper {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+/* Tarjeta de cliente: menos aire lateral */
+.client-card {
+  margin: 0;
+  padding: 12px;
+  border-radius: 14px;
+}
+
+/* Separación uniforme entre tarjetas */
+.clientes-grid {
+  column-gap: 16px;
+  row-gap: 14px;
+}
+
+/* Fila de acciones a todo el ancho */
+.client-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.client-actions .action-btn {
+  flex: 1 1 0;              /* cada botón reparte el ancho */
+  width: auto;
+  height: auto;
+  min-width: 0;
+  max-width: 56px;
+  aspect-ratio: 1;
+  border-radius: 14px;
+}
+
+/* Opcional: lista de borde a borde estilo nativo */
+@media (max-width: 480px) {
+  .client-card {
+    margin-inline: -10px;   /* cancela el padding del contenedor */
+    border-radius: 0;
+    border-inline: 0;
+    box-shadow: none;
+    border-bottom: 1px solid rgba(0,0,0,.06);
+  }
+}

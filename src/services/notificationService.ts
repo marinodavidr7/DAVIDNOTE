@@ -12,6 +12,7 @@ export interface ColmadoNotification {
   leida: boolean;
   targetRol: 'admin' | 'cliente' | 'todos';
   clienteId?: number;
+  clienteNombre?: string;
   monto?: number;
   url?: string;
   data?: Record<string, any>;
@@ -154,12 +155,13 @@ class NotificationService {
     cuerpo: string;
     targetRol: 'admin' | 'cliente' | 'todos';
     clienteId?: number;
+    clienteNombre?: string;
     monto?: number;
     url?: string;
     tag?: string;
     data?: Record<string, any>;
   }): Promise<boolean> {
-    const { tipo, titulo, cuerpo, targetRol, clienteId, monto, url = '/', tag, data } = params;
+    const { tipo, titulo, cuerpo, targetRol, clienteId, clienteNombre, monto, url = '/', tag, data } = params;
 
     // 1. Guardar en historial local siempre para visibilidad en la app
     const nuevaNotificacion: ColmadoNotification = {
@@ -171,6 +173,7 @@ class NotificationService {
       leida: false,
       targetRol,
       clienteId,
+      clienteNombre,
       monto,
       url,
       data
@@ -255,6 +258,7 @@ class NotificationService {
       cuerpo: `${cliente.nombre} fue registrado con cupo de crédito ${limiteFormateado}. Tel: ${cliente.telefono}`,
       targetRol: 'admin',
       clienteId: cliente.id,
+      clienteNombre: cliente.nombre,
       tag: `nuevo-cliente-${cliente.id}`,
       url: '/#admin-clientes'
     });
@@ -268,6 +272,7 @@ class NotificationService {
       cuerpo: `${autorizadoNombre} (${parentesco}) fue registrado como autorizado a fiar para ${clienteNombre}.`,
       targetRol: 'admin',
       clienteId,
+      clienteNombre,
       tag: `nuevo-aut-${Date.now()}`,
       url: '/#admin-clientes'
     });
@@ -297,7 +302,14 @@ class NotificationService {
       cuerpo: mensaje,
       targetRol: 'todos',
       clienteId: info.clienteId,
-      monto: info.saldo,
+      clienteNombre: info.clienteNombre,
+      monto: info.bloqueado && info.montoIntentado ? info.montoIntentado : info.saldo,
+      data: {
+        saldo: info.saldo,
+        limite: info.limite,
+        montoIntentado: info.montoIntentado,
+        bloqueado: !!info.bloqueado
+      },
       tag: `limite-${info.clienteNombre}-${Date.now()}`,
       url: '/#admin-clientes'
     });
@@ -329,7 +341,13 @@ class NotificationService {
       cuerpo: `Se anotó una compra de ${montoFormateado} ${quien}. Tu saldo pendiente actual es ${nuevoSaldoFormateado}${disponibleTexto}. ¡Gracias por preferirnos!`,
       targetRol: 'todos',
       clienteId: info.clienteId,
+      clienteNombre: info.clienteNombre,
       monto: info.monto,
+      data: {
+        nuevoSaldo: info.nuevoSaldo,
+        limite: info.limite,
+        quienCompro: info.quienCompro
+      },
       tag: `consumo-${info.clienteId}-${Date.now()}`,
       url: '/#client-dashboard'
     });
@@ -351,7 +369,9 @@ class NotificationService {
       cuerpo: `Se acreditó tu pago de ${montoFormateado}. Tu saldo pendiente restante es ${nuevoSaldoFormateado}. ¡Muchas gracias!`,
       targetRol: 'todos',
       clienteId: info.clienteId,
+      clienteNombre: info.clienteNombre,
       monto: info.monto,
+      data: { nuevoSaldo: info.nuevoSaldo },
       tag: `abono-${info.clienteId}-${Date.now()}`,
       url: '/#client-dashboard'
     });
@@ -414,8 +434,14 @@ class NotificationService {
     this.saveNotifications();
   }
 
-  public clearNotifications() {
-    this.notifications = [];
+  public clearNotifications(rol?: 'admin' | 'cliente', clienteId?: number) {
+    if (!rol) {
+      this.notifications = [];
+      this.saveNotifications();
+      return;
+    }
+    const visibleIds = new Set(this.getNotifications(rol, clienteId).map((n) => n.id));
+    this.notifications = this.notifications.filter((n) => !visibleIds.has(n.id));
     this.saveNotifications();
   }
 }

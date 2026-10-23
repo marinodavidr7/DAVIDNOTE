@@ -22,6 +22,7 @@ import {
 import { ClienteCalculado, DatosColmado, Autorizado, Movimiento } from '../types';
 import { formatoMoneda } from '../utils/paymentCycle';
 import { WhatsAppIcon } from './WhatsAppButton';
+import { ClientVipCard } from './ClientVipCard';
 
 interface ClientDetailCarouselProps {
   client: ClienteCalculado;
@@ -493,51 +494,19 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
         {/* ========================================================= */}
         {currentSlide === 1 && (
           <div className="space-y-4 animate-in fade-in duration-200">
-            {/* Tarjeta VIP Visual fiel a detalle_clientes.html */}
-            <div
-              className="rounded-2xl p-5 text-white relative shadow-[0_10px_20px_rgba(27,79,242,0.3)] overflow-hidden"
-              style={{ background: 'linear-gradient(135deg, #1b4ff2 40%, #f57c00 100%)' }}
-            >
-              {/* Círculo translúcido superior */}
-              <div className="absolute -top-12 -right-12 w-36 h-36 bg-white/10 rounded-full pointer-events-none" />
-
-              {/* Header de la Tarjeta */}
-              <div className="flex justify-between items-center mb-7">
-                <div className="w-[35px] h-[25px] bg-[#d4af37] rounded shadow-xs" />
-                <div className="text-xs font-semibold tracking-wider uppercase">
-                  {datosColmado.nombre || 'SÚPER COLMADO DAVID'}
-                </div>
-              </div>
-
-              {/* Número de Tarjeta */}
-              <div className="text-base tracking-[2px] mb-5 font-mono">
-                {client.numeroCuenta || `CU-27001-${String(client.id).padStart(6, '0')}`}
-              </div>
-
-              {/* Footer de la Tarjeta */}
-              <div className="flex justify-between items-end">
-                <div>
-                  <div className="text-[10px] opacity-80 mb-0.5 uppercase tracking-wider font-semibold">TITULAR</div>
-                  <div className="text-sm font-bold uppercase tracking-wide">{client.nombre}</div>
-                </div>
-                <div className="text-right">
-                  <button
-                    type="button"
-                    onClick={onDownloadVipCard}
-                    className="bg-white text-[#1b4ff2] border-none py-2 px-3.5 rounded-lg font-semibold text-xs cursor-pointer flex items-center gap-1.5 transition active:scale-95 shadow-sm"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Descargar</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Marca DÉBITO Comercio en la esquina inferior */}
-              <div className="absolute bottom-5 right-5 font-bold italic text-sm text-right leading-tight pointer-events-none opacity-90">
-                DÉBITO<br />
-                <span className="text-[10px] not-italic font-normal">Comercio</span>
-              </div>
+            {/* Misma tarjeta VIP que el portal del cliente */}
+            <div className="mx-auto w-full max-w-md">
+              <ClientVipCard cliente={client} datosColmado={datosColmado} />
             </div>
+
+            <button
+              type="button"
+              onClick={onDownloadVipCard}
+              className="w-full p-3 rounded-xl bg-white hover:bg-[#f5f7ff] text-[#1b4ff2] border border-[#dbe4ff] font-semibold text-sm flex justify-center items-center gap-2 cursor-pointer transition active:scale-98"
+            >
+              <Download className="w-4 h-4" />
+              <span>Descargar tarjeta</span>
+            </button>
 
             {/* Accesos QR y NFC */}
             <div className="flex gap-2.5">

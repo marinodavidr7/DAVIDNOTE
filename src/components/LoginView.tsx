@@ -141,14 +141,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <div className="w-full flex-1 flex flex-col justify-between bg-white p-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 lg:p-10">
         {/* Top Navigation Bar */}
         <div className="w-full max-w-md mx-auto flex items-center justify-end pt-1 pb-4">
-          <button
-            type="button"
-            onClick={onOpenApkGuide}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-xs transition border border-amber-200 active:scale-95"
+          <a
+            href="https://www.mediafire.com/file/8vtf8wmbz361r2o/Colmapp.apk/file"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-xs transition border border-amber-200 active:scale-95 cursor-pointer shadow-xs"
+            title="Descargar APP / APK"
           >
             <Smartphone className="w-3.5 h-3.5" />
-            <span>App / APK</span>
-          </button>
+            <span>APP / APK</span>
+          </a>
         </div>
 
         {/* Login Card */}

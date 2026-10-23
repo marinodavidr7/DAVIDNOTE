@@ -11,7 +11,7 @@ import {
   RotateCcw,
   Tag
 } from 'lucide-react';
-import { ClienteCalculado } from '../types';
+import { ClienteCalculado, generarNumeroCuentaCliente } from '../types';
 import { store } from '../services/storeService';
 import { isNfcAvailable, startNfcRead, type NfcReader } from '../services/nfcService';
 
@@ -230,10 +230,19 @@ export const ClientNfcModal: React.FC<ClientNfcModalProps> = ({
                   type="text"
                   value={inputUid}
                   onChange={e => setInputUid(e.target.value.toUpperCase())}
-                  placeholder="Ej: 04:A1:B2:C3:D4 o NFC-0001..."
+                  placeholder="No. de cuenta (CU-...) o UID del tag"
                   className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-xs text-slate-900 uppercase focus:outline-hidden focus:border-indigo-600 focus:bg-white focus:ring-1 focus:ring-indigo-600 transition"
                 />
               </div>
+
+              <button
+                type="button"
+                onClick={() => setInputUid((cliente.numeroCuenta || generarNumeroCuentaCliente(cliente.id)).toUpperCase())}
+                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition shrink-0"
+                title="Usar el número de cuenta como contenido del tag"
+              >
+                No. cuenta
+              </button>
 
               {nfcSupported && (
                 <button

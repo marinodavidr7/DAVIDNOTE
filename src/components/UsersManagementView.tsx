@@ -66,6 +66,18 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   const [formSubmitting, setFormSubmitting] = useState(false);
 
   const isDevSession = store.isDeveloperSession();
+  const isSuperPrivileged =
+    currentUser?.rol === 'Desarrollador' ||
+    currentUser?.uuid === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
+    currentUser?.email?.toLowerCase() === 'marinodavidr06@de.com' ||
+    isDevSession;
+
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<number, boolean>>({});
+  const [changePasswordUser, setChangePasswordUser] = useState<Usuario | null>(null);
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [changePasswordSubmitting, setChangePasswordSubmitting] = useState(false);
+
   const rolesInfo: PermisosRol[] = useMemo(() => store.getRolesInfo(), [isDevSession]);
 
   const refreshUsuarios = () => {
@@ -226,6 +238,40 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
       refreshUsuarios();
     } else {
       showToast('No permitido', res.message || 'No se pudo cambiar el estado.', 'error');
+    }
+  };
+
+  // Handle Super-Admin Change Password
+  const handleChangePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!changePasswordUser) return;
+    const pass = newPasswordInput.trim();
+    if (!pass) {
+      showToast('Error', 'Ingresa una contraseña válida', 'error');
+      return;
+    }
+    vibrate(20);
+    setChangePasswordSubmitting(true);
+    try {
+      const res = await store.cambiarPasswordUsuario(
+        changePasswordUser.id,
+        pass,
+        currentUser?.nombre || 'Desarrollador'
+      );
+      if (res.success) {
+        showToast(
+          'Contraseña Actualizada',
+          `Se actualizó la contraseña para ${changePasswordUser.nombre} en la base de datos Supabase.`,
+          'success'
+        );
+        refreshUsuarios();
+        setChangePasswordUser(null);
+        setNewPasswordInput('');
+      } else {
+        showToast('Error', res.message || 'No se pudo actualizar la contraseña.', 'error');
+      }
+    } finally {
+      setChangePasswordSubmitting(false);
     }
   };
 
@@ -609,6 +655,45 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                           {u.ultimoAcceso && (
                             <div className="text-[10px] text-slate-400">
                               Último acceso: {new Date(u.ultimoAcceso).toLocaleDateString()} {new Date(u.ultimoAcceso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </div>
+                          )}
+
+                          {/* Ver y Cambiar Contraseña (Acceso Desarrollador / Super Admin adce807a-6a87-48b2-bad2-95b5ff17af7c) */}
+                          {isSuperPrivileged && (
+                            <div className="mt-2.5 p-2 rounded-xl bg-amber-50/90 border border-amber-200/90 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <KeyRound className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                <span className="text-[10px] font-bold text-amber-900 uppercase">Clave:</span>
+                                <span className="font-mono text-xs font-black text-slate-800 truncate">
+                                  {visiblePasswords[u.id] ? (u.password || '••••') : '••••••••'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    vibrate(10);
+                                    setVisiblePasswords(prev => ({ ...prev, [u.id]: !prev[u.id] }));
+                                  }}
+                                  className="p-1 rounded-lg hover:bg-amber-200/70 text-amber-800 transition cursor-pointer"
+                                  title={visiblePasswords[u.id] ? 'Ocultar contraseña' : 'Ver contraseña'}
+                                >
+                                  {visiblePasswords[u.id] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    vibrate(10);
+                                    setChangePasswordUser(u);
+                                    setNewPasswordInput('');
+                                    setShowNewPassword(false);
+                                  }}
+                                  className="text-[10px] font-extrabold text-amber-950 bg-amber-200 hover:bg-amber-300 px-2 py-0.5 rounded-lg transition shadow-2xs cursor-pointer"
+                                  title="Cambiar contraseña de este usuario en Supabase"
+                                >
+                                  Cambiar
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>
@@ -1101,6 +1186,82 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                 Restablecer
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: CAMBIAR CONTRASEÑA (SUPER ADMIN / DESARROLLADOR) */}
+      {/* ======================================================== */}
+      {changePasswordUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-2xl border border-slate-100">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-base text-slate-900">Cambiar Contraseña</h3>
+                  <p className="text-xs text-slate-500">{changePasswordUser.nombre}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePasswordUser(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleChangePasswordSubmit} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nueva Contraseña para {changePasswordUser.nombre}
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    required
+                    autoFocus
+                    value={newPasswordInput}
+                    onChange={e => setNewPasswordInput(e.target.value)}
+                    placeholder="Escribe la nueva contraseña"
+                    className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 text-xs sm:text-sm font-medium"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword(!showNewPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[11px] text-amber-700 mt-1.5 flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  Se actualizará directamente en la base de datos Supabase.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setChangePasswordUser(null)}
+                  className="py-2.5 px-4 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50 transition cursor-pointer text-xs"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={changePasswordSubmitting || !newPasswordInput.trim()}
+                  className="py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black shadow-md shadow-amber-500/25 transition cursor-pointer text-xs active:scale-95 disabled:opacity-50"
+                >
+                  {changePasswordSubmitting ? 'Guardando...' : 'Guardar Clave'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

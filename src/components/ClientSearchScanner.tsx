@@ -14,7 +14,7 @@ import {
   Radio
 } from 'lucide-react';
 import jsQR from 'jsqr';
-import { ClienteCalculado } from '../types';
+import { ClienteCalculado, generarNumeroCuentaCliente } from '../types';
 import { isNfcAvailable, startNfcRead, type NfcReader } from '../services/nfcService';
 
 interface ClientSearchScannerProps {
@@ -145,11 +145,23 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
     } catch {}
 
     let clienteEncontrado: ClienteCalculado | undefined;
+    const normCuenta = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const cuentaDe = (c: ClienteCalculado) => c.numeroCuenta || generarNumeroCuentaCliente(c.id);
 
-    // Intento 1: Es JSON con ID o código
+    // Intento 1: JSON (tarjetas antiguas) o cuenta en texto plano
     try {
       const parsed = JSON.parse(rawQr);
-      if (parsed.id) {
+      const cuentaJson = parsed?.numeroCuenta || parsed?.numero_cuenta || parsed?.cuenta;
+      if (cuentaJson) {
+        const normC = normCuenta(String(cuentaJson));
+        const matches = clientes.filter(c => normCuenta(cuentaDe(c)) === normC);
+        if (matches.length > 1) {
+          setCameraError('El número de cuenta leído coincide con varios clientes. Corrige las cuentas duplicadas.');
+          return;
+        }
+        clienteEncontrado = matches[0];
+      }
+      if (!clienteEncontrado && parsed.id) {
         clienteEncontrado = clientes.find(c => c.id === Number(parsed.id));
       }
       if (!clienteEncontrado && parsed.telefono) {
@@ -157,10 +169,24 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
         clienteEncontrado = clientes.find(c => c.telefono.replace(/[^0-9]/g, '') === tel);
       }
     } catch {
-      // No es JSON
+      // No es JSON: se interpreta como número de cuenta
     }
 
-    // Intento 2: Búsqueda por ID numérico (#1, CLIENTE:1, QR-1-...)
+    // Intento 2: número de cuenta, luego ID/código (compatibilidad)
+    if (!clienteEncontrado) {
+      const clean = rawQr.trim();
+      const cleanNorm = normCuenta(clean);
+      const porCuenta = clientes.filter(c => {
+        const cuenta = normCuenta(cuentaDe(c));
+        return !!cuenta && (cleanNorm === cuenta || (cuenta.length >= 6 && cleanNorm.includes(cuenta)));
+      });
+      if (porCuenta.length > 1) {
+        setCameraError('El número de cuenta leído coincide con varios clientes. Corrige las cuentas duplicadas.');
+        return;
+      }
+      clienteEncontrado = porCuenta[0];
+    }
+
     if (!clienteEncontrado) {
       const clean = rawQr.trim();
       clienteEncontrado = clientes.find(c => {
@@ -268,7 +294,18 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
     const normPayload = norm(cleanPayload);
     const normSerial = norm(cleanSerial);
 
-    const encontrado = clientes.find(c => {
+    const cuentaDe = (c: ClienteCalculado) => norm(c.numeroCuenta || generarNumeroCuentaCliente(c.id));
+
+    const porCuenta = clientes.filter(c => {
+      const cuenta = cuentaDe(c);
+      return cuenta.length >= 6 && (normPayload === cuenta || normPayload.includes(cuenta));
+    });
+    if (porCuenta.length > 1) {
+      setNfcError('El número de cuenta leído coincide con varios clientes. Corrige las cuentas duplicadas.');
+      return;
+    }
+
+    const encontrado = porCuenta[0] || clientes.find(c => {
       const idStr = String(c.id);
       const tel = c.telefono.replace(/[^0-9]/g, '');
       const uid = (c.nfcUid || '').toLowerCase();

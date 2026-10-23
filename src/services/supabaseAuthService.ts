@@ -18,14 +18,20 @@ function uuidToNumericId(uuid: string): number {
 }
 
 function mapPerfilToUsuario(perfil: any): Usuario {
+  const isSuperDev =
+    String(perfil.id) === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
+    (perfil.email && String(perfil.email).toLowerCase() === 'marinodavidr06@de.com');
   return {
     id: uuidToNumericId(String(perfil.id)),
+    uuid: String(perfil.id),
     nombre: perfil.nombre,
     email: perfil.email,
-    rol: (perfil.rol || 'Cajero') as RolUsuario,
+    password: perfil.password_hash || undefined,
+    rol: isSuperDev ? ('Desarrollador' as RolUsuario) : ((perfil.rol || 'Cajero') as RolUsuario),
     activo: perfil.activo !== false,
-    cargo:
-      perfil.rol === 'Admin'
+    cargo: isSuperDev
+      ? 'Desarrollador Principal & Arquitectura'
+      : perfil.rol === 'Admin'
         ? 'Administrador'
         : perfil.rol === 'Supervisor'
           ? 'Supervisor'

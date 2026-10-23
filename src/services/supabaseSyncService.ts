@@ -1,6 +1,20 @@
 import { supabase, testSupabaseConnection, SupabaseConnectionStatus } from '../lib/supabaseClient';
-import { store } from './storeService';
+import { store, DEMO_CLIENT_PHONES } from './storeService';
 import { Cliente, CuentaCliente, IdentificadorCliente, Movimiento, Autorizado, DatosColmado, Usuario, RolUsuario, generarNumeroCuentaCliente } from '../types';
+
+const normalizarComparacion = (valor?: string | null) =>
+  (valor || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+
+const esRegistroDemo = (nombre?: string | null, telefono?: string | null): boolean => {
+  const nombreLimpio = (nombre || '').trim();
+  if (/\(demo\)\s*$/i.test(nombreLimpio)) return true;
+  const telLimpio = (telefono || '').replace(/[^0-9]/g, '');
+  return DEMO_CLIENT_PHONES.includes(telLimpio) || DEMO_CLIENT_PHONES.includes(telLimpio.slice(-10));
+};
 
 export interface SyncResult {
   success: boolean;
@@ -26,6 +40,128 @@ export class SupabaseSyncService {
 
   public getCachedStatus(): SupabaseConnectionStatus | null {
     return this.lastCheckStatus;
+  }
+
+  /**
+   * Devuelve el autorizado local asociado a un movimiento. Prioriza ID numérico,
+   * luego el snapshot de nombre del autorizado, y finalmente fallback al titular.
+   */
+  private resolveAutorizadoLocal(
+    idCliente: number,
+    idAutorizado: number | null | undefined,
+    autorizadoNombre?: string
+  ): Autorizado | undefined {
+    const lista = store.getAutorizadosDeCliente(Number(idCliente));
+    const numId = idAutorizado != null ? Number(idAutorizado) : null;
+    if (numId && numId > 0) {
+      const directo = lista.find(a => Number(a.id) === numId);
+      if (directo) return directo;
+    }
+    if (autorizadoNombre && autorizadoNombre.trim() && autorizadoNombre !== '-' && autorizadoNombre !== 'Colmado') {
+      const porNombre = lista.find(
+        a => normalizarComparacion(a.nombre) === normalizarComparacion(autorizadoNombre)
+      );
+      if (porNombre) return porNombre;
+    }
+    return lista.find(a => (a.parentesco || '').trim().toLowerCase() === 'titular');
+  }
+
+  /**
+   * Garantiza que el autorizado exista en Supabase y devuelve su UUID.
+   * No se usa upsert porque la tabla no tiene restricción única (cliente_id, nombre).
+   */
+  private async ensureAutorizadoRemoto(
+    supabaseCliId: string,
+    aut: { nombre: string; parentesco?: string; telefono?: string; bloqueado?: boolean }
+  ): Promise<string | null> {
+    const nombre = (aut.nombre || '').trim();
+    if (!nombre || esRegistroDemo(nombre, aut.telefono)) return null;
+    const esTitular = (aut.parentesco || '').trim().toLowerCase() === 'titular';
+
+    try {
+      if (esTitular) {
+        // Para el titular de la cuenta, buscar por cliente_id y parentesco 'titular'
+        // para que al cambiar de nombre el cliente se ACTUALICE la misma fila en vez de insertar una nueva
+        const { data: titularesExistentes } = await supabase
+          .from('autorizados')
+          .select('id, nombre')
+          .eq('cliente_id', supabaseCliId)
+          .ilike('parentesco', 'titular');
+
+        if (titularesExistentes && titularesExistentes.length > 0) {
+          const titularId = titularesExistentes[0].id;
+          const { error: updErr } = await supabase
+            .from('autorizados')
+            .update({
+              nombre,
+              parentesco: 'Titular',
+              telefono: aut.telefono || null,
+              bloqueado: aut.bloqueado || false
+            })
+            .eq('id', titularId);
+
+          if (updErr) {
+            console.warn(`[SupabaseSync] Error actualizando titular ${nombre}:`, updErr.message);
+          }
+
+          // Si existían titulares duplicados previos en Supabase para este cliente, purgarlos
+          if (titularesExistentes.length > 1) {
+            for (let i = 1; i < titularesExistentes.length; i++) {
+              try {
+                await supabase.from('autorizados').delete().eq('id', titularesExistentes[i].id);
+              } catch {}
+            }
+          }
+
+          return titularId;
+        }
+      }
+
+      // Para parientes/terceros autorizados (o titular nuevo si no existía fila)
+      const { data: existentes } = await supabase
+        .from('autorizados')
+        .select('id')
+        .eq('cliente_id', supabaseCliId)
+        .eq('nombre', nombre)
+        .limit(1);
+
+      const existenteId = existentes?.[0]?.id as string | undefined;
+      if (existenteId) {
+        const { error: updErr } = await supabase
+          .from('autorizados')
+          .update({
+            parentesco: aut.parentesco || 'Autorizado',
+            telefono: aut.telefono || null,
+            bloqueado: aut.bloqueado || false
+          })
+          .eq('id', existenteId);
+        if (updErr) {
+          console.warn(`[SupabaseSync] Error actualizando autorizado ${nombre}:`, updErr.message);
+        }
+        return existenteId;
+      }
+
+      const { data: insertado, error: insErr } = await supabase
+        .from('autorizados')
+        .insert({
+          cliente_id: supabaseCliId,
+          nombre,
+          parentesco: aut.parentesco || 'Autorizado',
+          telefono: aut.telefono || null,
+          bloqueado: aut.bloqueado || false
+        })
+        .select('id')
+        .maybeSingle();
+
+      if (insErr) {
+        console.warn(`[SupabaseSync] Error insertando autorizado ${nombre}:`, insErr.message);
+        return null;
+      }
+      return (insertado?.id as string | undefined) || null;
+    } catch (err: any) {
+      console.warn(`[SupabaseSync] Excepción en ensureAutorizadoRemoto (${nombre}):`, err?.message || err);
+      return null;
+    }
   }
 
   /**
@@ -182,6 +318,9 @@ export class SupabaseSyncService {
    * a la base de datos de Supabase.
    */
   public async uploadLocalDataToSupabase(): Promise<SyncResult> {
+    if (store.isDemoSession()) {
+      return { success: false, message: 'La sincronización no está disponible en modo demo.' };
+    }
     if (this.isSyncing) {
       return { success: false, message: 'Ya hay una sincronización en progreso.' };
     }
@@ -227,6 +366,7 @@ export class SupabaseSyncService {
       // 2. Subir Clientes
       const clientesLocales = store.getClientesRaw();
       const clientesIdMap = new Map<number, string>(); // Local numeric ID -> Supabase UUID
+      const autorizadosRemotosCache = new Map<string, string | null>();
 
       for (const cli of clientesLocales) {
         // Parsear días de pago a int[]
@@ -239,7 +379,7 @@ export class SupabaseSyncService {
         let supabaseCliId: string | null = null;
         const { data: existing } = await supabase
           .from('clientes')
-          .select('id, telefono, numero_cuenta')
+          .select('id, telefono, numero_cuenta, pin_hash')
           .or(`telefono.eq.${cli.telefono}${cli.numeroCuenta ? `,numero_cuenta.eq.${cli.numeroCuenta}` : ''}`)
           .maybeSingle();
 
@@ -278,7 +418,8 @@ export class SupabaseSyncService {
               dias_pago: diasArray.length > 0 ? diasArray : [15, 30],
               nfc_uid: cli.nfcUid || null,
               codigo_qr: cli.codigoQR || null,
-              numero_cuenta: cli.numeroCuenta || null
+              numero_cuenta: cli.numeroCuenta || null,
+              pin_hash: /^\d{4}$/.test(String(cli.pin || '')) ? String(cli.pin).trim() : null
             })
             .select('id')
             .single();
@@ -293,6 +434,12 @@ export class SupabaseSyncService {
 
         if (supabaseCliId) {
           clientesIdMap.set(cli.id, supabaseCliId);
+
+          // Reparar clientes existentes sin PIN (el INSERT ya lo envía)
+          if (existing?.id && !existing.pin_hash && /^\d{4}$/.test(String(cli.pin || ''))) {
+            const pinOk = await this.syncPinClienteToSupabase(cli.telefono, String(cli.pin));
+            if (!pinOk) detalles.errores.push(`Cliente ${cli.nombre}: PIN no sincronizado`);
+          }
 
           // Subir cuentas/tarjetas (tabla cuentas)
           const erroresCuentas = await this.syncCuentasDeCliente(supabaseCliId, cli);
@@ -309,23 +456,11 @@ export class SupabaseSyncService {
           // Subir Autorizados de este cliente
           const autorizados = store.getAutorizadosDeCliente(cli.id);
           for (const aut of autorizados) {
-            const { error: autErr } = await supabase
-              .from('autorizados')
-              .upsert(
-                {
-                  cliente_id: supabaseCliId,
-                  nombre: aut.nombre,
-                  parentesco: aut.parentesco || 'Autorizado',
-                  telefono: aut.telefono || null,
-                  bloqueado: aut.bloqueado || false
-                },
-                { onConflict: 'cliente_id,nombre' }
-              );
-
-            if (autErr) {
-              detalles.errores.push(`Autorizado ${aut.nombre}: ${autErr.message}`);
-            } else {
+            const autId = await this.ensureAutorizadoRemoto(supabaseCliId, aut);
+            if (autId) {
               detalles.autorizadosSubidos++;
+            } else {
+              detalles.errores.push(`Autorizado ${aut.nombre}: no se pudo guardar`);
             }
           }
         }
@@ -354,10 +489,25 @@ export class SupabaseSyncService {
         const clave = `${supabaseCliId}|${tipo}|${Number(mov.monto)}|${isoFecha}`;
         if (clavesMovimientos.has(clave)) continue;
 
+        let autorizadoId: string | null = null;
+        if (mov.tipo === 'Fiado') {
+          const autLocal = this.resolveAutorizadoLocal(mov.idCliente, mov.idAutorizado, mov.autorizadoNombre);
+          if (autLocal) {
+            const cacheKey = `${mov.idCliente}|${(autLocal.nombre || '').trim().toLowerCase()}`;
+            if (autorizadosRemotosCache.has(cacheKey)) {
+              autorizadoId = autorizadosRemotosCache.get(cacheKey) || null;
+            } else {
+              autorizadoId = await this.ensureAutorizadoRemoto(supabaseCliId, autLocal);
+              autorizadosRemotosCache.set(cacheKey, autorizadoId);
+            }
+          }
+        }
+
         const { error: movErr } = await supabase
           .from('movimientos')
           .insert({
             cliente_id: supabaseCliId,
+            autorizado_id: autorizadoId,
             tipo,
             monto: mov.monto,
             fecha_hora: isoFecha,
@@ -401,6 +551,7 @@ export class SupabaseSyncService {
    * Elimina un cliente y sus registros asociados de la base de datos de Supabase.
    */
   public async deleteClienteFromSupabase(cliente: { id?: number; telefono?: string; numeroCuenta?: string; nombre?: string }): Promise<boolean> {
+    if (store.isDemoSession()) return false;
     try {
       if (!cliente.telefono && !cliente.numeroCuenta && !cliente.id) return false;
 
@@ -454,25 +605,25 @@ export class SupabaseSyncService {
    */
   public async syncClienteToSupabase(
     cliente: Cliente,
-    autorizados?: { nombre: string; parentesco: string; telefono?: string; bloqueado?: boolean }[]
+    autorizados?: { nombre: string; parentesco: string; telefono?: string; bloqueado?: boolean }[],
+    pin?: string
   ): Promise<boolean> {
+    if (store.isDemoSession()) return false;
     try {
       if (!cliente.telefono) return false;
+      const cleanPin = String(pin || '').trim();
+      const pinValido = /^\d{4}$/.test(cleanPin);
       const diasArray = (cliente.diasPago || '15,30')
         .split(',')
         .map((d: string) => parseInt(d.trim(), 10))
         .filter((d: number) => !isNaN(d));
 
       const cleanTel = cliente.telefono.replace(/[^0-9]/g, '');
-      const filterConditions = [`telefono.eq.${cleanTel}`];
-      if (cliente.numeroCuenta) {
-        filterConditions.push(`numero_cuenta.eq.${cliente.numeroCuenta}`);
-      }
 
       const { data: existing } = await supabase
         .from('clientes')
-        .select('id')
-        .or(filterConditions.join(','))
+        .select('id, pin_hash')
+        .eq('telefono', cleanTel)
         .maybeSingle();
 
       let supabaseCliId: string | null = null;
@@ -492,6 +643,10 @@ export class SupabaseSyncService {
             numero_cuenta: cliente.numeroCuenta || null
           })
           .eq('id', supabaseCliId);
+
+        if (pinValido && !existing.pin_hash) {
+          await this.syncPinClienteToSupabase(cleanTel, cleanPin);
+        }
       } else {
         const { data: inserted, error } = await supabase
           .from('clientes')
@@ -504,7 +659,8 @@ export class SupabaseSyncService {
             dias_pago: diasArray.length > 0 ? diasArray : [15, 30],
             nfc_uid: cliente.nfcUid || null,
             codigo_qr: cliente.codigoQR || null,
-            numero_cuenta: cliente.numeroCuenta || null
+            numero_cuenta: cliente.numeroCuenta || null,
+            pin_hash: pinValido ? cleanPin : null
           })
           .select('id')
           .single();
@@ -519,21 +675,12 @@ export class SupabaseSyncService {
         await this.syncIdentificadoresDeCliente(supabaseCliId, cliente);
       }
 
-      if (supabaseCliId && autorizados && autorizados.length > 0) {
-        for (const aut of autorizados) {
-          if (aut.nombre && aut.nombre.trim()) {
-            await supabase
-              .from('autorizados')
-              .upsert(
-                {
-                  cliente_id: supabaseCliId,
-                  nombre: aut.nombre.trim(),
-                  parentesco: aut.parentesco || 'Autorizado',
-                  telefono: aut.telefono || null,
-                  bloqueado: aut.bloqueado || false
-                },
-                { onConflict: 'cliente_id,nombre' }
-              );
+      if (supabaseCliId) {
+        const autorizadosLocales = store.getAutorizadosDeCliente(cliente.id);
+        const listaAutorizados = autorizadosLocales.length > 0 ? autorizadosLocales : (autorizados || []);
+        for (const aut of listaAutorizados) {
+          if (!esRegistroDemo(aut.nombre, aut.telefono)) {
+            await this.ensureAutorizadoRemoto(supabaseCliId, aut);
           }
         }
       }
@@ -545,9 +692,83 @@ export class SupabaseSyncService {
   }
 
   /**
+   * Actualiza el PIN del cliente en Supabase. Se envía en texto plano sobre HTTPS
+   * y el trigger `trg_clientes_hash_pin` lo convierte a bcrypt en pin_hash.
+   * Requiere una sesión de personal autenticada (RLS).
+   */
+  public async syncPinClienteToSupabase(
+    telefono: string,
+    pin: string,
+    pinActual?: string
+  ): Promise<boolean> {
+    if (store.isDemoSession()) return false;
+    try {
+      const cleanPin = String(pin || '').trim();
+      if (!/^\d{4}$/.test(cleanPin)) return false;
+
+      const cleanTel = String(telefono || '').replace(/[^0-9]/g, '');
+      if (!cleanTel) return false;
+
+      // Cambio de PIN con el PIN actual conocido (RPC del portal)
+      const actualPin = String(pinActual || '').trim();
+      if (/^\d{4}$/.test(actualPin)) {
+        const { data, error } = await supabase.rpc('portal_cambiar_pin', {
+          p_telefono: cleanTel,
+          p_pin_actual: actualPin,
+          p_pin_nuevo: cleanPin
+        });
+        if (error) {
+          console.warn('No se pudo cambiar el PIN en Supabase:', error.message);
+          return false;
+        }
+        return data === true;
+      }
+
+      // Inicializa el PIN (solo si está vacío) mediante RPC: el trigger de columnas
+      // sensibles bloquea los UPDATE directos de pin_hash con la clave anónima.
+      const inicializarPorRpc = async () => {
+        const { data, error } = await supabase.rpc('portal_inicializar_pin', {
+          p_telefono: cleanTel,
+          p_pin: cleanPin
+        });
+        if (error) {
+          console.warn('No se pudo inicializar el PIN en Supabase:', error.message);
+          return false;
+        }
+        return data === true;
+      };
+
+      const { data: existing, error: findErr } = await supabase
+        .from('clientes')
+        .select('id, pin_hash')
+        .eq('telefono', cleanTel)
+        .maybeSingle();
+
+      if (findErr || !existing?.id) return inicializarPorRpc();
+
+      if (!existing.pin_hash) return inicializarPorRpc();
+
+      const { error } = await supabase
+        .from('clientes')
+        .update({ pin_hash: cleanPin })
+        .eq('id', existing.id);
+
+      if (error) {
+        console.warn('No se pudo actualizar el PIN en Supabase:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Error sincronizando PIN a Supabase:', e);
+      return false;
+    }
+  }
+
+  /**
    * Guarda los datos del colmado en Supabase (tabla singleton id=1).
    */
   public async syncDatosColmadoToSupabase(datos: DatosColmado): Promise<boolean> {
+    if (store.isDemoSession()) return false;
     try {
       const { error } = await supabase
         .from('datos_colmado')
@@ -578,6 +799,7 @@ export class SupabaseSyncService {
    * Elimina un autorizado en Supabase (por cliente + nombre).
    */
   public async deleteAutorizadoFromSupabase(clienteTelefono: string, nombre: string): Promise<boolean> {
+    if (store.isDemoSession()) return false;
     try {
       const cleanTel = clienteTelefono.replace(/[^0-9]/g, '');
       if (!cleanTel || !nombre.trim()) return false;
@@ -612,6 +834,7 @@ export class SupabaseSyncService {
     clienteNumeroCuenta?: string,
     nuevoSaldo?: number
   ): Promise<boolean> {
+    if (store.isDemoSession()) return false;
     try {
       const filterConditions: string[] = [];
       if (clienteTelefono) {
@@ -632,11 +855,21 @@ export class SupabaseSyncService {
 
       if (!existing?.id) return false;
 
-      // 1. Insertar el movimiento
+      // 1. Resolver el autorizado remoto (solo fiados)
+      let autorizadoId: string | null = null;
+      if (mov.tipo === 'Fiado') {
+        const autLocal = this.resolveAutorizadoLocal(mov.idCliente, mov.idAutorizado, mov.autorizadoNombre);
+        if (autLocal) {
+          autorizadoId = await this.ensureAutorizadoRemoto(existing.id, autLocal);
+        }
+      }
+
+      // 2. Insertar el movimiento
       await supabase
         .from('movimientos')
         .insert({
           cliente_id: existing.id,
+          autorizado_id: autorizadoId,
           tipo: mov.tipo === 'Fiado' ? 'Fiado' : 'Abono',
           monto: mov.monto,
           fecha_hora: mov.fechaHora || new Date().toISOString(),
@@ -646,7 +879,7 @@ export class SupabaseSyncService {
           saldo_pendiente: mov.saldoPendiente !== undefined ? mov.saldoPendiente : mov.monto
         });
 
-      // 2. Actualizar el saldo en Supabase si se provee o calcularlo
+      // 3. Actualizar el saldo en Supabase si se provee o calcularlo
       const saldoFinal = nuevoSaldo !== undefined ? nuevoSaldo : (
         mov.tipo === 'Fiado' ? (existing.saldo || 0) + mov.monto : Math.max(0, (existing.saldo || 0) - mov.monto)
       );
@@ -667,6 +900,9 @@ export class SupabaseSyncService {
    * Descarga los datos remotos de Supabase e inicializa/actualiza la tienda local.
    */
   public async pullDataFromSupabase(): Promise<SyncResult> {
+    if (store.isDemoSession()) {
+      return { success: false, message: 'La sincronización no está disponible en modo demo.' };
+    }
     try {
       // 1. Clientes
       const { data: dbClientes, error: cliErr } = await supabase
@@ -678,17 +914,21 @@ export class SupabaseSyncService {
         return { success: false, message: `Error al leer clientes: ${cliErr.message}` };
       }
 
-      if (!dbClientes || dbClientes.length === 0) {
-        // Si nunca se ha sincronizado, no borrar datos locales por si falta subirlos.
-        if (!store.tieneBaseSincronizada() && store.getClientesRaw().length > 0) {
+      const dbClientesReales = (dbClientes || []).filter(
+        (cli: any) => !esRegistroDemo(cli.nombre, cli.telefono)
+      );
+
+      if (dbClientesReales.length === 0) {
+        // Nunca borrar datos locales solo porque el remoto quedó vacío o contiene únicamente demo.
+        if (store.getClientesRaw().length > 0) {
           return {
             success: false,
             message:
-              'Supabase no tiene clientes. No se borraron los datos locales; sube los datos desde el modal de Supabase.'
+              'Supabase no tiene clientes reales. No se borraron los datos locales; sube los datos desde el modal de Supabase.'
           };
         }
         store.setRealDataFromSupabase([], [], [], []);
-        return { success: true, message: 'No hay clientes aún en la base de datos de Supabase.' };
+        return { success: true, message: 'No hay clientes reales aún en la base de datos de Supabase.' };
       }
 
       // 2. Movimientos
@@ -700,7 +940,54 @@ export class SupabaseSyncService {
       // 3. Autorizados
       const { data: dbAutorizados } = await supabase
         .from('autorizados')
-        .select('*');
+        .select('*')
+        .order('created_at', { ascending: true });
+
+      // Reparar o depurar titulares huérfanos/duplicados en Supabase
+      const clientesRemotosPorId = new Map<string, any>(
+        dbClientesReales.map((cli: any) => [String(cli.id), cli])
+      );
+
+      const clientesConTitularCorrecto = new Set<string>();
+      for (const autorizado of dbAutorizados || []) {
+        const clienteRemoto = clientesRemotosPorId.get(String(autorizado.cliente_id));
+        if (!clienteRemoto) continue;
+        if (normalizarComparacion(autorizado.parentesco) !== 'titular') continue;
+        if (normalizarComparacion(autorizado.nombre) === normalizarComparacion(clienteRemoto.nombre)) {
+          clientesConTitularCorrecto.add(String(clienteRemoto.id));
+        }
+      }
+
+      for (const autorizado of dbAutorizados || []) {
+        const clienteRemoto = clientesRemotosPorId.get(String(autorizado.cliente_id));
+        if (!clienteRemoto) continue;
+        if (normalizarComparacion(autorizado.parentesco) !== 'titular') continue;
+        if (normalizarComparacion(autorizado.nombre) === normalizarComparacion(clienteRemoto.nombre)) continue;
+
+        if (clientesConTitularCorrecto.has(String(clienteRemoto.id))) {
+          // Ya existe un titular con el nombre correcto; este es un duplicado residual viejo.
+          // Purgar de Supabase para que no siga reapareciendo como fantasma.
+          try {
+            await supabase.from('autorizados').delete().eq('id', autorizado.id);
+          } catch {}
+          (autorizado as any)._descartado = true;
+          continue;
+        }
+
+        try {
+          await supabase
+            .from('autorizados')
+            .update({
+              nombre: clienteRemoto.nombre,
+              telefono: clienteRemoto.telefono || null
+            })
+            .eq('id', autorizado.id);
+        } catch {}
+
+        autorizado.nombre = clienteRemoto.nombre;
+        autorizado.telefono = clienteRemoto.telefono || autorizado.telefono || null;
+        clientesConTitularCorrecto.add(String(clienteRemoto.id));
+      }
 
       // 4. Usuarios
       const { data: dbUsuarios } = await supabase
@@ -766,9 +1053,17 @@ export class SupabaseSyncService {
         identificadoresPorCliente.set(ident.cliente_id, lista);
       }
 
+      // Conservar los PIN conocidos localmente: Supabase solo expone pin_hash,
+      // así que nunca se debe reiniciar el PIN a un valor por defecto.
+      const pinesLocalesPorTelefono = new Map<string, string>();
+      for (const cli of store.getClientesRaw()) {
+        const tel = String(cli.telefono || '').replace(/[^0-9]/g, '');
+        if (tel && cli.pin) pinesLocalesPorTelefono.set(tel.slice(-10), cli.pin);
+      }
+
       // UUID to numeric ID mapping
       const uuidToNumId = new Map<string, number>();
-      const mappedClientes: Cliente[] = dbClientes.map((c: any, index: number) => {
+      const mappedClientes: Cliente[] = dbClientesReales.map((c: any, index: number) => {
         const numId = index + 1;
         uuidToNumId.set(c.id, numId);
         const diasArr = Array.isArray(c.dias_pago) ? c.dias_pago.join(',') : (c.dias_pago || '15,30');
@@ -818,7 +1113,7 @@ export class SupabaseSyncService {
           nombre: c.nombre,
           apodo: c.apodo || undefined,
           telefono: c.telefono,
-          pin: '1234',
+          pin: pinesLocalesPorTelefono.get(String(c.telefono || '').replace(/[^0-9]/g, '').slice(-10)) || '',
           saldo: Number(c.saldo) || 0,
           limite: Number(c.limite) || 5000,
           diasPago: diasArr,
@@ -834,46 +1129,98 @@ export class SupabaseSyncService {
       const clientNameMap = new Map<number, string>();
       mappedClientes.forEach(c => clientNameMap.set(c.id, c.nombre));
 
-      const mappedAutorizados: Autorizado[] = (dbAutorizados || []).map((a: any, index: number) => {
-        const numClientId = uuidToNumId.get(a.cliente_id) || 1;
-        return {
-          id: index + 1,
-          idCliente: numClientId,
-          nombre: a.nombre,
-          parentesco: a.parentesco || 'Autorizado',
-          telefono: a.telefono || undefined,
-          bloqueado: !!a.bloqueado
-        };
-      });
+      const autUuidToNumId = new Map<string, number>();
+      const autPorUuid = new Map<string, any>();
+      const mappedAutorizados: Autorizado[] = [];
+      const clientesConTitularMapeado = new Set<number>();
 
-      const mappedMovimientos: Movimiento[] = (dbMovimientos || []).map((m: any, index: number) => {
-        const numClientId = uuidToNumId.get(m.cliente_id) || 0;
-        return {
+      for (const autorizado of dbAutorizados || []) {
+        if ((autorizado as any)._descartado) continue;
+        const numClientId = uuidToNumId.get(autorizado.cliente_id);
+        if (!numClientId) continue;
+        if (esRegistroDemo(autorizado.nombre, autorizado.telefono)) continue;
+
+        const esTitular = normalizarComparacion(autorizado.parentesco) === 'titular';
+        if (esTitular) {
+          if (clientesConTitularMapeado.has(numClientId)) {
+            // Ya se mapeó un titular para este cliente, descartar clones duplicados
+            continue;
+          }
+          clientesConTitularMapeado.add(numClientId);
+        }
+
+        const localId = mappedAutorizados.length + 1;
+        if (autorizado.id) {
+          autUuidToNumId.set(String(autorizado.id), localId);
+          autPorUuid.set(String(autorizado.id), autorizado);
+        }
+
+        mappedAutorizados.push({
+          id: localId,
+          idCliente: numClientId,
+          nombre: autorizado.nombre,
+          parentesco: autorizado.parentesco || 'Autorizado',
+          telefono: autorizado.telefono || undefined,
+          bloqueado: !!autorizado.bloqueado
+        });
+      }
+
+      const mappedMovimientos: Movimiento[] = [];
+      for (const [index, movimiento] of (dbMovimientos || []).entries()) {
+        const numClientId = uuidToNumId.get(movimiento.cliente_id);
+        if (!numClientId) continue;
+
+        const autCand = movimiento.autorizado_id
+          ? autPorUuid.get(String(movimiento.autorizado_id))
+          : null;
+        const autorizado = autCand && String(autCand.cliente_id) === String(movimiento.cliente_id)
+          ? autCand
+          : null;
+        const esFiado = movimiento.tipo !== 'Abono';
+        const clienteNom = clientNameMap.get(numClientId) || 'Cliente';
+
+        mappedMovimientos.push({
           idMov: (dbMovimientos?.length || 0) - index,
           idCliente: numClientId,
-          idAutorizado: null,
-          tipo: m.tipo === 'Abono' ? 'Abono' : 'Fiado',
-          monto: Number(m.monto),
-          fechaHora: m.fecha_hora,
-          observaciones: m.observaciones || '',
-          pagado: !!m.pagado,
-          montoPagado: Number(m.monto_pagado) || 0,
-          saldoPendiente: Number(m.saldo_pendiente) || 0,
-          nombreCliente: clientNameMap.get(numClientId) || 'Cliente'
+          idAutorizado: movimiento.autorizado_id
+            ? (autUuidToNumId.get(String(movimiento.autorizado_id)) ?? null)
+            : null,
+          tipo: esFiado ? 'Fiado' : 'Abono',
+          monto: Number(movimiento.monto),
+          fechaHora: movimiento.fecha_hora,
+          observaciones: movimiento.observaciones || '',
+          pagado: !!movimiento.pagado,
+          montoPagado: Number(movimiento.monto_pagado) || 0,
+          saldoPendiente: Number(movimiento.saldo_pendiente) || 0,
+          nombreCliente: clienteNom,
+          autorizadoNombre: esFiado ? (autorizado?.nombre || clienteNom) : 'Colmado',
+          autorizadoParentesco: esFiado ? (autorizado?.parentesco || 'Titular') : '-'
+        });
+      }
+
+      const mappedUsuarios: Usuario[] = (dbUsuarios || []).map((u: any, index: number) => {
+        const isSuperDev =
+          String(u.id) === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
+          (u.email && String(u.email).toLowerCase() === 'marinodavidr06@de.com');
+        return {
+          id: index + 1,
+          uuid: u.id,
+          nombre: u.nombre,
+          email: u.email,
+          password: u.password_hash || '1234',
+          rol: isSuperDev ? ('Desarrollador' as RolUsuario) : ((u.rol || 'Cajero') as RolUsuario),
+          activo: u.activo !== false,
+          cargo: isSuperDev
+            ? 'Desarrollador Principal & Arquitectura'
+            : u.rol === 'Admin'
+              ? 'Administrador'
+              : u.rol === 'Supervisor'
+                ? 'Supervisor'
+                : 'Cajero',
+          fechaCreacion: u.created_at,
+          ultimoAcceso: u.ultimo_acceso
         };
       });
-
-      const mappedUsuarios: Usuario[] = (dbUsuarios || []).map((u: any, index: number) => ({
-        id: index + 1,
-        nombre: u.nombre,
-        email: u.email,
-        password: u.password_hash || '1234',
-        rol: (u.rol || 'Cajero') as RolUsuario,
-        activo: u.activo !== false,
-        cargo: u.rol === 'Admin' ? 'Administrador' : u.rol === 'Supervisor' ? 'Supervisor' : 'Cajero',
-        fechaCreacion: u.created_at,
-        ultimoAcceso: u.ultimo_acceso
-      }));
 
       store.setRealDataFromSupabase(
         mappedClientes,

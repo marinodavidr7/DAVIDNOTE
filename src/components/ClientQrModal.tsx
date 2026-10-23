@@ -21,15 +21,8 @@ export const ClientQrModal: React.FC<ClientQrModalProps> = ({ cliente, onClose }
 
     const numeroCuenta = cliente.numeroCuenta || generarNumeroCuentaCliente(cliente.id);
 
-    const payload = JSON.stringify({
-      tipo: 'CLIENTE_COLMADO_DAVID',
-      id: cliente.id,
-      nombre: cliente.nombre,
-      telefono: cliente.telefono,
-      numeroCuenta,
-      apodo: cliente.apodo || '',
-      codigoQR: cliente.codigoQR || `QR-${cliente.id}-${cliente.telefono}`
-    });
+    // El QR contiene únicamente el número de cuenta del cliente.
+    const payload = numeroCuenta;
 
     QRCode.toDataURL(payload, {
       width: 320,
@@ -46,11 +39,30 @@ export const ClientQrModal: React.FC<ClientQrModalProps> = ({ cliente, onClose }
   if (!cliente) return null;
 
   const handleCopiarCodigo = () => {
-    const code = cliente.codigoQR || `CLIENTE:${cliente.id}:${cliente.telefono}`;
-    navigator.clipboard.writeText(code).then(() => {
+    const code = cliente.numeroCuenta || generarNumeroCuentaCliente(cliente.id);
+    const marcarCopiado = () => {
       setCopiado(true);
       setTimeout(() => setCopiado(false), 2000);
-    });
+    };
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(code).then(marcarCopiado).catch(() => setCopiado(false));
+      return;
+    }
+
+    try {
+      const area = document.createElement('textarea');
+      area.value = code;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      document.body.removeChild(area);
+      marcarCopiado();
+    } catch {
+      setCopiado(false);
+    }
   };
 
   const handleDescargarQR = () => {
@@ -68,6 +80,7 @@ export const ClientQrModal: React.FC<ClientQrModalProps> = ({ cliente, onClose }
         <div className="bg-gradient-to-r from-blue-600 to-indigo-700 p-5 text-white relative text-center">
           <button
             onClick={onClose}
+            aria-label="Cerrar"
             className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center transition"
           >
             <X className="w-4 h-4" />
@@ -114,9 +127,9 @@ export const ClientQrModal: React.FC<ClientQrModalProps> = ({ cliente, onClose }
               </span>
             </div>
             <div className="flex justify-between items-center text-slate-600">
-              <span className="font-bold">Identificador:</span>
+              <span className="font-bold">Contenido del QR:</span>
               <span className="font-mono text-[10px] text-slate-400">
-                #{cliente.id} · {cliente.codigoQR || `QR-${cliente.id}`}
+                {cliente.numeroCuenta || generarNumeroCuentaCliente(cliente.id)}
               </span>
             </div>
           </div>

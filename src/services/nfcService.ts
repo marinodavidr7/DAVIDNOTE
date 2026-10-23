@@ -5,7 +5,13 @@ export interface NfcReader {
   stop: () => void;
 }
 
-const isNative = (): boolean => Capacitor.isNativePlatform();
+const isNative = (): boolean => {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NFC');
+  } catch {
+    return false;
+  }
+};
 
 const hasWebNfc = (): boolean => typeof window !== 'undefined' && 'NDEFReader' in window;
 
@@ -27,46 +33,50 @@ export async function startNfcRead(
   onError?: (message: string) => void
 ): Promise<NfcReader> {
   if (isNative()) {
-    let offRead: (() => void) | undefined;
-    let offError: (() => void) | undefined;
-
-    offRead = NFC.onRead((data) => {
-      try {
-        const view = data.string();
-        const info = view.tagInfo;
-        const uid = (info?.uid || '').trim().toUpperCase();
-
-        let raw = uid;
-        const records = view.messages?.[0]?.records ?? [];
-        for (const record of records) {
-          const text = typeof record.payload === 'string' ? record.payload.trim() : '';
-          if (text) raw = raw ? `${raw} ${text}` : text;
-        }
-
-        const finalUid = uid || raw.trim().toUpperCase();
-        if (finalUid || raw) onRead(finalUid, raw.trim());
-      } catch {
-        onError?.('No se pudo leer el contenido del tag NFC.');
-      }
-    });
-
-    offError = NFC.onError((err) => {
-      onError?.(err?.error || 'Error de lectura NFC.');
-    });
-
     try {
-      await NFC.startScan({ mode: 'auto' });
-    } catch {
-      // En Android la lectura es pasiva; un fallo aqui no impide escuchar eventos.
-    }
+      let offRead: (() => void) | undefined;
+      let offError: (() => void) | undefined;
 
-    return {
-      stop: () => {
-        try { offRead?.(); } catch {}
-        try { offError?.(); } catch {}
-        try { void NFC.cancelScan(); } catch {}
+      offRead = NFC.onRead((data) => {
+        try {
+          const view = data.string();
+          const info = view.tagInfo;
+          const uid = (info?.uid || '').trim().toUpperCase();
+
+          let raw = uid;
+          const records = view.messages?.[0]?.records ?? [];
+          for (const record of records) {
+            const text = typeof record.payload === 'string' ? record.payload.trim() : '';
+            if (text) raw = raw ? `${raw} ${text}` : text;
+          }
+
+          const finalUid = uid || raw.trim().toUpperCase();
+          if (finalUid || raw) onRead(finalUid, raw.trim());
+        } catch {
+          onError?.('No se pudo leer el contenido del tag NFC.');
+        }
+      });
+
+      offError = NFC.onError((err) => {
+        onError?.(err?.error || 'Error de lectura NFC.');
+      });
+
+      try {
+        await NFC.startScan({ mode: 'auto' });
+      } catch {
+        // En Android la lectura es pasiva; un fallo aqui no impide escuchar eventos.
       }
-    };
+
+      return {
+        stop: () => {
+          try { offRead?.(); } catch {}
+          try { offError?.(); } catch {}
+          try { void NFC.cancelScan(); } catch {}
+        }
+      };
+    } catch (err: any) {
+      console.warn('NFC nativo no disponible en este entorno:', err?.message || err);
+    }
   }
 
   if (hasWebNfc()) {

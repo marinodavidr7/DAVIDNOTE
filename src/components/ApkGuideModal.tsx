@@ -44,6 +44,26 @@ export const ApkGuideModal: React.FC<ApkGuideModalProps> = ({ isOpen, onClose })
 
         {/* Content */}
         <div className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+          {/* Direct APK Download from MediaFire */}
+          <div className="border border-emerald-300 bg-emerald-50/80 rounded-2xl p-4">
+            <div className="flex items-center gap-2 mb-2">
+              <span className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center">★</span>
+              <h4 className="font-bold text-slate-900 text-sm">Descarga Directa: Colmapp.apk</h4>
+            </div>
+            <p className="text-xs text-slate-600 mb-3 leading-relaxed">
+              Descarga el archivo instalador oficial <strong>Colmapp.apk</strong> directamente en tu celular Android:
+            </p>
+            <a
+              href="https://www.mediafire.com/file/8vtf8wmbz361r2o/Colmapp.apk/file"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              Descargar Colmapp.apk (MediaFire)
+            </a>
+          </div>
+
           {/* Method 1: Direct Android Install (WebAPK) */}
           <div className="border border-blue-200 bg-blue-50/60 rounded-2xl p-4">
             <div className="flex items-center gap-2 mb-2">

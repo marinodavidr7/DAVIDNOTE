@@ -170,13 +170,13 @@ function dibujarFrente(
 
   // Marca derecha
   ctx.textAlign = 'right';
-  ctx.font = `900 16px ${SANS}`;
+  ctx.font = `900 13px ${SANS}`;
   ctx.fillStyle = 'rgba(255,255,255,0.92)';
   ctx.letterSpacing = '3px';
-  ctx.fillText('DÉBITO', x + CARD_W - pad, y + CARD_H - 158);
+  ctx.fillText('DÉBITO', x + CARD_W - pad, y + CARD_H - 128);
   ctx.letterSpacing = '0px';
 
-  ctx.font = `italic 900 46px ${SANS}`;
+  ctx.font = `italic 800 22px ${SANS}`;
   ctx.fillStyle = '#ffffff';
   ctx.fillText('Comercio', x + CARD_W - pad, y + CARD_H - 100);
 
@@ -255,30 +255,21 @@ function dibujarReverso(
   ctx.font = `700 14px ${SANS}`;
   ctx.fillStyle = '#bfdbfe';
   ctx.letterSpacing = '2px';
-  ctx.fillText('TITULAR AUTORIZADO', infoX, y + 170);
+  ctx.fillText('TITULAR AUTORIZADO', infoX, y + 175);
   ctx.letterSpacing = '0px';
 
   ctx.font = `900 30px ${SANS}`;
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(ajustarTexto(ctx, (cliente.nombre || '').toUpperCase(), infoW), infoX, y + 206);
+  ctx.fillText(ajustarTexto(ctx, (cliente.nombre || '').toUpperCase(), infoW), infoX, y + 215);
 
-  const colY = y + 262;
-  ctx.font = `700 13px ${SANS}`;
-  ctx.fillStyle = '#93c5fd';
-  ctx.fillText('TELÉFONO', infoX, colY);
-  ctx.fillText('CICLO PAGO', infoX + 260, colY);
-
-  ctx.font = `700 20px ${MONO}`;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(cliente.telefono || '—', infoX, colY + 30);
-  ctx.font = `700 20px ${SANS}`;
+  ctx.font = `700 18px ${MONO}`;
   ctx.fillStyle = '#fcd34d';
-  ctx.fillText(`Días ${cliente.diasPago || '15,30'}`, infoX + 260, colY + 30);
+  ctx.fillText(numeroCuenta, infoX, y + 248);
 
   // Separador + aviso DB
   ctx.beginPath();
-  ctx.moveTo(infoX, y + 330);
-  ctx.lineTo(x + CARD_W - pad, y + 330);
+  ctx.moveTo(infoX, y + 276);
+  ctx.lineTo(x + CARD_W - pad, y + 276);
   ctx.strokeStyle = 'rgba(255,255,255,0.2)';
   ctx.lineWidth = 1.5;
   ctx.stroke();
@@ -290,7 +281,7 @@ function dibujarReverso(
     "Esta tarjeta es emitida por DB (David's Business Group)",
     infoW
   ).slice(0, 2);
-  aviso.forEach((linea, i) => ctx.fillText(linea, infoX, y + 368 + i * 26));
+  aviso.forEach((linea, i) => ctx.fillText(linea, infoX, y + 314 + i * 26));
 
   ctx.font = `500 15px ${SANS}`;
   ctx.fillStyle = 'rgba(191,219,254,0.92)';
@@ -299,7 +290,7 @@ function dibujarReverso(
     `Uso personal e intransferible en ${datosColmado.nombre || 'Súper Colmado DAVID'} · Tel: ${datosColmado.telefono || ''}`,
     infoW
   ).slice(0, 2);
-  uso.forEach((linea, i) => ctx.fillText(linea, infoX, y + 368 + aviso.length * 26 + 8 + i * 20));
+  uso.forEach((linea, i) => ctx.fillText(linea, infoX, y + 314 + aviso.length * 26 + 8 + i * 20));
 
   // Pie
   ctx.font = `700 15px ${SANS}`;
@@ -321,15 +312,8 @@ export async function descargarTarjetaVipImagen(
 
   let qrCanvas: HTMLCanvasElement | null = null;
   try {
-    const payload = JSON.stringify({
-      tipo: 'CLIENTE_COLMADO_DAVID',
-      id: cliente.id,
-      nombre: cliente.nombre,
-      telefono: cliente.telefono,
-      numeroCuenta,
-      apodo: cliente.apodo || '',
-      codigoQR: cliente.codigoQR || `QR-${cliente.id}-${cliente.telefono}`
-    });
+    // El QR contiene únicamente el número de cuenta del cliente.
+    const payload = numeroCuenta;
     qrCanvas = document.createElement('canvas');
     await QRCode.toCanvas(qrCanvas, payload, {
       width: 400,

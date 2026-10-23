@@ -22,15 +22,8 @@ export const ClientVipCard: React.FC<ClientVipCardProps> = ({
   useEffect(() => {
     if (!cliente) return;
 
-    const payload = JSON.stringify({
-      tipo: 'CLIENTE_COLMADO_DAVID',
-      id: cliente.id,
-      nombre: cliente.nombre,
-      telefono: cliente.telefono,
-      numeroCuenta,
-      apodo: cliente.apodo || '',
-      codigoQR: cliente.codigoQR || `QR-${cliente.id}-${cliente.telefono}`
-    });
+    // El QR contiene únicamente el número de cuenta del cliente.
+    const payload = numeroCuenta;
 
     QRCode.toDataURL(payload, {
       width: 280,
@@ -54,7 +47,7 @@ export const ClientVipCard: React.FC<ClientVipCardProps> = ({
   };
 
   return (
-    <div className="space-y-2 select-none">
+    <div className="@container space-y-2 select-none">
       <div
         onClick={handleToggleFlip}
         role="button"
@@ -85,7 +78,7 @@ export const ClientVipCard: React.FC<ClientVipCardProps> = ({
               backfaceVisibility: 'hidden',
               WebkitBackfaceVisibility: 'hidden'
             }}
-            className="absolute inset-0 w-full h-full rounded-3xl overflow-hidden p-6 sm:p-7 text-white flex flex-col justify-between bg-blue-600"
+            className="absolute inset-0 w-full h-full rounded-3xl overflow-hidden p-5 @sm:p-7 text-white flex flex-col justify-between bg-blue-600"
           >
             {/* Onda Naranja Curva de Fondo */}
             <svg
@@ -121,30 +114,33 @@ export const ClientVipCard: React.FC<ClientVipCardProps> = ({
                 </svg>
               </div>
 
-              <div className="text-[11px] sm:text-xs font-black tracking-widest text-white/95 uppercase">
+              <div className="text-[10px] @sm:text-xs font-black tracking-widest text-white/95 uppercase">
                 {datosColmado.nombre || 'SÚPER COLMADO DAVID'}
               </div>
             </div>
 
             {/* Fila Inferior: Titular, Código y Marca Débito DAVID */}
-            <div className="relative z-10 flex items-end justify-between pt-4">
-              <div>
+            <div className="relative z-10 flex items-end justify-between gap-3 pt-3">
+              <div className="flex-1 min-w-0 pr-1">
                 <div className="text-[9px] font-bold text-orange-100 uppercase tracking-wider">
                   TITULAR
                 </div>
-                <div className="text-base sm:text-lg font-black text-white tracking-wide uppercase leading-tight truncate max-w-[200px] lg:max-w-xs">
+                <div
+                  className="text-sm @sm:text-base @md:text-lg font-black text-white tracking-wide uppercase leading-tight truncate"
+                  title={cliente.nombre}
+                >
                   {cliente.nombre}
                 </div>
-                <div className="text-[11px] font-mono font-bold text-white tracking-widest mt-0.5">
+                <div className="text-[10px] @sm:text-[11px] font-mono font-bold text-white tracking-widest mt-0.5">
                   {numeroCuenta}
                 </div>
               </div>
 
-              <div className="text-right">
+              <div className="text-right shrink-0">
                 <div className="text-[8px] font-black text-white/90 uppercase tracking-widest">
                   DÉBITO
                 </div>
-                <div className="text-xl sm:text-2xl font-black italic text-white tracking-tighter leading-none mt-0.5">
+                <div className="text-xs @sm:text-sm font-black italic text-white/95 tracking-tight leading-none mt-0.5">
                   Comercio
                 </div>
               </div>
@@ -172,8 +168,8 @@ export const ClientVipCard: React.FC<ClientVipCardProps> = ({
             </svg>
 
             {/* Banda Magnética Superior */}
-            <div className="relative z-10 w-full h-7 sm:h-9 bg-slate-950/90 mt-3 sm:mt-4 flex items-center justify-between px-5">
-              <span className="text-[8px] sm:text-[9px] font-mono tracking-widest text-slate-300 uppercase">
+            <div className="relative z-10 w-full h-6 @sm:h-9 bg-slate-950/90 mt-2 @sm:mt-4 flex items-center justify-between px-4 @sm:px-5">
+              <span className="text-[7px] @sm:text-[9px] font-mono tracking-widest text-slate-300 uppercase">
                 TARJETA DE CRÉDITO / FIADO AUTORIZADO
               </span>
               <span className="text-[9px] font-mono font-bold text-amber-300">
@@ -182,49 +178,41 @@ export const ClientVipCard: React.FC<ClientVipCardProps> = ({
             </div>
 
             {/* Centro del Reverso: QR + Información */}
-            <div className="relative z-10 flex-1 px-5 sm:px-6 py-2 flex items-center gap-3.5 sm:gap-5 min-h-0">
+            <div className="relative z-10 flex-1 px-4 @sm:px-6 py-2 flex items-center gap-2.5 @sm:gap-5 min-h-0">
               {/* Código QR del Cliente */}
-              <div className="bg-white p-1.5 sm:p-2 rounded-2xl shadow-lg shrink-0 flex flex-col items-center justify-center">
+              <div className="bg-white p-1 @sm:p-2 rounded-2xl shadow-lg shrink-0 flex flex-col items-center justify-center">
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
                     alt={`QR de ${cliente.nombre}`}
-                    className="w-20 h-20 sm:w-28 sm:h-28 rounded-lg object-contain"
+                    className="w-16 h-16 @sm:w-28 @sm:h-28 rounded-lg object-contain"
                   />
                 ) : (
-                  <div className="w-20 h-20 sm:w-28 sm:h-28 flex items-center justify-center text-slate-400 text-[10px]">
+                  <div className="w-16 h-16 @sm:w-28 @sm:h-28 flex items-center justify-center text-slate-400 text-[10px]">
                     QR...
                   </div>
                 )}
               </div>
 
               {/* Informaciones de la Tarjeta */}
-              <div className="flex-1 min-w-0 space-y-1.5 text-left">
+              <div className="flex-1 min-w-0 space-y-2 text-left">
                 <div>
-                  <div className="text-[8px] sm:text-[9px] font-bold text-blue-200 uppercase tracking-wider">
+                  <div className="text-[7px] @sm:text-[9px] font-bold text-blue-200 uppercase tracking-wider">
                     Titular Autorizado
                   </div>
-                  <div className="text-xs sm:text-sm font-black text-white uppercase truncate">
+                  <div className="text-xs @sm:text-base font-black text-white uppercase truncate" title={cliente.nombre}>
                     {cliente.nombre}
                   </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1 text-[9px] sm:text-[10px] text-blue-100">
-                  <div>
-                    <span className="text-blue-300 block text-[8px] uppercase font-bold">Teléfono</span>
-                    <span className="font-mono font-bold text-white">{cliente.telefono}</span>
-                  </div>
-                  <div>
-                    <span className="text-blue-300 block text-[8px] uppercase font-bold">Ciclo Pago</span>
-                    <span className="font-bold text-amber-300">Días {cliente.diasPago || '15,30'}</span>
+                  <div className="text-[9px] @sm:text-[11px] font-mono font-bold text-amber-300 tracking-wider">
+                    {numeroCuenta}
                   </div>
                 </div>
 
-                <div className="pt-1 border-t border-white/15">
-                  <p className="text-[9px] sm:text-[11px] font-black text-white leading-snug">
+                <div className="pt-1.5 border-t border-white/15">
+                  <p className="text-[8px] @sm:text-[11px] font-black text-white leading-snug">
                     Esta tarjeta es emitida por DB (David&apos;s Business Group)
                   </p>
-                  <p className="text-[8px] sm:text-[9px] text-blue-100/90 leading-tight mt-0.5">
+                  <p className="text-[7px] @sm:text-[9px] text-blue-100/90 leading-tight mt-0.5">
                     Uso personal e intransferible en {datosColmado.nombre} · Tel: {datosColmado.telefono}
                   </p>
                 </div>
@@ -232,7 +220,7 @@ export const ClientVipCard: React.FC<ClientVipCardProps> = ({
             </div>
 
             {/* Pie del Reverso */}
-            <div className="relative z-10 px-5 sm:px-6 pb-2.5 sm:pb-3 flex items-center justify-between text-[9px] sm:text-[10px] font-bold text-white">
+            <div className="relative z-10 px-4 @sm:px-6 pb-2 @sm:pb-3 flex items-center justify-between text-[8px] @sm:text-[10px] font-bold text-white">
               <span>DB · David&apos;s Business Group</span>
               <span className="flex items-center gap-1 text-white/95">
                 <RotateCw className="w-3 h-3" />

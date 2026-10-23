@@ -104,6 +104,7 @@ export interface PermisosRol {
 
 export interface Usuario {
   id: number;
+  uuid?: string;
   nombre: string;
   email: string;
   password?: string;

@@ -667,23 +667,44 @@ CREATE OR REPLACE FUNCTION public.portal_consultar_cliente(
   bloqueada       boolean,
   numero_cuenta   text
 )
-LANGUAGE sql SECURITY DEFINER
+LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = extensions, public
 AS $$
-  SELECT c.codigo, c.nombre, c.apodo, c.saldo, c.limite,
-         c.dias_pago, c.bloqueada, c.numero_cuenta
-    FROM clientes c
-   WHERE (
-           p_nfc IS NOT NULL
-           AND c.nfc_uid = upper(trim(p_nfc))
-           AND c.pin_hash = extensions.crypt(p_pin, c.pin_hash)
-         )
-      OR (
-           p_nfc IS NULL AND p_telefono IS NOT NULL
-           AND c.telefono = p_telefono
-           AND c.pin_hash = extensions.crypt(p_pin, c.pin_hash)
-         )
-   LIMIT 1;
+DECLARE
+  v_cliente public.clientes%ROWTYPE;
+BEGIN
+  IF p_pin IS NULL THEN
+    RETURN;
+  END IF;
+
+  -- Primero se ubica UNA sola fila y después se valida el PIN una sola vez.
+  -- Así se evita ejecutar bcrypt para todas las filas de clientes (causaba timeout).
+  IF p_nfc IS NOT NULL THEN
+    SELECT * INTO v_cliente
+      FROM public.clientes c
+     WHERE upper(trim(c.nfc_uid)) = upper(trim(p_nfc))
+     LIMIT 1;
+  ELSIF p_telefono IS NOT NULL THEN
+    SELECT * INTO v_cliente
+      FROM public.clientes c
+     WHERE right(regexp_replace(c.telefono, '\D', '', 'g'), 10) =
+           right(regexp_replace(p_telefono, '\D', '', 'g'), 10)
+     LIMIT 1;
+  END IF;
+
+  IF v_cliente.id IS NULL OR v_cliente.pin_hash IS NULL THEN
+    RETURN;
+  END IF;
+
+  IF v_cliente.pin_hash <> extensions.crypt(p_pin, v_cliente.pin_hash) THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+    SELECT v_cliente.codigo, v_cliente.nombre, v_cliente.apodo,
+           v_cliente.saldo, v_cliente.limite, v_cliente.dias_pago,
+           v_cliente.bloqueada, v_cliente.numero_cuenta;
+END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.portal_consultar_movimientos(
@@ -706,10 +727,78 @@ AS $$
          m.saldo_pendiente, m.pagado
     FROM movimientos m
     JOIN clientes    c ON c.id = m.cliente_id
-   WHERE c.telefono = p_telefono
+   WHERE right(regexp_replace(c.telefono, '\D', '', 'g'), 10) = right(regexp_replace(p_telefono, '\D', '', 'g'), 10)
      AND c.pin_hash = extensions.crypt(p_pin, c.pin_hash)
    ORDER BY m.fecha_hora DESC
    LIMIT LEAST(p_limit, 200);
+$$;
+
+CREATE OR REPLACE FUNCTION public.portal_cambiar_pin(
+  p_telefono   text,
+  p_pin_actual text,
+  p_pin_nuevo  text
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = extensions, public
+AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  IF p_pin_nuevo IS NULL OR p_pin_nuevo !~ '^[0-9]{4}$' THEN
+    RAISE EXCEPTION 'El nuevo PIN debe tener exactamente 4 dígitos';
+  END IF;
+
+  SELECT id INTO v_id
+    FROM public.clientes
+   WHERE right(regexp_replace(telefono, '\D', '', 'g'), 10) = right(regexp_replace(p_telefono, '\D', '', 'g'), 10)
+     AND pin_hash IS NOT NULL
+     AND pin_hash = extensions.crypt(p_pin_actual, pin_hash)
+   LIMIT 1;
+
+  IF v_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  UPDATE public.clientes
+     SET pin_hash = extensions.crypt(p_pin_nuevo, extensions.gen_salt('bf', 10))
+   WHERE id = v_id;
+
+  RETURN true;
+END;
+$$;
+
+-- Inicializa el PIN de un cliente que a�n no tiene pin_hash (cuentas creadas
+-- antes de enviar el PIN en el INSERT). Nunca sobrescribe un PIN existente.
+CREATE OR REPLACE FUNCTION public.portal_inicializar_pin(
+  p_telefono text,
+  p_pin      text
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = extensions, public
+AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  IF p_pin IS NULL OR p_pin !~ '^[0-9]{4}$' THEN
+    RETURN false;
+  END IF;
+
+  SELECT id INTO v_id
+    FROM public.clientes
+   WHERE right(regexp_replace(telefono, '\D', '', 'g'), 10) = right(regexp_replace(p_telefono, '\D', '', 'g'), 10)
+     AND pin_hash IS NULL
+   LIMIT 1;
+
+  IF v_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  UPDATE public.clientes
+     SET pin_hash = extensions.crypt(p_pin, extensions.gen_salt('bf', 10))
+   WHERE id = v_id;
+
+  RETURN true;
+END;
 $$;
 
 -- ------------------------------------------------------------------------------
@@ -736,6 +825,10 @@ REVOKE EXECUTE ON FUNCTION public.portal_consultar_cliente(text,text,text)     F
 REVOKE EXECUTE ON FUNCTION public.portal_consultar_movimientos(text,text,int)  FROM PUBLIC;
 GRANT  EXECUTE ON FUNCTION public.portal_consultar_cliente(text,text,text)     TO anon, authenticated;
 GRANT  EXECUTE ON FUNCTION public.portal_consultar_movimientos(text,text,int)  TO anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.portal_cambiar_pin(text,text,text)           FROM PUBLIC;
+GRANT  EXECUTE ON FUNCTION public.portal_cambiar_pin(text,text,text)           TO anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.portal_inicializar_pin(text,text)            FROM PUBLIC;
+GRANT  EXECUTE ON FUNCTION public.portal_inicializar_pin(text,text)            TO anon, authenticated;
 
 -- Helper de rol (necesario para las policies)
 GRANT EXECUTE ON FUNCTION public.current_user_rol()       TO authenticated;
@@ -743,6 +836,32 @@ GRANT EXECUTE ON FUNCTION public.is_admin()               TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_supervisor()          TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_supervisor_or_admin() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_staff()               TO authenticated;
+
+-- ------------------------------------------------------------------------------
+-- 16. REALTIME (portal del cliente en vivo)
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.clientes    REPLICA IDENTITY FULL;
+ALTER TABLE public.movimientos REPLICA IDENTITY FULL;
+ALTER TABLE public.autorizados REPLICA IDENTITY FULL;
+
+DO $$
+DECLARE
+  t text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    EXECUTE 'CREATE PUBLICATION supabase_realtime';
+  END IF;
+
+  FOREACH t IN ARRAY ARRAY['clientes','movimientos','autorizados','cuentas','identificadores_cliente','datos_colmado']
+  LOOP
+    BEGIN
+      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', t);
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+      WHEN undefined_table THEN NULL;
+    END;
+  END LOOP;
+END $$;
 
 -- ==============================================================================
 -- FIN
