@@ -207,8 +207,8 @@ export const TopDebtorsChart: React.FC<TopDebtorsChartProps> = ({
               </div>
             </div>
 
-            <div className="text-right shrink-0 font-extrabold text-slate-900 ml-2">
-              <span className="text-red-600">{formatoMoneda(c.saldo)}</span>
+            <div className="text-right shrink-0 font-extrabold text-slate-900 ml-2 whitespace-nowrap min-w-max">
+              <span className="text-red-600 whitespace-nowrap tabular-nums">{formatoMoneda(c.saldo)}</span>
             </div>
           </div>
         ))}

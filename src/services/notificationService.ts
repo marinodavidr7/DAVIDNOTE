@@ -1,5 +1,6 @@
 // src/services/notificationService.ts
 // Servicio de Notificaciones Push con Service Worker y registro local para Súper Colmado DAVID
+import { Capacitor } from '@capacitor/core';
 
 export type NotificationType = 'nuevo-registro' | 'limite-credito' | 'consumo' | 'abono' | 'sistema';
 
@@ -24,6 +25,7 @@ class NotificationService {
   private notifications: ColmadoNotification[] = [];
   private listeners: Set<() => void> = new Set();
   private audioCtx: AudioContext | null = null;
+  private recentNotificationKeys: Map<string, number> = new Map();
 
   constructor() {
     this.loadNotifications();
@@ -82,9 +84,10 @@ class NotificationService {
     });
   }
 
-  // Verificar compatibilidad del navegador
+  // Verificar compatibilidad del dispositivo/navegador
   public isPushSupported(): boolean {
-    return typeof window !== 'undefined' && 'Notification' in window;
+    if (typeof window === 'undefined') return false;
+    return 'Notification' in window || Capacitor.isNativePlatform();
   }
 
   public isServiceWorkerSupported(): boolean {
@@ -93,22 +96,74 @@ class NotificationService {
 
   // Obtener estado actual del permiso
   public getPermissionStatus(): NotificationPermission {
-    if (!this.isPushSupported()) return 'denied';
-    return Notification.permission;
+    // Si el usuario ya activó explícitamente las notificaciones en la app/APK
+    if (typeof localStorage !== 'undefined' && localStorage.getItem('colmado_notif_user_enabled') === 'true') {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'denied') {
+        return 'denied';
+      }
+      return 'granted';
+    }
+
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      return Notification.permission;
+    }
+
+    return 'default';
   }
 
   // Solicitar permiso de notificaciones push al usuario
   public async requestPermission(): Promise<NotificationPermission> {
-    if (!this.isPushSupported()) return 'denied';
+    let result: NotificationPermission = 'granted';
 
+    // 1. Guardar siempre en localStorage la preferencia del usuario para persistencia entre cierres de la APK
     try {
-      const permission = await Notification.requestPermission();
-      this.notifyListeners();
-      return permission;
-    } catch (error) {
-      console.error('Error requesting notification permission:', error);
-      return 'denied';
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('colmado_notif_user_enabled', 'true');
+        localStorage.setItem('colmado_notif_banner_dismissed_admin', 'true');
+        localStorage.setItem('colmado_notif_banner_dismissed_cliente', 'true');
+      }
+    } catch (e) {
+      console.warn('Error saving notif permission to localStorage:', e);
     }
+
+    // 2. Si estamos en Capacitor / APK nativo, solicitar permisos nativos al sistema Android
+    try {
+      if (Capacitor.isNativePlatform()) {
+        const { PushNotifications } = await import('@capacitor/push-notifications');
+        const perm = await PushNotifications.requestPermissions();
+        if (perm.receive === 'granted') {
+          await PushNotifications.register().catch(() => {});
+          result = 'granted';
+        } else if (perm.receive === 'denied') {
+          result = 'denied';
+          try {
+            localStorage.removeItem('colmado_notif_user_enabled');
+          } catch {}
+        }
+      }
+    } catch (e) {
+      console.warn('Native push permission request:', e);
+    }
+
+    // 3. Si el entorno soporta Notification.requestPermission() (Web/PWA/WebView)
+    if (typeof window !== 'undefined' && 'Notification' in window && typeof Notification.requestPermission === 'function') {
+      try {
+        const browserPerm = await Notification.requestPermission();
+        if (browserPerm === 'denied') {
+          result = 'denied';
+          try {
+            localStorage.removeItem('colmado_notif_user_enabled');
+          } catch {}
+        } else if (browserPerm === 'granted') {
+          result = 'granted';
+        }
+      } catch (error) {
+        console.warn('Error requesting browser notification permission:', error);
+      }
+    }
+
+    this.notifyListeners();
+    return result;
   }
 
   // Sonido suave y amigable de alerta con Web Audio API
@@ -163,6 +218,27 @@ class NotificationService {
   }): Promise<boolean> {
     const { tipo, titulo, cuerpo, targetRol, clienteId, clienteNombre, monto, url = '/', tag, data } = params;
 
+    // Deduplicación inteligente: descartar notificaciones idénticas dentro de una ventana de 15 segundos
+    const dedupMovId = data?.idMov || data?.m_id || (tag && tag.includes('-') ? tag : null);
+    const dedupKey = dedupMovId
+      ? `${tipo}-${clienteId || 0}-${dedupMovId}`
+      : `${tipo}-${clienteId || 0}-${Math.round((monto || 0) * 100)}-${titulo.trim()}`;
+
+    const nowTs = Date.now();
+    const lastEmitted = this.recentNotificationKeys.get(dedupKey);
+    if (lastEmitted && nowTs - lastEmitted < 15000) {
+      // Duplicado exacto recibido en los últimos 15 segundos: descartar silenciosamente
+      return true;
+    }
+    this.recentNotificationKeys.set(dedupKey, nowTs);
+
+    // Limpiar claves antiguas
+    if (this.recentNotificationKeys.size > 80) {
+      for (const [k, ts] of this.recentNotificationKeys.entries()) {
+        if (nowTs - ts > 45000) this.recentNotificationKeys.delete(k);
+      }
+    }
+
     // 1. Guardar en historial local siempre para visibilidad en la app
     const nuevaNotificacion: ColmadoNotification = {
       id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -181,6 +257,25 @@ class NotificationService {
 
     this.notifications.unshift(nuevaNotificacion);
     this.saveNotifications();
+
+    // Determinar si este dispositivo debe sonar y mostrar push del navegador
+    // Si la alerta está dirigida a 'cliente', solo debe sonar/mostrar push
+    // en el dispositivo donde el cliente destinatario tenga su sesión activa.
+    const savedClientId = typeof localStorage !== 'undefined' ? localStorage.getItem('colmado_current_client_id') : null;
+    const esParaEsteCliente = !clienteId || (savedClientId && Number(savedClientId) === clienteId);
+    const esAdminSession = typeof localStorage !== 'undefined' && !!localStorage.getItem('colmado_current_admin_user');
+
+    const debeAlertarLocalmente = (() => {
+      if (targetRol === 'todos') return true;
+      if (targetRol === 'admin') return esAdminSession;
+      if (targetRol === 'cliente') return !!esParaEsteCliente;
+      return true;
+    })();
+
+    if (!debeAlertarLocalmente) {
+      // No disparar sonido ni push emergente en el dispositivo del colmadero para alertas de clientes
+      return true;
+    }
 
     // 2. Reproducir tono suave y vibración en el dispositivo
     this.playChime();
@@ -323,6 +418,7 @@ class NotificationService {
     quienCompro: string;
     nuevoSaldo: number;
     limite: number;
+    idMov?: number;
   }) {
     const montoFormateado = `RD$ ${info.monto.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const nuevoSaldoFormateado = `RD$ ${info.nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -335,20 +431,42 @@ class NotificationService {
       ? `por ${info.quienCompro}`
       : 'en tu cuenta';
 
+    const titulo = '🛍️ Nuevo Consumo Registrado';
+    const cuerpo = `Se anotó una compra de ${montoFormateado} ${quien}. Tu saldo pendiente actual es ${nuevoSaldoFormateado}${disponibleTexto}. ¡Gracias por preferirnos!`;
+
+    // Difundir en tiempo real para el dispositivo del cliente conectado
+    import('./supabaseRealtimeService')
+      .then(m => m.broadcastNotificacionCliente({
+        clienteId: info.clienteId,
+        tipo: 'consumo',
+        titulo,
+        cuerpo,
+        clienteNombre: info.clienteNombre,
+        monto: info.monto,
+        data: {
+          idMov: info.idMov,
+          nuevoSaldo: info.nuevoSaldo,
+          limite: info.limite,
+          quienCompro: info.quienCompro
+        }
+      }))
+      .catch(() => {});
+
     return this.sendNotification({
       tipo: 'consumo',
-      titulo: '🛍️ Nuevo Consumo Registrado',
-      cuerpo: `Se anotó una compra de ${montoFormateado} ${quien}. Tu saldo pendiente actual es ${nuevoSaldoFormateado}${disponibleTexto}. ¡Gracias por preferirnos!`,
-      targetRol: 'todos',
+      titulo,
+      cuerpo,
+      targetRol: 'cliente',
       clienteId: info.clienteId,
       clienteNombre: info.clienteNombre,
       monto: info.monto,
       data: {
+        idMov: info.idMov,
         nuevoSaldo: info.nuevoSaldo,
         limite: info.limite,
         quienCompro: info.quienCompro
       },
-      tag: `consumo-${info.clienteId}-${Date.now()}`,
+      tag: info.idMov ? `consumo-${info.clienteId}-${info.idMov}` : `consumo-${info.clienteId}-${Date.now()}`,
       url: '/#client-dashboard'
     });
   }
@@ -359,20 +477,43 @@ class NotificationService {
     clienteNombre: string;
     monto: number;
     nuevoSaldo: number;
+    idMov?: number;
   }) {
     const montoFormateado = `RD$ ${info.monto.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const nuevoSaldoFormateado = `RD$ ${info.nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+    const titulo = '💵 Abono Recibido';
+    const cuerpo = `Se acreditó tu pago de ${montoFormateado}. Tu saldo pendiente restante es ${nuevoSaldoFormateado}. ¡Muchas gracias!`;
+
+    // Difundir en tiempo real para el dispositivo del cliente conectado
+    import('./supabaseRealtimeService')
+      .then(m => m.broadcastNotificacionCliente({
+        clienteId: info.clienteId,
+        tipo: 'abono',
+        titulo,
+        cuerpo,
+        clienteNombre: info.clienteNombre,
+        monto: info.monto,
+        data: {
+          idMov: info.idMov,
+          nuevoSaldo: info.nuevoSaldo
+        }
+      }))
+      .catch(() => {});
+
     return this.sendNotification({
       tipo: 'abono',
-      titulo: '💵 Abono Recibido',
-      cuerpo: `Se acreditó tu pago de ${montoFormateado}. Tu saldo pendiente restante es ${nuevoSaldoFormateado}. ¡Muchas gracias!`,
-      targetRol: 'todos',
+      titulo,
+      cuerpo,
+      targetRol: 'cliente',
       clienteId: info.clienteId,
       clienteNombre: info.clienteNombre,
       monto: info.monto,
-      data: { nuevoSaldo: info.nuevoSaldo },
-      tag: `abono-${info.clienteId}-${Date.now()}`,
+      data: {
+        idMov: info.idMov,
+        nuevoSaldo: info.nuevoSaldo
+      },
+      tag: info.idMov ? `abono-${info.clienteId}-${info.idMov}` : `abono-${info.clienteId}-${Date.now()}`,
       url: '/#client-dashboard'
     });
   }

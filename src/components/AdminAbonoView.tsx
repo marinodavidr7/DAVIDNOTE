@@ -112,8 +112,8 @@ export const AdminAbonoView: React.FC<AdminAbonoViewProps> = ({
 
   const opcionesClientes: SearchableSelectOption[] = clientes.map(cliente => ({
     value: String(cliente.id),
-    label: cliente.nombre,
-    meta: `Debe ${formatoMoneda(cliente.saldo)}${cliente.apodo ? ` · ${cliente.apodo}` : ''}`,
+    label: cliente.apodo ? `${cliente.nombre} (${cliente.apodo})` : cliente.nombre,
+    meta: `Debe ${formatoMoneda(cliente.saldo)}`,
     keywords: `${cliente.nombre} ${cliente.apodo || ''} ${cliente.telefono || ''}`
   }));
 

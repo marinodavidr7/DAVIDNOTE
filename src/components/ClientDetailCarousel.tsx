@@ -17,7 +17,8 @@ import {
   ArrowDown,
   List,
   Table as TableIcon,
-  Plus
+  Plus,
+  UserCheck
 } from 'lucide-react';
 import { ClienteCalculado, DatosColmado, Autorizado, Movimiento } from '../types';
 import { formatoMoneda } from '../utils/paymentCycle';
@@ -92,44 +93,44 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
   return (
     <div className="w-full">
       {/* --- TABS NAVIGATION (Fiel a detalle_clientes.html) --- */}
-      <nav className="flex bg-white px-4 py-2.5 gap-2.5 border-b border-[#e0e0e0] mb-4 rounded-xl shadow-xs">
+      <nav className="flex bg-white p-1.5 sm:p-2 gap-1.5 sm:gap-2 border border-slate-200/80 mb-4 rounded-2xl shadow-xs overflow-x-auto">
         <button
           type="button"
           onClick={() => setCurrentSlide(0)}
-          className={`flex-1 py-2.5 px-1.5 border rounded-lg text-[13px] font-semibold cursor-pointer flex items-center justify-center gap-2 transition-all ${
+          className={`flex-1 min-w-0 py-2 sm:py-2.5 px-2 border rounded-xl text-xs sm:text-[13px] font-bold cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap ${
             currentSlide === 0
-              ? 'bg-[#f0f3ff] border-[#f0f3ff] text-[#1b4ff2]'
-              : 'bg-white border-[#e0e0e0] text-[#777] hover:bg-slate-50'
+              ? 'bg-[#f0f3ff] border-[#f0f3ff] text-[#1b4ff2] shadow-2xs'
+              : 'bg-white border-[#e0e0e0] text-slate-600 hover:bg-slate-50'
           }`}
         >
-          <BarChart2 className="w-4 h-4" />
-          <span>Finanzas</span>
+          <BarChart2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="whitespace-nowrap">Finanzas</span>
         </button>
 
         <button
           type="button"
           onClick={() => setCurrentSlide(1)}
-          className={`flex-1 py-2.5 px-1.5 border rounded-lg text-[13px] font-semibold cursor-pointer flex items-center justify-center gap-2 transition-all ${
+          className={`flex-1 min-w-0 py-2 sm:py-2.5 px-2 border rounded-xl text-xs sm:text-[13px] font-bold cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap ${
             currentSlide === 1
-              ? 'bg-[#f0f3ff] border-[#f0f3ff] text-[#1b4ff2]'
-              : 'bg-white border-[#e0e0e0] text-[#777] hover:bg-slate-50'
+              ? 'bg-[#f0f3ff] border-[#f0f3ff] text-[#1b4ff2] shadow-2xs'
+              : 'bg-white border-[#e0e0e0] text-slate-600 hover:bg-slate-50'
           }`}
         >
-          <CreditCard className="w-4 h-4" />
-          <span>Tarjeta</span>
+          <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="whitespace-nowrap">Tarjeta</span>
         </button>
 
         <button
           type="button"
           onClick={() => setCurrentSlide(2)}
-          className={`flex-1 py-2.5 px-1.5 border rounded-lg text-[13px] font-semibold cursor-pointer flex items-center justify-center gap-2 transition-all ${
+          className={`flex-1 min-w-0 py-2 sm:py-2.5 px-2 border rounded-xl text-xs sm:text-[13px] font-bold cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap ${
             currentSlide === 2
-              ? 'bg-[#f0f3ff] border-[#f0f3ff] text-[#1b4ff2]'
-              : 'bg-white border-[#e0e0e0] text-[#777] hover:bg-slate-50'
+              ? 'bg-[#f0f3ff] border-[#f0f3ff] text-[#1b4ff2] shadow-2xs'
+              : 'bg-white border-[#e0e0e0] text-slate-600 hover:bg-slate-50'
           }`}
         >
-          <CreditCard className="w-4 h-4" />
-          <span>Autorización</span>
+          <UserCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="whitespace-nowrap">Autorizados</span>
         </button>
       </nav>
 

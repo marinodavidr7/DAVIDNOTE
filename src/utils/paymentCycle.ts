@@ -74,17 +74,20 @@ export function formatoMoneda(monto: number): string {
 export function formatearFechaCorta(isoString?: string | null): string {
   if (!isoString) return '—';
   const f = new Date(isoString);
-  const meses = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  return `${f.getDate()} de ${meses[f.getMonth()]}`;
+  return f.toLocaleDateString('es-DO', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'America/Santo_Domingo'
+  });
 }
 
 export function formatearFechaHora(isoString?: string | null): { fechaTexto: string; fechaLarga: string; hora: string } {
   if (!isoString) return { fechaTexto: '—', fechaLarga: '—', hora: '—' };
   const fecha = new Date(isoString);
   return {
-    fechaTexto: fecha.toLocaleDateString('es-DO', { day: '2-digit', month: 'short', year: 'numeric' }),
-    fechaLarga: fecha.toLocaleDateString('es-DO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
-    hora: fecha.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' })
+    fechaTexto: fecha.toLocaleDateString('es-DO', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'America/Santo_Domingo' }),
+    fechaLarga: fecha.toLocaleDateString('es-DO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'America/Santo_Domingo' }),
+    hora: fecha.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Santo_Domingo' })
   };
 }
 

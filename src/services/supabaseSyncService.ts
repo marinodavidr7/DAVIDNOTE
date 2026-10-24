@@ -1,6 +1,7 @@
 import { supabase, testSupabaseConnection, SupabaseConnectionStatus } from '../lib/supabaseClient';
 import { store, DEMO_CLIENT_PHONES } from './storeService';
 import { Cliente, CuentaCliente, IdentificadorCliente, Movimiento, Autorizado, DatosColmado, Usuario, RolUsuario, generarNumeroCuentaCliente } from '../types';
+import { timeSyncService } from './timeSyncService';
 
 const normalizarComparacion = (valor?: string | null) =>
   (valor || '')
@@ -342,7 +343,7 @@ export class SupabaseSyncService {
         .upsert(
           {
             id: 1,
-            nombre: colmado.nombre || 'Colmado La Solución',
+            nombre: colmado.nombre || 'Súper Colmado DAVID',
             slogan: colmado.slogan || '',
             direccion: colmado.direccion || '',
             telefono: colmado.telefono || '',
@@ -775,7 +776,7 @@ export class SupabaseSyncService {
         .upsert(
           {
             id: 1,
-            nombre: datos.nombre || 'Colmado La Solución',
+            nombre: datos.nombre || 'Súper Colmado DAVID',
             slogan: datos.slogan || '',
             direccion: datos.direccion || '',
             telefono: datos.telefono || '',
@@ -872,7 +873,7 @@ export class SupabaseSyncService {
           autorizado_id: autorizadoId,
           tipo: mov.tipo === 'Fiado' ? 'Fiado' : 'Abono',
           monto: mov.monto,
-          fecha_hora: mov.fechaHora || new Date().toISOString(),
+          fecha_hora: mov.fechaHora || timeSyncService.nowIso(),
           observaciones: mov.observaciones || null,
           pagado: mov.pagado || false,
           monto_pagado: mov.montoPagado || 0,
@@ -1003,7 +1004,7 @@ export class SupabaseSyncService {
 
       if (dbDatosColmado) {
         store.setDatosColmadoFromSupabase({
-          nombre: dbDatosColmado.nombre || 'Colmado La Solución',
+          nombre: dbDatosColmado.nombre || store.getDatosColmado().nombre || 'Súper Colmado DAVID',
           slogan: dbDatosColmado.slogan || '',
           direccion: dbDatosColmado.direccion || '',
           telefono: dbDatosColmado.telefono || '',

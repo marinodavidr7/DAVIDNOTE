@@ -550,7 +550,7 @@ export function generarReporteAbonosClientePDF(
   if (opciones.telefonoCliente) {
     doc.text(`Teléfono: ${opciones.telefonoCliente}`, 14, 48);
   }
-  doc.text(`Fecha de emisión: ${new Date().toLocaleDateString('es-DO')} · ${new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' })}`, 14, opciones.telefonoCliente ? 54 : 48);
+  doc.text(`Fecha de emisión: ${new Date().toLocaleDateString('es-DO', { timeZone: 'America/Santo_Domingo' })} · ${new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Santo_Domingo' })}`, 14, opciones.telefonoCliente ? 54 : 48);
 
   // Resumen en caja
   const startBoxY = opciones.telefonoCliente ? 60 : 54;

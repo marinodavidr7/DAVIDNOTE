@@ -120,3 +120,152 @@ export function ejecutarAperturaWhatsApp(
     }
   }
 }
+
+/**
+ * Genera el texto del comprobante de consumo / fiado para enviar por WhatsApp
+ */
+export function generarMensajeConsumo(
+  params: {
+    clienteNombre: string;
+    monto: number;
+    nuevoSaldo: number;
+    quienCompro?: string;
+    observaciones?: string;
+    limite?: number;
+  },
+  nombreColmado: string = 'Súper Colmado DAVID'
+): string {
+  const quien = params.quienCompro ? `👤 *Retirado por:* ${params.quienCompro}\n` : '';
+  const obs = params.observaciones ? `📝 *Detalle:* ${params.observaciones}\n` : '';
+  const disponible = params.limite && params.limite > 0
+    ? `💳 *Cupo disponible:* ${formatoMoneda(Math.max(0, params.limite - params.nuevoSaldo))}\n`
+    : '';
+
+  return (
+    `👋 Hola *${params.clienteNombre.trim()}*, le saludamos de *${nombreColmado}* 🏪\n\n` +
+    `Acabamos de registrar un consumo en su cuenta de fiado:\n\n` +
+    `💰 *Monto de compra:* *${formatoMoneda(params.monto)}*\n` +
+    quien +
+    obs +
+    `📊 *Saldo pendiente actual:* *${formatoMoneda(params.nuevoSaldo)}*\n` +
+    disponible +
+    `\n¡Muchas gracias por su preferencia! 🙏`
+  );
+}
+
+/**
+ * Abre WhatsApp con el comprobante de consumo dirigido al teléfono del cliente
+ */
+export function ejecutarAperturaWhatsAppConsumo(
+  telefono: string | undefined | null,
+  params: {
+    clienteNombre: string;
+    monto: number;
+    nuevoSaldo: number;
+    quienCompro?: string;
+    observaciones?: string;
+    limite?: number;
+  },
+  nombreColmado: string = 'Súper Colmado DAVID'
+): { ok: boolean; url: string; error?: string } {
+  if (!esTelefonoValidoWhatsApp(telefono)) {
+    return {
+      ok: false,
+      url: '',
+      error: 'El cliente no tiene un número telefónico válido para WhatsApp'
+    };
+  }
+  const telNorm = normalizarTelefonoWhatsApp(telefono);
+  const msg = generarMensajeConsumo(params, nombreColmado);
+  const url = `https://api.whatsapp.com/send?phone=${telNorm}&text=${encodeURIComponent(msg)}`;
+
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => {
+      try {
+        if (link.parentNode) link.parentNode.removeChild(link);
+      } catch {}
+    }, 200);
+    return { ok: true, url };
+  } catch {
+    try {
+      window.location.assign(url);
+      return { ok: true, url };
+    } catch (err: any) {
+      return { ok: false, url, error: err?.message || 'No se pudo abrir WhatsApp' };
+    }
+  }
+}
+
+/**
+ * Genera el texto del comprobante de abono para enviar por WhatsApp
+ */
+export function generarMensajeAbono(
+  params: {
+    clienteNombre: string;
+    monto: number;
+    nuevoSaldo: number;
+  },
+  nombreColmado: string = 'Súper Colmado DAVID'
+): string {
+  return (
+    `👋 Hola *${params.clienteNombre.trim()}*, le saludamos de *${nombreColmado}* 🏪\n\n` +
+    `Confirmamos la recepción de su abono:\n\n` +
+    `💵 *Monto abonado:* *${formatoMoneda(params.monto)}*\n` +
+    `📊 *Balance pendiente restante:* *${formatoMoneda(params.nuevoSaldo)}*\n\n` +
+    (params.nuevoSaldo === 0 ? `🎉 *¡Felicidades! Su cuenta está completamente al día.* ✨\n\n` : '') +
+    `¡Muchas gracias por su puntualidad y preferencia! 🙏`
+  );
+}
+
+/**
+ * Abre WhatsApp con el comprobante de abono dirigido al teléfono del cliente
+ */
+export function ejecutarAperturaWhatsAppAbono(
+  telefono: string | undefined | null,
+  params: {
+    clienteNombre: string;
+    monto: number;
+    nuevoSaldo: number;
+  },
+  nombreColmado: string = 'Súper Colmado DAVID'
+): { ok: boolean; url: string; error?: string } {
+  if (!esTelefonoValidoWhatsApp(telefono)) {
+    return {
+      ok: false,
+      url: '',
+      error: 'El cliente no tiene un número telefónico válido para WhatsApp'
+    };
+  }
+  const telNorm = normalizarTelefonoWhatsApp(telefono);
+  const msg = generarMensajeAbono(params, nombreColmado);
+  const url = `https://api.whatsapp.com/send?phone=${telNorm}&text=${encodeURIComponent(msg)}`;
+
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => {
+      try {
+        if (link.parentNode) link.parentNode.removeChild(link);
+      } catch {}
+    }, 200);
+    return { ok: true, url };
+  } catch {
+    try {
+      window.location.assign(url);
+      return { ok: true, url };
+    } catch (err: any) {
+      return { ok: false, url, error: err?.message || 'No se pudo abrir WhatsApp' };
+    }
+  }
+}
+

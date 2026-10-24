@@ -302,12 +302,12 @@ export const SearchableSelect = ({
                       isHighlighted ? colors.active : `text-slate-700 ${colors.hover}`
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="truncate font-semibold">{option.label}</p>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold leading-snug">{option.label}</p>
                       {option.meta && (
                         <p
-                          className={`truncate text-[11px] ${
-                            isHighlighted ? 'text-current opacity-75' : 'text-slate-500'
+                          className={`text-xs font-semibold whitespace-nowrap tabular-nums mt-0.5 ${
+                            isHighlighted ? 'text-current opacity-90' : 'text-slate-500'
                           }`}
                         >
                           {option.meta}

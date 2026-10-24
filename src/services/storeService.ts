@@ -23,6 +23,7 @@ import {
 import { validarTelefonoRD } from '../utils/phoneValidation';
 import { supabase } from '../lib/supabaseClient';
 import { signInStaffSupabase } from './supabaseAuthService';
+import { timeSyncService } from './timeSyncService';
 
 const STORAGE_KEY_PREFIX = 'colmado_david_';
 const DEMO_STORAGE_KEY_PREFIX = 'colmado_demo_';
@@ -675,7 +676,7 @@ class StoreService {
       id: 'off_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
       action,
       payload,
-      timestamp: new Date().toISOString()
+      timestamp: timeSyncService.nowIso()
     };
     this.offlineQueue.push(item);
     this.saveOfflineQueue();
@@ -1060,7 +1061,7 @@ class StoreService {
     return { ...this.datosColmado };
   }
 
-  public actualizarDatosColmado(nuevos: Partial<DatosColmado>): DatosColmado {
+  public async actualizarDatosColmado(nuevos: Partial<DatosColmado>): Promise<DatosColmado> {
     this.datosColmado = { ...this.datosColmado, ...nuevos };
     this.save();
     this.registrarLog(
@@ -1069,10 +1070,16 @@ class StoreService {
       'Actualización Datos Colmado',
       `Se actualizaron los datos del negocio: ${this.datosColmado.nombre}`
     );
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
     if (!this.demoMode) {
-      import('./supabaseSyncService')
-        .then(m => m.supabaseSync.syncDatosColmadoToSupabase(this.datosColmado))
-        .catch(() => {});
+      try {
+        const { supabaseSync } = await import('./supabaseSyncService');
+        await supabaseSync.syncDatosColmadoToSupabase(this.datosColmado);
+      } catch (e) {
+        console.warn('Error sincronizando datos del colmado con Supabase:', e);
+      }
     }
     return this.getDatosColmado();
   }
@@ -1438,7 +1445,7 @@ class StoreService {
     const id = this.auditoria.length > 0 ? Math.max(...this.auditoria.map(a => a.id)) + 1 : 1;
     const log: AuditoriaLog = {
       id,
-      fecha: new Date().toISOString(),
+      fecha: timeSyncService.nowIso(),
       usuario,
       tipo,
       accion,
@@ -2331,6 +2338,7 @@ class StoreService {
     observaciones: string
   ): Promise<{
     success: boolean;
+    idMov?: number;
     limiteSuperado?: boolean;
     message?: string;
     total?: number;
@@ -2394,7 +2402,7 @@ class StoreService {
       idAutorizado: idAutorizadoSeguro,
       tipo: 'Fiado',
       monto: montoNum,
-      fechaHora: new Date().toISOString(),
+      fechaHora: timeSyncService.nowIso(),
       observaciones: observaciones || '',
       pagado: false,
       montoPagado: 0,
@@ -2417,9 +2425,17 @@ class StoreService {
 
     return {
       success: true,
+      idMov: nextMovId,
       total: montoNum,
-      fecha: new Date().toLocaleString('es-DO')
+      fecha: timeSyncService.nowLocaleString()
     };
+  }
+
+  /**
+   * Método de compatibilidad: no inserta ni duplica movimientos.
+   */
+  public autoCorregirMovimientosConFechaFutura(): number {
+    return 0;
   }
 
   // BLOQUEAR / DESBLOQUEAR CUENTA
@@ -2447,6 +2463,7 @@ class StoreService {
     fiadosPagadosIds: number[] = []
   ): Promise<{
     success: boolean;
+    idMov?: number;
     message?: string;
     nuevoSaldo?: number;
     detalleAplicacion?: {
@@ -2549,7 +2566,7 @@ class StoreService {
       idAutorizado: null,
       tipo: 'Abono',
       monto: montoNum,
-      fechaHora: new Date().toISOString(),
+      fechaHora: timeSyncService.nowIso(),
       observaciones: observaciones || 'Pago recibido',
       fiadosPagadosIds: targetFiadosIds
     };
@@ -2570,7 +2587,7 @@ class StoreService {
       .then(m => m.supabaseSync.syncMovimientoToSupabase(nuevoMov, c.telefono, c.numeroCuenta, c.saldo))
       .catch(() => {});
 
-    return { success: true, nuevoSaldo: c.saldo, detalleAplicacion };
+    return { success: true, idMov: nextMovId, nuevoSaldo: c.saldo, detalleAplicacion };
   }
 
   // CREAR CLIENTE

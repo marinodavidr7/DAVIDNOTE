@@ -93,6 +93,7 @@ import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { NotificationBellButton } from './components/NotificationBellButton';
 import { NotificationPermissionBanner } from './components/NotificationPermissionBanner';
 import { notificationService } from './services/notificationService';
+import { timeSyncService } from './services/timeSyncService';
 import { startNfcRead, type NfcReader } from './services/nfcService';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
@@ -126,7 +127,12 @@ import { AdminAnaliticaView } from './components/AdminAnaliticaView';
 import { AdminFiadoView } from './components/AdminFiadoView';
 import { AdminAbonoView } from './components/AdminAbonoView';
 import { AdminFormShell } from './components/AdminFormShell';
-import { ejecutarAperturaWhatsApp, normalizarTelefonoWhatsApp } from './utils/whatsapp';
+import {
+  ejecutarAperturaWhatsApp,
+  normalizarTelefonoWhatsApp,
+  ejecutarAperturaWhatsAppConsumo,
+  ejecutarAperturaWhatsAppAbono
+} from './utils/whatsapp';
 import { Usuario } from './types';
 
 type AppView =
@@ -272,10 +278,32 @@ export default function App() {
     setToasts(prev => prev.filter(t => t.id !== id));
   };
 
-  const vibrate = (ms: number = 10) => {
+  const vibrate = (ms: number | number[] = 10) => {
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
       try { navigator.vibrate(ms); } catch {}
     }
+  };
+
+  const forzarActualizacionYLimpiarCache = async () => {
+    vibrate(15);
+    showToast('Actualizando', 'Limpiando caché y recargando la última versión...', 'info');
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        for (const r of regs) {
+          await r.unregister();
+        }
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        for (const k of keys) {
+          await caches.delete(k);
+        }
+      }
+    } catch {}
+    setTimeout(() => {
+      window.location.reload();
+    }, 500);
   };
 
   // Modals state
@@ -351,6 +379,14 @@ export default function App() {
   const [selectedClientHistory, setSelectedClientHistory] = useState<Movimiento[]>([]);
   const [selectedClientDateFiltro, setSelectedClientDateFiltro] = useState<string>('');
   const [selectedClientMesFiltro, setSelectedClientMesFiltro] = useState<string>('');
+  const [isClockSkewed, setIsClockSkewed] = useState(() => timeSyncService.isClockSkewed());
+
+  useEffect(() => {
+    const unsub = timeSyncService.subscribe(() => {
+      setIsClockSkewed(timeSyncService.isClockSkewed());
+    });
+    return unsub;
+  }, []);
 
   const mesesDisponiblesMovimientos = useMemo(() => {
     const set = new Set<string>();
@@ -441,6 +477,57 @@ export default function App() {
     setClientMovimientos(prev => (JSON.stringify(prev) === JSON.stringify(movs) ? prev : movs));
     const auts = store.getAutorizadosDeCliente(cli.id);
     setClientAutorizados(prev => (JSON.stringify(prev) === JSON.stringify(auts) ? prev : auts));
+
+    // Detectar consumos o abonos nuevos para notificar al cliente en su propio dispositivo
+    try {
+      const storageKey = `colmado_notified_movs_${cli.id}`;
+      const rawNotified = localStorage.getItem(storageKey);
+      if (!rawNotified) {
+        // Primera carga en este dispositivo: inicializar con movimientos actuales para no alertar de compras históricas
+        const existingIds = movs.map(m => m.idMov);
+        localStorage.setItem(storageKey, JSON.stringify(existingIds));
+      } else {
+        const notifiedSet = new Set<number>(JSON.parse(rawNotified));
+        const nuevos = movs.filter(m => !notifiedSet.has(m.idMov));
+        if (nuevos.length > 0) {
+          for (const m of nuevos) {
+            notifiedSet.add(m.idMov);
+            const authObj = auts.find(a => a.id === m.idAutorizado);
+            const quien = authObj ? `${authObj.nombre} (${authObj.parentesco})` : (m.autorizadoNombre || cli.nombre);
+            if (m.tipo === 'Fiado') {
+              void notificationService.sendNotification({
+                tipo: 'consumo',
+                titulo: '🛍️ Nuevo Consumo Registrado',
+                cuerpo: `Se anotó una compra de ${formatoMoneda(m.monto)} por ${quien}. Tu saldo pendiente actual es ${formatoMoneda(cli.saldo)}. ¡Gracias por preferirnos!`,
+                targetRol: 'cliente',
+                clienteId: cli.id,
+                clienteNombre: cli.nombre,
+                monto: m.monto,
+                tag: `consumo-${cli.id}-${m.idMov}`,
+                data: { idMov: m.idMov },
+                url: '/#client-dashboard'
+              });
+            } else if (m.tipo === 'Abono') {
+              void notificationService.sendNotification({
+                tipo: 'abono',
+                titulo: '💵 Abono Recibido',
+                cuerpo: `Se acreditó tu pago de ${formatoMoneda(m.monto)}. Tu saldo pendiente actual es ${formatoMoneda(cli.saldo)}. ¡Muchas gracias!`,
+                targetRol: 'cliente',
+                clienteId: cli.id,
+                clienteNombre: cli.nombre,
+                monto: m.monto,
+                tag: `abono-${cli.id}-${m.idMov}`,
+                data: { idMov: m.idMov },
+                url: '/#client-dashboard'
+              });
+            }
+          }
+          localStorage.setItem(storageKey, JSON.stringify(Array.from(notifiedSet).slice(-150)));
+        }
+      }
+    } catch (err) {
+      console.warn('Error verificando notificaciones en portal del cliente:', err);
+    }
   };
 
   // Portal del cliente: fiados al instante (eventos del store, realtime y sondeo corto)
@@ -541,94 +628,91 @@ export default function App() {
   const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(() => store.getPendingOfflineCount());
 
-  // Hardware Back Button Handler (Capacitor)
+  // Hardware & Browser Back Button Navigation Handler (Soporta Navegador móvil, PWA y APK Capacitor)
+  const isNotificationModalOpenRef = useRef(isNotificationModalOpen);
+  const whatsAppModalClienteRef = useRef(whatsAppModalCliente);
+  const activeQrModalClienteRef = useRef(activeQrModalCliente);
+  const activeNfcModalClienteRef = useRef(activeNfcModalCliente);
+  const drawerOpenRef = useRef(drawerOpen);
+  const activeReceiptRef = useRef(activeReceipt);
+  const clientToEditRef = useRef(clientToEdit);
+  const clientToDeleteRef = useRef(clientToDelete);
+  const authModalRef = useRef(authModal);
+  const deleteAuthModalRef = useRef(deleteAuthModal);
+  const isProductsModalOpenRef = useRef(isProductsModalOpen);
+  const isApkGuideOpenRef = useRef(isApkGuideOpen);
+  const isSheetsConfigOpenRef = useRef(isSheetsConfigOpen);
+  const isSupabaseModalOpenRef = useRef(isSupabaseModalOpen);
+  const currentViewRef = useRef(currentView);
+  const adminTabRef = useRef(adminTab);
+  const clientTabRef = useRef(clientTab);
+  const isNavigatingBackRef = useRef(false);
+
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
+    isNotificationModalOpenRef.current = isNotificationModalOpen;
+    whatsAppModalClienteRef.current = whatsAppModalCliente;
+    activeQrModalClienteRef.current = activeQrModalCliente;
+    activeNfcModalClienteRef.current = activeNfcModalCliente;
+    drawerOpenRef.current = drawerOpen;
+    activeReceiptRef.current = activeReceipt;
+    clientToEditRef.current = clientToEdit;
+    clientToDeleteRef.current = clientToDelete;
+    authModalRef.current = authModal;
+    deleteAuthModalRef.current = deleteAuthModal;
+    isProductsModalOpenRef.current = isProductsModalOpen;
+    isApkGuideOpenRef.current = isApkGuideOpen;
+    isSheetsConfigOpenRef.current = isSheetsConfigOpen;
+    isSupabaseModalOpenRef.current = isSupabaseModalOpen;
+    currentViewRef.current = currentView;
+    adminTabRef.current = adminTab;
+    clientTabRef.current = clientTab;
+  });
 
-    let listener: any = null;
-    const handleBackButton = async () => {
-      // 1. Close open modals or drawers if any
-      if (isNotificationModalOpen) {
-        setIsNotificationModalOpen(false);
-        return;
-      }
-      if (whatsAppModalCliente) {
-        setWhatsAppModalCliente(null);
-        return;
-      }
-      if (activeQrModalCliente) {
-        setActiveQrModalCliente(null);
-        return;
-      }
-      if (activeNfcModalCliente) {
-        setActiveNfcModalCliente(null);
-        return;
-      }
-      if (drawerOpen) {
-        setDrawerOpen(false);
-        return;
-      }
-      if (activeReceipt) {
-        setActiveReceipt(null);
-        return;
-      }
-      if (clientToEdit) {
-        setClientToEdit(null);
-        return;
-      }
-      if (clientToDelete) {
-        setClientToDelete(null);
-        return;
-      }
-      if (authModal.isOpen) {
-        setAuthModal(prev => ({ ...prev, isOpen: false }));
-        return;
-      }
-      if (deleteAuthModal.autorizado) {
-        setDeleteAuthModal({ autorizado: null, targetClienteId: 0, esCliente: false });
-        return;
-      }
+  // 1. Registro de pasos en el historial del navegador para que el botón de retroceso (◀) no cierre la app
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
 
-      // 2. If in a secondary view, return to dashboard/home
-      if (currentView !== 'admin-dashboard' && currentView !== 'client-dashboard') {
-        if (currentView === 'client-login') {
-          setCurrentView('client-dashboard');
-          return;
-        }
-        setCurrentView('admin-dashboard');
-        return;
-      }
-
-      // 3. If in admin-dashboard but not on 'inicio' tab
-      if (currentView === 'admin-dashboard' && adminTab !== 'inicio') {
-        setAdminTab('inicio');
-        return;
-      }
-
-      // 4. If in client-dashboard but not on 'inicio' tab
-      if (currentView === 'client-dashboard' && clientTab !== 'inicio') {
-        setClientTab('inicio');
-        return;
-      }
-
-      // 5. If we are on home (dashboard with 'inicio' tab) and no modals are open, exit app
-      if (window.confirm('¿Deseas salir de la aplicación?')) {
-        CapApp.exitApp();
-      }
-    };
-
-    try {
-      listener = CapApp.addListener('backButton', handleBackButton);
-    } catch (err) {
-      console.warn('Back button listener setup error:', err);
+    if (isNavigatingBackRef.current) {
+      isNavigatingBackRef.current = false;
+      return;
     }
 
-    return () => {
-      if (listener) {
-        listener.then((l: any) => l.remove()).catch(() => {});
-      }
-    };
+    if (!window.history.state?.colmadoRoot) {
+      window.history.replaceState({ colmadoRoot: true, view: 'inicio' }, '');
+    }
+
+    const hasModal = isNotificationModalOpen ||
+      !!whatsAppModalCliente ||
+      !!activeQrModalCliente ||
+      !!activeNfcModalCliente ||
+      drawerOpen ||
+      !!activeReceipt ||
+      !!clientToEdit ||
+      !!clientToDelete ||
+      authModal.isOpen ||
+      !!deleteAuthModal.autorizado ||
+      isProductsModalOpen ||
+      isApkGuideOpen ||
+      isSheetsConfigOpen ||
+      isSupabaseModalOpen;
+
+    const isNonHomeTab = (currentView === 'client-dashboard' && clientTab !== 'inicio') ||
+                         (currentView === 'admin-dashboard' && adminTab !== 'inicio');
+
+    const isSubView = currentView !== 'admin-dashboard' && currentView !== 'client-dashboard' && currentView !== 'client-login' && currentView !== 'admin-login';
+
+    if (hasModal || isNonHomeTab || isSubView) {
+      window.history.pushState({
+        colmadoStep: true,
+        clientTab,
+        adminTab,
+        view: currentView
+      }, '');
+    }
   }, [
+    clientTab,
+    adminTab,
+    currentView,
     isNotificationModalOpen,
     whatsAppModalCliente,
     activeQrModalCliente,
@@ -637,12 +721,134 @@ export default function App() {
     activeReceipt,
     clientToEdit,
     clientToDelete,
-    authModal,
-    deleteAuthModal,
-    currentView,
-    adminTab,
-    clientTab
+    authModal.isOpen,
+    deleteAuthModal.autorizado,
+    isProductsModalOpen,
+    isApkGuideOpen,
+    isSheetsConfigOpen,
+    isSupabaseModalOpen
   ]);
+
+  // 2. Manejador unificado de retroceso (Web + Capacitor)
+  useEffect(() => {
+    const handleBackButton = (): boolean => {
+      isNavigatingBackRef.current = true;
+
+      // A. Cerrar modales o menús si están abiertos
+      if (isNotificationModalOpenRef.current) {
+        setIsNotificationModalOpen(false);
+        return true;
+      }
+      if (whatsAppModalClienteRef.current) {
+        setWhatsAppModalCliente(null);
+        return true;
+      }
+      if (activeQrModalClienteRef.current) {
+        setActiveQrModalCliente(null);
+        return true;
+      }
+      if (activeNfcModalClienteRef.current) {
+        setActiveNfcModalCliente(null);
+        return true;
+      }
+      if (drawerOpenRef.current) {
+        setDrawerOpen(false);
+        return true;
+      }
+      if (activeReceiptRef.current) {
+        setActiveReceipt(null);
+        return true;
+      }
+      if (clientToEditRef.current) {
+        setClientToEdit(null);
+        return true;
+      }
+      if (clientToDeleteRef.current) {
+        setClientToDelete(null);
+        return true;
+      }
+      if (authModalRef.current.isOpen) {
+        setAuthModal(prev => ({ ...prev, isOpen: false }));
+        return true;
+      }
+      if (deleteAuthModalRef.current.autorizado) {
+        setDeleteAuthModal({ autorizado: null, targetClienteId: 0, esCliente: false });
+        return true;
+      }
+      if (isProductsModalOpenRef.current) {
+        setIsProductsModalOpen(false);
+        return true;
+      }
+      if (isApkGuideOpenRef.current) {
+        setIsApkGuideOpen(false);
+        return true;
+      }
+      if (isSheetsConfigOpenRef.current) {
+        setIsSheetsConfigOpen(false);
+        return true;
+      }
+      if (isSupabaseModalOpenRef.current) {
+        setIsSupabaseModalOpen(false);
+        return true;
+      }
+
+      // B. Subvistas de admin -> volver a admin-dashboard
+      if (currentViewRef.current !== 'admin-dashboard' && currentViewRef.current !== 'client-dashboard') {
+        if (currentViewRef.current === 'client-login') {
+          setCurrentView('client-dashboard');
+          return true;
+        }
+        setCurrentView('admin-dashboard');
+        return true;
+      }
+
+      // C. Tab del cliente distinto de 'inicio' -> volver a 'inicio' (ej. de 'tarjeta' a 'inicio')
+      if (currentViewRef.current === 'client-dashboard' && clientTabRef.current !== 'inicio') {
+        vibrate(10);
+        setClientTab('inicio');
+        return true;
+      }
+
+      // D. Tab del admin distinto de 'inicio' -> volver a 'inicio'
+      if (currentViewRef.current === 'admin-dashboard' && adminTabRef.current !== 'inicio') {
+        vibrate(10);
+        setAdminTab('inicio');
+        return true;
+      }
+
+      return false;
+    };
+
+    // Escuchar botón de atrás del navegador / PWA
+    const onPopState = () => {
+      handleBackButton();
+    };
+    window.addEventListener('popstate', onPopState);
+
+    // Escuchar botón físico de Android si estamos en Capacitor APK
+    let capListener: any = null;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        capListener = CapApp.addListener('backButton', () => {
+          const handled = handleBackButton();
+          if (!handled) {
+            if (window.confirm('¿Deseas salir de la aplicación?')) {
+              CapApp.exitApp();
+            }
+          }
+        });
+      } catch (err) {
+        console.warn('Capacitor back button listener error:', err);
+      }
+    }
+
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (capListener) {
+        capListener.then((l: any) => l.remove?.()).catch(() => {});
+      }
+    };
+  }, []);
 
   // Load Admin Dashboard
   const refreshAdminDashboard = async () => {
@@ -830,6 +1036,7 @@ export default function App() {
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     vibrate(15);
+    ensureWebNfcScanning();
     setIsSubmitting(true);
     try {
       const res = await store.loginUsuario(adminEmail, adminPass);
@@ -864,12 +1071,89 @@ export default function App() {
   // Estado del popup/vista de Card al detectar tarjeta NFC en el portal del cliente logueado
   const [isNfcCardPopupOpen, setIsNfcCardPopupOpen] = useState(false);
 
-  // Referencia siempre actualizada para disparar la Card automáticamente al detectar NFC
+  // Referencias para disparar NFC automáticamente (tanto para Colmadero como para Cliente)
   const triggerClientNfcRef = useRef<(uid?: string) => void>(() => {});
+  const triggerUniversalNfcRef = useRef<(payload?: string, serial?: string) => void>(() => {});
   const webNfcListeningRef = useRef(false);
   const webNfcStartingRef = useRef(false);
   const ndefInstanceRef = useRef<any>(null);
   const lastNfcTriggerRef = useRef(0);
+
+  // Cuando el Colmadero (Admin) escanea una tarjeta NFC desde CUALQUIER lugar de la app:
+  // Se identifica al cliente vinculado (por UID, número de cuenta, identificadores, etc.) y se le redirige inmediatamente a su detalle.
+  const handleAdminNfcCardDetected = (payload?: string, serial?: string) => {
+    const rawPayload = (payload || '').trim();
+    const rawSerial = (serial || '').trim();
+    if (!rawPayload && !rawSerial) return;
+
+    const ahora = Date.now();
+    if (ahora - lastNfcTriggerRef.current < 2000) return;
+    lastNfcTriggerRef.current = ahora;
+
+    const cleanPayload = rawPayload.toLowerCase();
+    const cleanSerial = rawSerial.toLowerCase();
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normPayload = norm(cleanPayload);
+    const normSerial = norm(cleanSerial);
+
+    const poolClientes: ClienteCalculado[] = adminClientes;
+
+    const cuentaDe = (c: ClienteCalculado) => norm(c.numeroCuenta || generarNumeroCuentaCliente(c.id));
+
+    // 1. Coincidencia por número de cuenta (mínimo 6 caracteres para evitar falsos positivos)
+    const porCuenta = poolClientes.filter(c => {
+      const cuenta = cuentaDe(c);
+      return cuenta.length >= 6 && (normPayload === cuenta || normPayload.includes(cuenta));
+    });
+
+    let encontrado: ClienteCalculado | undefined;
+    if (porCuenta.length === 1) {
+      encontrado = porCuenta[0];
+    }
+
+    // 2. Coincidencia por UID NFC, identificadores extras, ID de cliente, teléfono o apodo
+    if (!encontrado) {
+      encontrado = poolClientes.find(c => {
+        const idStr = String(c.id);
+        const tel = c.telefono.replace(/[^0-9]/g, '');
+        const uid = (c.nfcUid || '').toLowerCase();
+        const normUid = norm(c.nfcUid || '');
+
+        const tieneNfcIdent = c.identificadores?.some(idItem =>
+          idItem.tipo === 'NFC' && norm(idItem.valor) && (normPayload.includes(norm(idItem.valor)) || normSerial.includes(norm(idItem.valor)))
+        );
+
+        return (
+          tieneNfcIdent ||
+          (normUid && (normPayload === normUid || normSerial === normUid || normPayload.includes(normUid) || normSerial.includes(normUid))) ||
+          (uid && (cleanPayload.includes(uid) || cleanSerial.includes(uid))) ||
+          cleanPayload.includes(`cliente:${idStr}`) ||
+          cleanPayload.includes(`nfc-${idStr}`) ||
+          cleanPayload === idStr ||
+          (norm(idStr) && normPayload === norm(idStr)) ||
+          (tel.length >= 7 && (cleanPayload.includes(tel) || cleanSerial.includes(tel)))
+        );
+      });
+    }
+
+    if (encontrado) {
+      vibrate([40, 60, 40]);
+      showToast(
+        'Cliente Identificado por NFC',
+        `Abriendo cuenta de ${encontrado.nombre}${encontrado.apodo ? ` (${encontrado.apodo})` : ''}`,
+        'success'
+      );
+      openClientDetail(encontrado);
+    } else {
+      vibrate(25);
+      const tagDisplay = (rawSerial || rawPayload).slice(0, 24);
+      showToast(
+        'Tarjeta NFC no registrada',
+        `Tag: ${tagDisplay}. Puedes asignarla a un cliente en su detalle («Editar»).`,
+        'warning'
+      );
+    }
+  };
 
   // Cuando el cliente YA LOGUEADO acerca SU tarjeta NFC, mostrar la Card automáticamente.
   // Se exige que el UID leído coincida con el tag vinculado al cliente: cualquier otro tag se ignora.
@@ -907,6 +1191,26 @@ export default function App() {
     setIsNfcCardPopupOpen(true);
   };
 
+  // Dispatcher universal: ejecuta la lógica de Colmadero o de Cliente según la sesión activa
+  const handleUniversalNfcDetected = (payload?: string, serial?: string) => {
+    // 1. Si estamos en el portal del cliente autenticado:
+    if (currentView === 'client-dashboard' && currentClient) {
+      handleClientNfcCardDetected(payload || serial);
+      return;
+    }
+
+    // 2. Si estamos en el Colmadero (Admin) desde CUALQUIER pantalla:
+    const isColmaderoMode =
+      (currentView.startsWith('admin-') && currentView !== 'admin-login') ||
+      !!currentAdminUser;
+
+    if (isColmaderoMode) {
+      handleAdminNfcCardDetected(payload, serial);
+      return;
+    }
+  };
+
+  triggerUniversalNfcRef.current = handleUniversalNfcDetected;
   triggerClientNfcRef.current = handleClientNfcCardDetected;
 
   // Activa el lector Web NFC nativo con bloqueo sincrónico para evitar llamadas concurrentes que aborten scan()
@@ -933,9 +1237,9 @@ export default function App() {
           } catch {}
         }
         const payload = [serial, ...textos].filter(Boolean).join(' ').trim();
-        if (payload) triggerClientNfcRef.current(payload);
+        if (payload || serial) triggerUniversalNfcRef.current(payload, serial);
       };
-      (ndef as any).__colmaClientOnTag = onTag;
+      (ndef as any).__colmaNfcOnTag = onTag;
 
       ndef.addEventListener('reading', onTag);
 
@@ -994,10 +1298,16 @@ export default function App() {
     }
   };
 
-  // Lector NFC SIEMPRE ACTIVO automáticamente dentro del portal del cliente logueado (client-dashboard)
+  // Lector NFC SIEMPRE ACTIVO tanto en Colmadero (Admin) como en Cliente (client-dashboard)
   useEffect(() => {
+    const isColmaderoMode =
+      (currentView.startsWith('admin-') && currentView !== 'admin-login') ||
+      !!currentAdminUser;
+    const isClientMode = currentView === 'client-dashboard' && !!currentClient;
+    const isNfcActiveView = isColmaderoMode || isClientMode;
+
     const onValidUserActivation = () => {
-      if (!webNfcListeningRef.current && !webNfcStartingRef.current) {
+      if (isNfcActiveView && !webNfcListeningRef.current && !webNfcStartingRef.current) {
         ensureWebNfcScanning();
       }
     };
@@ -1006,7 +1316,7 @@ export default function App() {
     window.addEventListener('touchend', onValidUserActivation, { capture: true, passive: true });
     window.addEventListener('keydown', onValidUserActivation, { capture: true, passive: true });
 
-    if (currentView !== 'client-dashboard' || !currentClient) {
+    if (!isNfcActiveView) {
       return () => {
         window.removeEventListener('click', onValidUserActivation, true);
         window.removeEventListener('touchend', onValidUserActivation, true);
@@ -1014,21 +1324,22 @@ export default function App() {
       };
     }
 
-    // 1. Activar Web NFC al entrar al portal del cliente (y en el primer gesto válido)
+    // 1. Activar Web NFC al entrar a cualquier vista activa (y en el primer gesto del usuario)
     ensureWebNfcScanning();
 
     let active = true;
-    const onNfcDetected = (uid?: string) => {
+    const onNfcDetected = (uid?: string, raw?: string) => {
       if (!active) return;
-      triggerClientNfcRef.current(uid);
+      const combined = [uid, raw].filter(Boolean).join(' ').trim();
+      triggerUniversalNfcRef.current(combined || uid, uid);
     };
 
-    // 2. Plugin nativo Capacitor NFC (solo dentro del APK; en navegador lo maneja Web NFC)
+    // 2. Plugin nativo Capacitor NFC (solo dentro del APK nativo; en navegador lo maneja Web NFC)
     let nativeNfcReader: NfcReader | null = null;
     if (Capacitor.isNativePlatform()) {
       startNfcRead((uid, raw) => {
         if (!active) return;
-        onNfcDetected([uid, raw].filter(Boolean).join(' ').trim());
+        onNfcDetected(uid, raw);
       }).then((reader) => {
         if (active) {
           nativeNfcReader = reader;
@@ -1080,13 +1391,22 @@ export default function App() {
 
     // 4. Eventos NFC personalizados / BroadcastChannel / localStorage (siempre con UID)
     const onCustomNfcEvent = (event: Event) => {
-      onNfcDetected(extraerUidNfc((event as CustomEvent).detail));
+      const detail = (event as CustomEvent).detail;
+      const uid = extraerUidNfc(detail);
+      const serial = typeof detail === 'object' && detail?.serialNumber ? String(detail.serialNumber) : uid;
+      onNfcDetected(uid, serial);
     };
     window.addEventListener('nfc-tag-detected', onCustomNfcEvent);
 
     const onStorageEvent = (ev: StorageEvent) => {
       if (ev.key === 'colma_nfc_broadcast' && ev.newValue) {
-        onNfcDetected(extraerUidNfc(ev.newValue));
+        try {
+          const parsed = JSON.parse(ev.newValue);
+          onNfcDetected(parsed.payload || parsed.serialNumber, parsed.serialNumber);
+        } catch {
+          const uid = extraerUidNfc(ev.newValue);
+          onNfcDetected(uid);
+        }
       }
     };
     window.addEventListener('storage', onStorageEvent);
@@ -1096,7 +1416,12 @@ export default function App() {
       try {
         bc = new BroadcastChannel('colma_nfc_channel');
         bc.onmessage = (ev) => {
-          onNfcDetected(extraerUidNfc(ev.data));
+          if (ev.data && typeof ev.data === 'object') {
+            onNfcDetected(ev.data.payload || ev.data.serialNumber, ev.data.serialNumber);
+          } else {
+            const uid = extraerUidNfc(ev.data);
+            onNfcDetected(uid);
+          }
         };
       } catch {}
     }
@@ -1105,9 +1430,9 @@ export default function App() {
       active = false;
       if (wedgeTimeout) clearTimeout(wedgeTimeout);
 
-      // Detener el lector Web NFC al salir del portal para no chocar con otros lectores (p. ej. el escáner admin).
+      // Detener el lector Web NFC solo si ya no estamos en ninguna vista activa
       const ndef = ndefInstanceRef.current;
-      const onWebTag = ndef?.__colmaClientOnTag;
+      const onWebTag = ndef?.__colmaNfcOnTag || ndef?.__colmaClientOnTag;
       if (ndef && onWebTag) {
         try { ndef.removeEventListener('reading', onWebTag); } catch {}
       }
@@ -1131,7 +1456,7 @@ export default function App() {
         nativeNfcReader?.stop();
       } catch {}
     };
-  }, [currentView, currentClient?.id]);
+  }, [currentView, currentClient?.id, currentAdminUser?.uuid, adminClientes.length]);
 
   // Submit Fiado
   const handleGuardarFiado = async (e: React.FormEvent) => {
@@ -1171,7 +1496,8 @@ export default function App() {
           monto,
           quienCompro,
           nuevoSaldo,
-          limite
+          limite,
+          idMov: res.idMov
         }).catch(() => {});
 
         // 2. Alerta Push al administrador si el cliente alcanza su límite de crédito
@@ -1248,7 +1574,8 @@ export default function App() {
           clienteId: idC,
           clienteNombre: clientObj?.nombre || 'Cliente',
           monto,
-          nuevoSaldo: res.nuevoSaldo || 0
+          nuevoSaldo: res.nuevoSaldo || 0,
+          idMov: res.idMov
         }).catch(() => {});
 
         setFormAbonoMonto('');
@@ -1475,7 +1802,7 @@ export default function App() {
       const ayer = new Date();
       ayer.setDate(ayer.getDate() - 1);
       const isAyer = ayer.toDateString() === mDate.toDateString();
-      const timePart = m.hora || mDate.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' });
+      const timePart = m.hora || mDate.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Santo_Domingo' });
 
       if (isHoy) return `Hoy · ${timePart}`;
       if (isAyer) return `Ayer · ${timePart}`;
@@ -1781,6 +2108,7 @@ export default function App() {
 
       {/* Modals */}
       <ReceiptModal movimiento={activeReceipt} onClose={() => setActiveReceipt(null)} />
+
       <LimitExceededModal data={limitExceededData} onClose={() => setLimitExceededData(null)} />
       <ApkGuideModal isOpen={store.isDeveloperSession() && isApkGuideOpen} onClose={() => setIsApkGuideOpen(false)} />
       <GoogleSheetsConfigModal
@@ -2579,28 +2907,8 @@ export default function App() {
                   )}
 
                   <button
-                    onClick={async () => {
-                      vibrate();
-                      showToast('Actualizando', 'Limpiando caché y recargando la última versión...', 'info');
-                      try {
-                        if ('serviceWorker' in navigator) {
-                          const regs = await navigator.serviceWorker.getRegistrations();
-                          for (const r of regs) {
-                            await r.unregister();
-                          }
-                        }
-                        if ('caches' in window) {
-                          const keys = await caches.keys();
-                          for (const k of keys) {
-                            await caches.delete(k);
-                          }
-                        }
-                      } catch {}
-                      setTimeout(() => {
-                        window.location.reload();
-                      }, 500);
-                    }}
-                    className="w-full flex items-center gap-3 px-6 py-3.5 text-sm font-bold text-amber-700 hover:bg-amber-50 transition"
+                    onClick={forzarActualizacionYLimpiarCache}
+                    className="w-full flex items-center gap-3 px-6 py-3.5 text-sm font-bold text-amber-700 hover:bg-amber-50 transition cursor-pointer"
                   >
                     <RefreshCw className="w-5 h-5 text-amber-600" />
                     Forzar Actualización / Limpiar Caché
@@ -2637,7 +2945,7 @@ export default function App() {
               <>
                 {/* Header móvil FIXED (inmovilizado en la parte superior con safe-area) */}
                 <header className="lg:hidden fixed top-0 left-0 right-0 z-40 flex justify-between items-center bg-blue-700 text-white p-4 pt-[calc(1.25rem+env(safe-area-inset-top))] shadow-md">
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 flex-1 pr-2">
                     <button
                       type="button"
                       onClick={() => setDrawerOpen(true)}
@@ -2646,7 +2954,7 @@ export default function App() {
                     >
                       <Menu className="w-5 h-5 text-white" />
                     </button>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <h2 className="text-base font-black leading-tight text-white truncate">{datosColmado.nombre}</h2>
                       <p className="text-[10px] text-blue-200 truncate">
                         {adminTab === 'inicio' ? datosColmado.slogan : adminTab === 'clientes' ? 'Directorio de Clientes' : 'Historial General'}
@@ -2659,9 +2967,6 @@ export default function App() {
                       onClick={() => { vibrate(); setIsNotificationModalOpen(true); }}
                       className="bg-white/20 hover:bg-white/30 text-white border-white/20"
                     />
-                    <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center font-black text-xs border border-white/30 text-white">
-                      {datosColmado.nombre.charAt(0).toUpperCase()}
-                    </div>
                   </div>
                 </header>
 
@@ -2689,9 +2994,14 @@ export default function App() {
                       </div>
                       <div>
                         <div className="text-xs font-bold text-slate-900 leading-tight">Colmadero</div>
-                        <div className="text-[10px] text-emerald-600 font-bold flex items-center gap-1">
+                        <div className="text-[10px] text-emerald-600 font-bold flex items-center gap-1.5">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                          En Línea
+                          <span>En Línea</span>
+                          <span className="text-slate-300">·</span>
+                          <span className="inline-flex items-center gap-1 text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full font-extrabold text-[10px] border border-blue-200/80">
+                            <Wifi className="w-2.5 h-2.5 text-blue-600" />
+                            NFC Activo
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -2730,6 +3040,23 @@ export default function App() {
 
                 {/* Banner de Permiso de Notificaciones Push */}
                 <NotificationPermissionBanner rol="admin" />
+
+                {/* Aviso si el reloj del dispositivo físico está desfasado */}
+                {isClockSkewed && (
+                  <div className="bg-amber-50 border border-amber-200/80 rounded-2xl p-3 flex items-center justify-between text-amber-900 text-xs shadow-2xs">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                      <div>
+                        <span className="font-bold block text-[11px] text-amber-900">
+                          Hora del dispositivo desfasada ({timeSyncService.getOffsetMinutes() > 0 ? `+${timeSyncService.getOffsetMinutes()}` : timeSyncService.getOffsetMinutes()} min)
+                        </span>
+                        <span className="text-[10px] text-amber-700">
+                          Tus fiados y abonos se guardan con la hora oficial de República Dominicana.
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* KPIs dashboard: grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -3109,9 +3436,9 @@ export default function App() {
                                   </div>
                                 </div>
                               </div>
-                              <div className="text-right shrink-0">
-                                <div className="font-black text-xs sm:text-sm text-red-600">{formatoMoneda(c.saldo)}</div>
-                                <div className="text-[10px] text-slate-400">
+                              <div className="text-right shrink-0 whitespace-nowrap min-w-max pl-2">
+                                <div className="font-black text-xs sm:text-sm text-red-600 whitespace-nowrap tabular-nums">{formatoMoneda(c.saldo)}</div>
+                                <div className="text-[10px] text-slate-400 whitespace-nowrap">
                                   {pagaHoy ? 'Cobrar hoy' : 'Deuda'}
                                 </div>
                               </div>
@@ -3329,8 +3656,8 @@ export default function App() {
                               </div>
                             </div>
 
-                            <div className="text-right shrink-0 whitespace-nowrap">
-                              <div className={`font-black text-base sm:text-lg tracking-tight whitespace-nowrap ${c.saldo > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                            <div className="text-right shrink-0 whitespace-nowrap min-w-max pl-2">
+                              <div className={`font-black text-sm sm:text-base tracking-tight whitespace-nowrap tabular-nums ${c.saldo > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
                                 {formatoMoneda(c.saldo)}
                               </div>
                               <div className="text-[11px] text-slate-400 font-medium whitespace-nowrap">
@@ -3341,9 +3668,9 @@ export default function App() {
 
                           {/* Nivel Inferior: Límite acordado y etiquetas a la izquierda; botones de acción rápida a la derecha */}
                           <div className="pt-2.5 border-t border-slate-100">
-                            <div className="flex items-center gap-2 min-w-0 flex-nowrap overflow-hidden py-0.5 whitespace-nowrap">
-                              <span className="hidden xl:inline-block text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-lg shrink-0 whitespace-nowrap">
-                                Lím: {formatoMoneda(c.limite)}
+                            <div className="flex items-center gap-1.5 flex-wrap py-0.5">
+                              <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-lg shrink-0 whitespace-nowrap tabular-nums">
+                                Límite: {formatoMoneda(c.limite)}
                               </span>
                               {pagaHoy && c.saldo > 0 && (
                                 <span className="text-[10px] bg-red-600 text-white px-2.5 py-0.5 rounded-full font-black inline-flex items-center gap-1 shadow-xs shrink-0 whitespace-nowrap">
@@ -3456,7 +3783,7 @@ export default function App() {
 
             {/* TAB HISTORIAL */}
             {adminTab === 'historial' && (
-              <div className="pb-44 lg:pb-24 px-3 sm:px-4 lg:px-0">
+              <div className="page-content w-full flex flex-col">
 
                 {/* Header Desktop y Tablet (≥ 768px) */}
                 <div className="hidden lg:block mb-6 pb-4 border-b border-slate-200">
@@ -3464,7 +3791,7 @@ export default function App() {
                   <p className="text-xs text-slate-500 font-medium">Registro de fiados y abonos del colmado con filtros y exportación en PDF</p>
                 </div>
 
-                <div className="px-3 sm:px-4 lg:px-0 space-y-3">
+                <div className="w-full space-y-3">
                   {/* Filters & PDF Export Actions */}
                   <div className="space-y-2">
                     <div className="flex-1 bg-slate-200/70 p-1 rounded-2xl flex gap-1">
@@ -5198,6 +5525,16 @@ export default function App() {
                   <User className="w-4 h-4" />
                   <span>Perfil</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={forzarActualizacionYLimpiarCache}
+                  className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold text-amber-300 hover:text-white hover:bg-slate-800/80 transition cursor-pointer mt-1"
+                  title="Limpiar caché y forzar actualización"
+                >
+                  <RefreshCw className="w-4 h-4 text-amber-400" />
+                  <span>Limpiar Caché</span>
+                </button>
               </nav>
 
               <div className="p-4 border-t border-slate-800 bg-slate-950/40 flex items-center justify-between">
@@ -5237,6 +5574,14 @@ export default function App() {
 
               {/* Botones de la derecha */}
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={forzarActualizacionYLimpiarCache}
+                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition active:scale-95 border border-slate-200/80 cursor-pointer"
+                  title="Forzar actualización y limpiar caché"
+                >
+                  <RefreshCw className="w-4 h-4 text-slate-600" />
+                </button>
                 <NotificationBellButton
                   rol="cliente"
                   clienteId={currentClient.id}
@@ -5276,27 +5621,28 @@ export default function App() {
                       <div className="absolute -right-8 -bottom-28 w-52 h-52 rounded-full border border-white/10 pointer-events-none" />
 
                       <div className="relative flex items-start justify-between gap-3">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-blue-100 tracking-wider uppercase">
                             <CreditCard className="w-3.5 h-3.5 text-blue-200" />
                             <span>Saldo pendiente</span>
                           </div>
-                          <div className="flex items-center gap-2 mt-2">
-                            <div className="text-3xl sm:text-4xl font-black tracking-tight truncate">
+                          <div className="flex items-center gap-2 mt-2 flex-wrap">
+                            <span className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight whitespace-nowrap tabular-nums">
                               {ocultarMonto(currentClient.saldo)}
-                            </div>
+                            </span>
                             <button
                               type="button"
                               onClick={() => { vibrate(8); setShowClientBalance(v => !v); }}
-                              className="shrink-0 p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-blue-100 transition active:scale-90 touch-manipulation"
+                              className="shrink-0 p-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white transition active:scale-90 touch-manipulation cursor-pointer"
                               aria-label={showClientBalance ? 'Ocultar saldo' : 'Mostrar saldo'}
+                              title={showClientBalance ? 'Ocultar saldo' : 'Mostrar saldo'}
                             >
-                              {showClientBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                              {showClientBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4 text-white/70" />}
                             </button>
                           </div>
                         </div>
 
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-md text-[10px] font-bold text-white shrink-0">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-md text-[10px] font-bold text-white shrink-0 mt-0.5">
                           <span className={`w-1.5 h-1.5 rounded-full ${currentClient.saldo <= 0 || currentClient.estadoPago === 'al_dia' ? 'bg-emerald-300' : 'bg-amber-300'}`}></span>
                           {currentClient.saldo <= 0 || currentClient.estadoPago === 'al_dia' ? 'Al día' : currentClient.estadoPago === 'pendiente' ? 'Pendiente' : 'Sin pagos'}
                         </span>
@@ -5307,9 +5653,9 @@ export default function App() {
                         <span>Próximo pago: {formatearFechaCorta(currentClient.proximoPago)}</span>
                       </div>
 
-                      <div className="relative flex items-center justify-between text-[11px] font-bold text-blue-100 mt-5 mb-1.5">
-                        <span>Límite {ocultarMonto(currentClient.limite)}</span>
-                        <span>Disponible {ocultarMonto(Math.max(0, currentClient.limite - currentClient.saldo))}</span>
+                      <div className="relative flex items-center justify-between text-[11px] font-bold text-blue-100 mt-5 mb-1.5 gap-2 flex-wrap">
+                        <span className="whitespace-nowrap tabular-nums">Límite {ocultarMonto(currentClient.limite)}</span>
+                        <span className="whitespace-nowrap tabular-nums">Disponible {ocultarMonto(Math.max(0, currentClient.limite - currentClient.saldo))}</span>
                       </div>
 
                       {/* Barra de progreso */}
@@ -5591,25 +5937,25 @@ export default function App() {
                         <span>TU DEUDA ACTUAL</span>
                       </div>
 
-                      <div className="text-3xl sm:text-4xl font-black text-white tracking-tight mt-1 mb-4">
+                      <div className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight mt-1 mb-4 whitespace-nowrap tabular-nums">
                         RD$ {currentClient.saldo.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </div>
 
                       <div className="grid grid-cols-2 gap-2.5">
                         <div className="bg-white/10 rounded-2xl p-3 border border-white/10 backdrop-blur-xs">
-                          <div className="text-[10px] font-bold text-blue-200 uppercase tracking-wider mb-0.5">
+                          <div className="text-[10px] font-bold text-blue-200 uppercase tracking-wider mb-0.5 whitespace-nowrap">
                             TOTAL FIADO
                           </div>
-                          <div className="text-sm font-black text-white truncate">
+                          <div className="text-xs sm:text-sm font-black text-white whitespace-nowrap tabular-nums">
                             RD$ {clientTotalFiado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </div>
                         </div>
 
                         <div className="bg-white/10 rounded-2xl p-3 border border-white/10 backdrop-blur-xs">
-                          <div className="text-[10px] font-bold text-blue-200 uppercase tracking-wider mb-0.5">
+                          <div className="text-[10px] font-bold text-blue-200 uppercase tracking-wider mb-0.5 whitespace-nowrap">
                             TOTAL ABONADO
                           </div>
-                          <div className="text-sm font-black text-emerald-300 truncate">
+                          <div className="text-xs sm:text-sm font-black text-emerald-300 whitespace-nowrap tabular-nums">
                             RD$ {clientTotalAbonado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </div>
                         </div>
@@ -5991,6 +6337,16 @@ export default function App() {
                         </a>
                       </div>
                     </div>
+
+                    {/* Botón de Forzar Actualización y Limpiar Caché */}
+                    <button
+                      type="button"
+                      onClick={forzarActualizacionYLimpiarCache}
+                      className="w-full py-3.5 px-4 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold rounded-2xl text-xs flex items-center justify-center gap-2 border border-amber-200/80 transition active:scale-98 shadow-2xs cursor-pointer"
+                    >
+                      <RefreshCw className="w-4 h-4 text-amber-600" />
+                      <span>Forzar Actualización / Limpiar Caché</span>
+                    </button>
 
                     {/* Cerrar Sesión Button */}
                     <button

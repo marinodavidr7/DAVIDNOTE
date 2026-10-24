@@ -4,6 +4,8 @@ import { Movimiento } from '../types';
 import { formatoMoneda } from '../utils/paymentCycle';
 import { generarReciboPDF } from '../utils/pdfGenerator';
 import { WhatsAppIcon } from './WhatsAppButton';
+import { store } from '../services/storeService';
+import { normalizarTelefonoWhatsApp } from '../utils/whatsapp';
 
 interface ReceiptModalProps {
   movimiento: Movimiento | null;
@@ -30,7 +32,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ movimiento, onClose 
       (movimiento.observaciones ? `📝 *Detalle:* ${movimiento.observaciones}\n` : '') +
       `#️⃣ *ID:* #${movimiento.idMov}\n\n` +
       `¡Gracias por su preferencia!`;
-    const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(texto)}`;
+
+    const cliente = store.getClientesRaw().find(c => c.id === movimiento.idCliente);
+    const telNorm = normalizarTelefonoWhatsApp(cliente?.telefono);
+    const url = telNorm
+      ? `https://api.whatsapp.com/send?phone=${telNorm}&text=${encodeURIComponent(texto)}`
+      : `https://api.whatsapp.com/send?text=${encodeURIComponent(texto)}`;
+
     const link = document.createElement('a');
     link.href = url;
     link.target = '_blank';
@@ -59,7 +67,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ movimiento, onClose 
             {esFiado ? <ShoppingBag className="w-7 h-7" /> : <ArrowDownLeft className="w-7 h-7" />}
           </div>
           <div className="text-xs font-bold uppercase tracking-widest text-white/80">{movimiento.tipo}</div>
-          <div className="text-3xl font-black mt-1 tracking-tight">{formatoMoneda(movimiento.monto)}</div>
+          <div className="text-2xl sm:text-3xl font-black mt-1 tracking-tight whitespace-nowrap tabular-nums">{formatoMoneda(movimiento.monto)}</div>
         </div>
 
         {/* Receipt Details */}

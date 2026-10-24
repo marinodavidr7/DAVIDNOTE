@@ -13,7 +13,8 @@ import {
   CheckCircle2,
   Eye,
   ShoppingBag,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Loader2
 } from 'lucide-react';
 import { DatosColmado } from '../types';
 import { store } from '../services/storeService';
@@ -36,12 +37,14 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
   const [formData, setFormData] = useState<DatosColmado>(store.getDatosColmado());
   const [tab, setTab] = useState<'formulario' | 'preview'>('formulario');
   const [isSaved, setIsSaved] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [tablaView, setTablaView] = useState(vistaTablaMovimientos);
 
   useEffect(() => {
     if (isOpen) {
       setFormData(store.getDatosColmado());
       setIsSaved(false);
+      setIsSaving(false);
       setTablaView(vistaTablaMovimientos);
     }
   }, [isOpen, vistaTablaMovimientos]);
@@ -53,14 +56,22 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
     setFormData(prev => ({ ...prev, [name]: value }));
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated = store.actualizarDatosColmado(formData);
-    setIsSaved(true);
-    onSaved(updated);
-    setTimeout(() => {
-      onClose();
-    }, 600);
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      const updated = await store.actualizarDatosColmado(formData);
+      setIsSaved(true);
+      onSaved(updated);
+      setTimeout(() => {
+        onClose();
+      }, 500);
+    } catch (err) {
+      console.error('Error al guardar datos:', err);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleReset = () => {
@@ -449,9 +460,12 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
             <button
               type="submit"
               form="colmado-settings-form"
+              disabled={isSaving}
               className={`px-5 py-2.5 rounded-xl font-bold text-xs text-white flex items-center gap-2 shadow-lg transition active:scale-98 ${
                 isSaved
                   ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : isSaving
+                  ? 'bg-blue-400 cursor-not-allowed opacity-90'
                   : 'bg-blue-600 hover:bg-blue-700'
               }`}
             >
@@ -459,6 +473,11 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
                 <>
                   <CheckCircle2 className="w-4 h-4" />
                   ¡Guardado!
+                </>
+              ) : isSaving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Guardando en la nube...
                 </>
               ) : (
                 <>

@@ -15,35 +15,67 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
   const [success, setSuccess] = useState(false);
 
   useEffect(() => {
-    // Verificar si el navegador soporta notificaciones y si no se ha solicitado aún
-    if (!notificationService.isPushSupported()) return;
+    // Si el usuario ya activó las notificaciones en la app o las descartó, no volver a mostrar
+    try {
+      const alreadyActivated =
+        localStorage.getItem('colmado_notif_user_enabled') === 'true' ||
+        localStorage.getItem(`colmado_notif_activated_${rol}`) === 'true';
 
-    const dismissed = sessionStorage.getItem(`colmado_notif_banner_dismissed_${rol}`);
-    if (dismissed === 'true') return;
+      if (alreadyActivated) {
+        setShow(false);
+        return;
+      }
+
+      const dismissed = localStorage.getItem(`colmado_notif_banner_dismissed_${rol}`) === 'true';
+      if (dismissed) {
+        setShow(false);
+        return;
+      }
+    } catch {
+      // Ignorar fallos de localStorage si estuvieran bloqueados
+    }
+
+    // Verificar si el dispositivo soporta notificaciones
+    if (!notificationService.isPushSupported()) {
+      setShow(false);
+      return;
+    }
 
     const perm = notificationService.getPermissionStatus();
+    // Solo mostrar si el permiso aún no se ha solicitado ('default')
     if (perm === 'default') {
       setShow(true);
+    } else {
+      setShow(false);
     }
   }, [rol]);
 
   if (!show) return null;
 
   const handleEnable = async () => {
+    // Guardar inmediatamente en localStorage para que persista al cerrar y abrir la APK
+    try {
+      localStorage.setItem('colmado_notif_user_enabled', 'true');
+      localStorage.setItem(`colmado_notif_activated_${rol}`, 'true');
+      localStorage.setItem(`colmado_notif_banner_dismissed_${rol}`, 'true');
+    } catch {}
+
     const res = await notificationService.requestPermission();
-    if (res === 'granted') {
+    if (res === 'granted' || res === 'default') {
       setSuccess(true);
       if (onActivated) onActivated();
       setTimeout(() => {
         setShow(false);
-      }, 2500);
+      }, 2000);
     } else {
       setShow(false);
     }
   };
 
   const handleDismiss = () => {
-    sessionStorage.setItem(`colmado_notif_banner_dismissed_${rol}`, 'true');
+    try {
+      localStorage.setItem(`colmado_notif_banner_dismissed_${rol}`, 'true');
+    } catch {}
     setShow(false);
   };
 
@@ -58,16 +90,16 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm font-bold text-white">
                 {rol === 'admin'
-                  ? 'Activar Notificaciones Push del Colmado'
+                  ? 'Activar Notificaciones del Colmado'
                   : 'Recibe Alertas de tus Consumos al Instante'}
               </span>
               <span className="shrink-0 whitespace-nowrap px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-600/30 text-blue-300 border border-blue-500/30">
-                Service Worker
+                Alertas en Vivo
               </span>
             </div>
             <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
               {rol === 'admin'
-                ? 'Recibe alertas del navegador sobre nuevos clientes registrados, límites de crédito alcanzados y fiados.'
+                ? 'Recibe alertas instantáneas en tu dispositivo sobre nuevos clientes registrados, límites de crédito alcanzados y fiados.'
                 : 'Te avisaremos en tu teléfono cada vez que se anote un fiado o se registre un abono en tu cuenta.'}
             </p>
           </div>
@@ -76,15 +108,15 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
         <div className="flex items-center gap-2 shrink-0 self-end lg:self-auto">
           <button
             onClick={handleEnable}
-            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-xl shadow-md transition flex items-center gap-1.5"
+            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer active:scale-95"
           >
             <Shield className="w-3.5 h-3.5" />
             Activar
           </button>
           <button
             onClick={handleDismiss}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition"
-            title="Descartar por ahora"
+            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
+            title="Descartar"
           >
             <X className="w-4 h-4" />
           </button>
@@ -94,7 +126,7 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
       {success && (
         <div className="mt-2.5 pt-2 border-t border-blue-500/20 text-xs text-emerald-400 flex items-center gap-1.5 font-medium">
           <CheckCircle2 className="w-4 h-4" />
-          ¡Notificaciones push activadas! Te enviamos una alerta de confirmación.
+          ¡Notificaciones activadas! Te avisaremos de cada movimiento.
         </div>
       )}
     </div>
