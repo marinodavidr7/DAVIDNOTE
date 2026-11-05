@@ -1,5 +1,83 @@
 import { EstadoPago, Movimiento } from '../types';
 
+/**
+ * Parsea una cadena de fecha de forma segura sin aplicar desplazamientos rígidos por zona horaria.
+ * Si recibe 'YYYY-MM-DD', la interpreta como fecha de calendario preservando el día local exacto
+ * para evitar que diferencias de huso horario (ej. UTC vs GMT-4) retrocedan el día al día anterior.
+ */
+export function parsearFechaSegura(valor?: string | Date | null): Date | null {
+  if (!valor) return null;
+  if (valor instanceof Date) return isNaN(valor.getTime()) ? null : valor;
+  const str = String(valor).trim();
+  if (!str) return null;
+
+  // Si viene solo fecha 'YYYY-MM-DD', construir fecha a mediodía local para preservar el día exacto
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    const [anio, mes, dia] = str.split('-').map(Number);
+    const d = new Date(anio, mes - 1, dia, 12, 0, 0);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  const d = new Date(str);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Obtiene la zona horaria del dispositivo actual de forma segura.
+ * Respeta la zona horaria real del usuario (móvil, PC o tablet)
+ * y utiliza 'America/Santo_Domingo' como fallback si no estuviera disponible.
+ */
+export function obtenerZonaHorariaDispositivo(): string {
+  try {
+    if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (tz && typeof tz === 'string' && tz.trim().length > 0) {
+        return tz;
+      }
+    }
+  } catch {}
+  return 'America/Santo_Domingo';
+}
+
+/**
+ * Obtiene los componentes de fecha (año, mes 0-indexed, día) para la zona horaria del dispositivo
+ * utilizando Intl.DateTimeFormat para evitar desfases de medianoche o huso horario.
+ */
+export function obtenerComponentesFechaRD(fecha: Date = new Date()): { anio: number; mes: number; dia: number } {
+  try {
+    const tz = obtenerZonaHorariaDispositivo();
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric'
+    });
+    const parts = dtf.formatToParts(fecha);
+    let anio = fecha.getFullYear();
+    let mes = fecha.getMonth();
+    let dia = fecha.getDate();
+    for (const p of parts) {
+      if (p.type === 'year') anio = parseInt(p.value, 10);
+      if (p.type === 'month') mes = parseInt(p.value, 10) - 1;
+      if (p.type === 'day') dia = parseInt(p.value, 10);
+    }
+    return { anio, mes, dia };
+  } catch {
+    return { anio: fecha.getFullYear(), mes: fecha.getMonth(), dia: fecha.getDate() };
+  }
+}
+
+/**
+ * Retorna la fecha en formato YYYY-MM-DD respetando la zona horaria del dispositivo
+ * para evitar que UTC desplace el día hacia ayer o mañana cerca de medianoche.
+ */
+export function obtenerFechaLocalIso(valor?: Date | string | null): string {
+  const d = valor instanceof Date ? valor : (valor ? parsearFechaSegura(valor) : new Date());
+  const f = d || new Date();
+  const { anio, mes, dia } = obtenerComponentesFechaRD(f);
+  return `${anio}-${String(mes + 1).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+}
+
 export function parseDiasPago(diasPago?: string): number[] {
   const raw = (diasPago || '15,30').toString().trim();
   const normalized = raw === '15.3' || raw === '15.30' ? '15,30' : raw.replace(/\./g, ',');
@@ -13,9 +91,7 @@ export function parseDiasPago(diasPago?: string): number[] {
 
 export function calcularUltimoPagoEsperado(diasPago: string, hoy: Date = new Date()): Date {
   const dias = parseDiasPago(diasPago).slice().sort((a, b) => b - a);
-  const diaHoy = hoy.getDate();
-  const mes = hoy.getMonth();
-  const anio = hoy.getFullYear();
+  const { anio, mes, dia: diaHoy } = obtenerComponentesFechaRD(hoy);
 
   for (let i = 0; i < dias.length; i++) {
     if (dias[i] <= diaHoy) {
@@ -30,9 +106,7 @@ export function calcularUltimoPagoEsperado(diasPago: string, hoy: Date = new Dat
 
 export function calcularProximoPago(diasPago: string, hoy: Date = new Date()): Date {
   const dias = parseDiasPago(diasPago);
-  const diaHoy = hoy.getDate();
-  const mes = hoy.getMonth();
-  const anio = hoy.getFullYear();
+  const { anio, mes, dia: diaHoy } = obtenerComponentesFechaRD(hoy);
 
   for (let i = 0; i < dias.length; i++) {
     if (dias[i] > diaHoy) {
@@ -47,8 +121,8 @@ export function getUltimoAbonoCliente(idCliente: number, movs: Movimiento[]): Da
   let ultimo: Date | null = null;
   for (const m of movs) {
     if (Number(m.idCliente) === Number(idCliente) && m.tipo === 'Abono') {
-      const f = new Date(m.fechaHora);
-      if (!ultimo || f > ultimo) {
+      const f = parsearFechaSegura(m.fechaHora);
+      if (f && (!ultimo || f > ultimo)) {
         ultimo = f;
       }
     }
@@ -60,7 +134,9 @@ export function calcularEstadoPago(saldo: number, ultimoAbono: Date | null, dias
   if (saldo <= 0) return 'al_dia';
   if (!ultimoAbono) return 'sin_pago';
   const ultimoEsperado = calcularUltimoPagoEsperado(diasPago, hoy);
-  if (ultimoAbono >= ultimoEsperado) return 'al_dia';
+  const inicioEsperado = new Date(ultimoEsperado);
+  inicioEsperado.setHours(0, 0, 0, 0);
+  if (ultimoAbono >= inicioEsperado) return 'al_dia';
   return 'pendiente';
 }
 
@@ -73,28 +149,32 @@ export function formatoMoneda(monto: number): string {
 
 export function formatearFechaCorta(isoString?: string | null): string {
   if (!isoString) return '—';
-  const f = new Date(isoString);
+  const f = parsearFechaSegura(isoString);
+  if (!f) return '—';
+  const tz = obtenerZonaHorariaDispositivo();
   return f.toLocaleDateString('es-DO', {
     day: 'numeric',
     month: 'short',
-    timeZone: 'America/Santo_Domingo'
+    timeZone: tz
   });
 }
 
 export function formatearFechaHora(isoString?: string | null): { fechaTexto: string; fechaLarga: string; hora: string } {
   if (!isoString) return { fechaTexto: '—', fechaLarga: '—', hora: '—' };
-  const fecha = new Date(isoString);
+  const fecha = parsearFechaSegura(isoString);
+  if (!fecha) return { fechaTexto: '—', fechaLarga: '—', hora: '—' };
+  const tz = obtenerZonaHorariaDispositivo();
   return {
-    fechaTexto: fecha.toLocaleDateString('es-DO', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'America/Santo_Domingo' }),
-    fechaLarga: fecha.toLocaleDateString('es-DO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'America/Santo_Domingo' }),
-    hora: fecha.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Santo_Domingo' })
+    fechaTexto: fecha.toLocaleDateString('es-DO', { day: '2-digit', month: 'short', year: 'numeric', timeZone: tz }),
+    fechaLarga: fecha.toLocaleDateString('es-DO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: tz }),
+    hora: fecha.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: tz })
   };
 }
 
 export function esDiaDePagoHoy(diasPago?: string, hoy: Date = new Date()): boolean {
   const dias = parseDiasPago(diasPago);
-  const diaHoy = hoy.getDate();
-  return dias.includes(diaHoy);
+  const { dia } = obtenerComponentesFechaRD(hoy);
+  return dias.includes(dia);
 }
 
 export function obtenerQuincenaActual(hoy: Date = new Date()): {
@@ -104,9 +184,7 @@ export function obtenerQuincenaActual(hoy: Date = new Date()): {
   inicio: Date;
   fin: Date;
 } {
-  const anio = hoy.getFullYear();
-  const mes = hoy.getMonth();
-  const dia = hoy.getDate();
+  const { anio, mes, dia } = obtenerComponentesFechaRD(hoy);
   const meses = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
   if (dia <= 15) {
@@ -128,4 +206,3 @@ export function obtenerQuincenaActual(hoy: Date = new Date()): {
     };
   }
 }
-

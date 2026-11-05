@@ -10,7 +10,9 @@ import {
   DiaGastoCliente,
   ClienteCalculado,
   DatosColmado,
-  generarNumeroCuentaCliente
+  generarNumeroCuentaCliente,
+  esFiadoReal,
+  esCompraContado
 } from '../types';
 import {
   calcularEstadoPago,
@@ -18,18 +20,47 @@ import {
   calcularUltimoPagoEsperado,
   getUltimoAbonoCliente,
   formatearFechaHora,
-  parseDiasPago
+  parseDiasPago,
+  obtenerComponentesFechaRD,
+  obtenerFechaLocalIso,
+  parsearFechaSegura
 } from '../utils/paymentCycle';
 import { validarTelefonoRD } from '../utils/phoneValidation';
-import { supabase } from '../lib/supabaseClient';
-import { signInStaffSupabase } from './supabaseAuthService';
+import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
+import {
+  signInStaffSupabase,
+  registerStaffSupabase,
+  updateStaffPasswordSupabase,
+  adminChangeUserPasswordSupabase
+} from './supabaseAuthService';
 import { timeSyncService } from './timeSyncService';
+
+function safeParse<T>(key: string, fallback: T): T {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    if (!raw) return fallback;
+    return JSON.parse(raw);
+  } catch (e) {
+    console.warn(`JSON no válido en ${key}, usando valor inicial:`, e);
+    return fallback;
+  }
+}
 
 const STORAGE_KEY_PREFIX = 'colmado_david_';
 const DEMO_STORAGE_KEY_PREFIX = 'colmado_demo_';
 const MIGRATION_KEY_CLARIBEL_DEMO = 'colmado_david_migration_v5_claribel_demo';
 const SPREADSHEET_ID_DEFAULT = '1Jj7sEsDccarKgC55yMHFrF7ilsO33z2-3asxzRZTiJE';
 const DEVELOPER_EMAIL = 'marinodavidr06@de.com';
+const SUPERUSER_UUID = 'adce807a-6a87-48b2-bad2-95b5ff17af7c';
+
+function uuidToNumeroId(uuid: string): number {
+  let hash = 0;
+  const texto = String(uuid || '');
+  for (let i = 0; i < texto.length; i++) {
+    hash = ((hash << 5) - hash + texto.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash);
+}
 
 const DEFAULT_DELETED_CLIENT_IDS: number[] = [];
 const DEFAULT_DELETED_CLIENT_PHONES: string[] = [];
@@ -594,17 +625,22 @@ class StoreService {
     );
 
     this.realAutorizados = [...autorizadosRemotosLimpios, ...localesPendientes];
-    this.realMovimientos = movimientos.filter(mov => idsValidos.has(Number(mov.idCliente)));
 
-    // Limpiar listas de exclusión locales para que ningún cliente real de Supabase sea ocultado
-    this.deletedClientIds = [];
-    this.deletedClientPhones = [];
-    this.deletedClientAccounts = [];
-    try {
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'deleted_client_ids');
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'deleted_client_phones');
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'deleted_client_accounts');
-    } catch {}
+    // Preservar movimientos locales creados offline que aún no han sido confirmados en Supabase
+    const remoteMovUuids = new Set(movimientos.map(m => m.uuid).filter(Boolean));
+    const remoteMovKeys = new Set(movimientos.map(m => `${m.idCliente}|${m.monto}|${m.fechaHora}`));
+    const localesPendientesMov = this.realMovimientos.filter(lm => {
+      if (lm.uuid && remoteMovUuids.has(lm.uuid)) return false;
+      if (remoteMovKeys.has(`${lm.idCliente}|${lm.monto}|${lm.fechaHora}`)) return false;
+      return idsValidos.has(Number(lm.idCliente));
+    });
+
+    this.realMovimientos = [...movimientos.filter(mov => idsValidos.has(Number(mov.idCliente))), ...localesPendientesMov];
+
+    // Filtrar deletedClientIds preservando exclusión si el cliente aún no se borró en Supabase
+    const remoteIds = new Set(clientesLimpios.map(cli => Number(cli.id)));
+    this.deletedClientIds = this.deletedClientIds.filter(id => remoteIds.has(id));
+    this.deletedClientPhones = this.deletedClientPhones.filter(tel => clientesLimpios.some(c => c.telefono === tel));
 
     if (usuarios && usuarios.length > 0) {
       this.realUsuarios = usuarios;
@@ -778,11 +814,7 @@ class StoreService {
           try {
             const parsedAdmin = JSON.parse(savedAdmin);
             const emailNorm = (parsedAdmin?.email || '').trim().toLowerCase();
-            if (
-              emailNorm !== 'colmadmin@colmaapp.com' &&
-              emailNorm !== 'admin@demo.com' &&
-              emailNorm !== DEVELOPER_EMAIL
-            ) {
+            if (emailNorm === 'admin@colmado.com') {
               localStorage.removeItem('colmado_current_admin_user');
               localStorage.setItem('colmado_current_view', 'client-login');
             }
@@ -849,6 +881,7 @@ class StoreService {
             idsRealesCargados.has(Number(mov.idCliente)) &&
             !this.isClientDeleted(mov.idCliente) &&
             !(mov.idMov >= 101 && mov.idMov <= 106) &&
+            mov.observaciones !== 'Ajuste desarrollador' &&
             !['Arroz, aceite, salami y pan', 'Compra de la semana', 'Víveres y embutidos', 'Queso y jugos', 'Desayuno y refrescos', 'Pago completo de deuda anterior'].includes(mov.observaciones)
         );
         if (this.realMovimientos.length === 0 && !tieneBaseRemota) {
@@ -873,6 +906,24 @@ class StoreService {
             }
           }
         });
+
+        // Corregir fechas futuras anómalas causadas por el antiguo desfase artificial de +16h
+        const ahoraReal = Date.now();
+        let movimientosCorregidos = false;
+        this.realMovimientos.forEach(mov => {
+          if (mov.fechaHora) {
+            const ts = new Date(mov.fechaHora).getTime();
+            if (!isNaN(ts) && ts > ahoraReal + 10 * 60 * 1000) {
+              mov.fechaHora = new Date(ahoraReal).toISOString();
+              movimientosCorregidos = true;
+            }
+          }
+        });
+        if (movimientosCorregidos && typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(STORAGE_KEY_PREFIX + 'movimientos', JSON.stringify(this.realMovimientos));
+          } catch {}
+        }
 
         const aud = localStorage.getItem(STORAGE_KEY_PREFIX + 'auditoria');
         this.realAuditoria = aud ? JSON.parse(aud) : getInitialAuditoria();
@@ -923,7 +974,7 @@ class StoreService {
             id: 1,
             nombre: 'Administrador ColmaApp',
             email: 'colmadmin@colmaapp.com',
-            password: '8734',
+            password: '',
             rol: 'Admin',
             activo: true,
             cargo: 'Administrador General',
@@ -931,7 +982,6 @@ class StoreService {
             fechaCreacion: new Date().toISOString()
           });
         } else {
-          filteredRealUsers[realAdminIdx].password = '8734';
           filteredRealUsers[realAdminIdx].rol = 'Admin';
           filteredRealUsers[realAdminIdx].activo = true;
         }
@@ -965,50 +1015,28 @@ class StoreService {
             fechaCreacion: new Date().toISOString()
           });
         } else {
-          filteredDemoUsers[demoAdminIdx].password = '1234';
           filteredDemoUsers[demoAdminIdx].rol = 'Admin';
           filteredDemoUsers[demoAdminIdx].activo = true;
         }
         this.demoUsuarios = filteredDemoUsers;
       }
 
-      // Determinar si la sesión actual es Desarrollador, Demo o Real
+      // El modo desarrollador nunca se restaura desde localStorage: se activa
+      // únicamente tras verificar la sesión de Supabase (ver App.tsx).
       const savedDemoFlag = localStorage.getItem(STORAGE_KEY_PREFIX + 'is_demo_session');
       const savedAdmin = localStorage.getItem('colmado_current_admin_user');
-      const savedClientId = localStorage.getItem('colmado_current_client_id');
+
+      this.developerMode = false;
+      this.demoMode = savedDemoFlag === 'true';
 
       if (savedAdmin) {
         try {
           const parsed = JSON.parse(savedAdmin);
           const em = (parsed?.email || '').trim().toLowerCase();
-          if (em === DEVELOPER_EMAIL || parsed?.rol === 'Desarrollador') {
-            this.demoMode = false;
-            this.developerMode = true;
-          } else if (em === 'admin@demo.com' || em.endsWith('@demo.com')) {
-            this.demoMode = true;
-            this.developerMode = false;
-          } else if (em === 'colmadmin@colmaapp.com' || em.endsWith('@colmaapp.com')) {
-            this.demoMode = false;
-            this.developerMode = false;
-          } else {
-            this.demoMode = savedDemoFlag === 'true';
-            this.developerMode = false;
-          }
+          this.demoMode = em.endsWith('@demo.com') || savedDemoFlag === 'true';
         } catch {
           this.demoMode = savedDemoFlag === 'true';
-          this.developerMode = false;
         }
-      } else if (savedClientId) {
-        const cid = Number(savedClientId);
-        this.developerMode = false;
-        if ([101, 102, 103, 104].includes(cid)) {
-          this.demoMode = true;
-        } else {
-          this.demoMode = false;
-        }
-      } else {
-        this.demoMode = savedDemoFlag === 'true';
-        this.developerMode = false;
       }
 
       const dCol = localStorage.getItem(STORAGE_KEY_PREFIX + 'datos_colmado');
@@ -1019,24 +1047,18 @@ class StoreService {
 
       this.webAppUrl = localStorage.getItem(STORAGE_KEY_PREFIX + 'webapp_url') || 'https://script.google.com/macros/s/AKfycbwpFNZz5oxhwUHrrckxQl-ytnUFmr3FK6ABq_QiZ1JQr48LkaiBr-pLVi_PJj0a8Hu9/exec';
       this.save();
-    } catch {
-      this.realClientes = getInitialClientes();
-      this.realAutorizados = getInitialAutorizados();
-      this.realMovimientos = getInitialMovimientos();
-      this.realAuditoria = getInitialAuditoria();
-      this.realUsuarios = getInitialUsuarios();
-      this.realDatosColmado = getInitialDatosColmado();
-      this.demoClientes = getInitialDemoClientes();
-      this.demoAutorizados = getInitialDemoAutorizados();
-      this.demoMovimientos = getInitialDemoMovimientos();
-      this.demoUsuarios = getInitialDemoUsuarios();
-      this.demoDatosColmado = getInitialDatosColmado();
+    } catch (err) {
+      console.warn('Advertencia en carga de storeService, preservando datos en memoria:', err);
     }
   }
 
   private save() {
     try {
-      localStorage.setItem(STORAGE_KEY_PREFIX + 'clientes', JSON.stringify(this.realClientes));
+      // El PIN nunca se persiste en localStorage: solo vive en memoria durante la sesión.
+      const clientesSinPin = JSON.stringify(this.realClientes, (clave, valor) =>
+        clave === 'pin' ? undefined : valor
+      );
+      localStorage.setItem(STORAGE_KEY_PREFIX + 'clientes', clientesSinPin);
       localStorage.setItem(STORAGE_KEY_PREFIX + 'autorizados', JSON.stringify(this.realAutorizados));
       localStorage.setItem(STORAGE_KEY_PREFIX + 'movimientos', JSON.stringify(this.realMovimientos));
       localStorage.setItem(STORAGE_KEY_PREFIX + 'auditoria', JSON.stringify(this.realAuditoria));
@@ -1052,8 +1074,19 @@ class StoreService {
       localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'auditoria', JSON.stringify(this.demoAuditoria));
       localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'usuarios', JSON.stringify(this.demoUsuarios));
       localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'datos_colmado', JSON.stringify(this.demoDatosColmado));
-    } catch (e) {
+    } catch (e: any) {
       console.warn('Error saving to localStorage:', e);
+      if (typeof window !== 'undefined') {
+        const isQuota = e?.name === 'QuotaExceededError' || e?.code === 22 || e?.code === 1014;
+        window.dispatchEvent(
+          new CustomEvent('colmado_storage_error', {
+            detail: {
+              error: isQuota ? 'Espacio de almacenamiento local lleno (QuotaExceeded).' : e?.message,
+              isQuotaExceeded: isQuota
+            }
+          })
+        );
+      }
     }
   }
 
@@ -1462,22 +1495,6 @@ class StoreService {
     const eB = email.trim().toLowerCase();
     const pB = pass.trim();
 
-    // Autenticación exclusiva y de mayor privilegio para el Desarrollador / Super Admin
-    if (eB === DEVELOPER_EMAIL) {
-      const devExpectedPass = (this.developerUser.password || '4021').trim();
-      const realDev = this.realUsuarios.find(
-        u => u.uuid === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' || u.email.toLowerCase() === DEVELOPER_EMAIL
-      );
-      const allowedPass = realDev?.password ? realDev.password.trim() : devExpectedPass;
-      if (pB !== devExpectedPass && pB !== allowedPass) {
-        return { success: false, message: 'Contraseña incorrecta. Intente nuevamente.' };
-      }
-      this.setDemoSession(false);
-      this.setDeveloperSession(true);
-      this.developerUser.ultimoAcceso = new Date().toISOString();
-      return { success: true, usuario: { ...this.developerUser } };
-    }
-
     // Las cuentas Demo siguen siendo locales (datos aislados de prueba).
     const demoUser = this.demoUsuarios.find(u => u.email.trim().toLowerCase() === eB);
 
@@ -1510,11 +1527,9 @@ class StoreService {
     }
 
     const usuario = authResult.usuario;
-    const isSuperDev =
-      usuario.uuid === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
-      usuario.email.trim().toLowerCase() === DEVELOPER_EMAIL;
+    const esDesarrollador = usuario.uuid === SUPERUSER_UUID;
 
-    if (isSuperDev) {
+    if (esDesarrollador) {
       usuario.rol = 'Desarrollador';
       this.setDeveloperSession(true);
     } else {
@@ -1642,13 +1657,13 @@ class StoreService {
         {
           rol: 'Desarrollador',
           titulo: 'Desarrollador Principal (Oculto)',
-          descripcion: 'Superusuario invisible para los administradores. Posee acceso exclusivo a las APIs sensibles (Supabase DB, Google Sheets API, Google Chat, Generador APK) y control absoluto sobre todos los usuarios.',
+          descripcion: 'Superusuario invisible para los administradores. Posee acceso exclusivo a las APIs sensibles (Supabase DB, Google Sheets API, Generador APK) y control absoluto sobre todos los usuarios.',
           badgeColor: 'text-amber-800 bg-amber-100 border-amber-300',
           badgeBg: 'bg-amber-600',
           nivelAcceso: 'Super',
           permisos: [
             'Invisible en Usuarios y Roles y en Auditoría para cualquier Administrador',
-            'Acceso exclusivo a Base de Datos Supabase, Google Sheets API y Google Chat',
+            'Acceso exclusivo a Base de Datos Supabase y Google Sheets API',
             'Acceso exclusivo a Generación de APK Móvil y exportación de código/JSON',
             'Supervisión y edición irrestricta del Administrador General y demás roles',
             'Operación silenciosa sin dejar trazas visibles en la bitácora del negocio'
@@ -1711,14 +1726,18 @@ class StoreService {
     if (!this.demoMode) {
       void (async () => {
         try {
-          const { error } = await supabase.from('usuarios').insert({
-            nombre: nuevoUsuario.nombre,
-            email: nuevoUsuario.email,
-            password_hash: nuevoUsuario.password,
-            rol: nuevoUsuario.rol === 'Desarrollador' ? 'Admin' : nuevoUsuario.rol,
-            activo: nuevoUsuario.activo
-          });
-          if (error) console.warn('Supabase crearUsuario warn:', error.message);
+          const res = await registerStaffSupabase(
+            nuevoUsuario.email,
+            nuevoUsuario.password || '1234',
+            nuevoUsuario.nombre,
+            nuevoUsuario.rol
+          );
+          if (!res.success) {
+            console.warn('Supabase registerStaffSupabase aviso:', res.message);
+          } else if (res.authUserId) {
+            nuevoUsuario.uuid = res.authUserId;
+            this.save();
+          }
         } catch (err) {
           console.warn('Supabase crearUsuario net err:', err);
         }
@@ -1810,7 +1829,7 @@ class StoreService {
 
     this.save();
 
-    if (!this.demoMode) {
+    if (!this.demoMode && isSupabaseConfigured) {
       try {
         const updatePayload: Record<string, any> = {
           nombre: user.nombre,
@@ -1818,9 +1837,6 @@ class StoreService {
           rol: user.rol === 'Desarrollador' ? 'Admin' : user.rol,
           activo: user.activo
         };
-        if (datos.password !== undefined && datos.password.trim() !== '') {
-          updatePayload.password_hash = user.password;
-        }
         let q = supabase.from('usuarios').update(updatePayload);
         if (user.uuid) {
           q = q.eq('id', user.uuid);
@@ -1874,7 +1890,7 @@ class StoreService {
     this.usuarios = this.usuarios.filter(u => Number(u.id) !== idNum);
     this.save();
 
-    if (!this.demoMode) {
+    if (!this.demoMode && isSupabaseConfigured) {
       try {
         let q = supabase.from('usuarios').delete();
         if (user.uuid) {
@@ -1924,7 +1940,7 @@ class StoreService {
     this.save();
 
     // Sincronizar inmediatamente a nivel de base de datos en Supabase
-    if (!this.demoMode) {
+    if (!this.demoMode && isSupabaseConfigured) {
       try {
         let q = supabase.from('usuarios').update({ activo: nuevoEstado });
         if (user.uuid) {
@@ -1965,11 +1981,6 @@ class StoreService {
 
     if (this.developerMode && idNum === Number(this.developerUser.id)) {
       this.developerUser.password = passLimpio;
-      if (!this.demoMode) {
-        try {
-          await supabase.from('usuarios').update({ password_hash: passLimpio }).eq('id', 'adce807a-6a87-48b2-bad2-95b5ff17af7c');
-        } catch {}
-      }
       return { success: true };
     }
 
@@ -1983,18 +1994,24 @@ class StoreService {
 
     if (!this.demoMode) {
       try {
-        let q = supabase.from('usuarios').update({ password_hash: passLimpio });
-        if (user.uuid) {
-          q = q.eq('id', user.uuid);
+        const { data: sessionData } = await supabase.auth.getSession();
+        const activeUserId = sessionData.session?.user?.id;
+        const targetUserId = user.uuid;
+
+        if (activeUserId && targetUserId && activeUserId === targetUserId) {
+          // El usuario cambia su propia contraseña en su sesión activa
+          await updateStaffPasswordSupabase(passLimpio);
+        } else if (targetUserId) {
+          // El Administrador cambia la contraseña de otro colaborador mediante RPC seguro
+          const rpcRes = await adminChangeUserPasswordSupabase(targetUserId, passLimpio);
+          if (!rpcRes.success) {
+            console.warn('Aviso cambio de contraseña vía RPC:', rpcRes.message);
+          }
         } else {
-          q = q.eq('email', user.email.toLowerCase());
-        }
-        const { error } = await q;
-        if (error) {
-          console.warn('Error actualizando contraseña en Supabase:', error.message);
+          await updateStaffPasswordSupabase(passLimpio);
         }
       } catch (err) {
-        console.warn('Fallo de red actualizando contraseña en Supabase:', err);
+        console.warn('Fallo de red actualizando contraseña en Supabase Auth:', err);
       }
     }
 
@@ -2014,61 +2031,249 @@ class StoreService {
     return this.getUsuarios();
   }
 
-  /**
-   * Respaldo cuando portal_consultar_cliente falla (por ejemplo, timeout al ejecutar bcrypt).
-   * portal_consultar_movimientos también valida el PIN contra pin_hash; si devuelve al menos
-   * un movimiento, el PIN es correcto. Luego se leen los datos del cliente por REST.
-   */
-  private async validarPinPortalAlternativo(
-    telefono: string,
-    pin: string
-  ): Promise<{ ok: boolean; remoto?: any; pinInvalido?: boolean }> {
+  // ---------------------------------------------------------------------------
+  // Portal del cliente: credenciales y persistencia segura
+  // ---------------------------------------------------------------------------
+  private static readonly CLIENT_SESSION_STORAGE_KEY = 'colmado_client_session';
+  private portalCredenciales: { telefono: string; pin: string } | null = null;
+  private portalClienteId: number | null = null;
+  private portalAutorizadoUuids = new Map<number, string>();
+
+  public savePortalSession(telefono: string, pin: string): void {
+    const cleanTel = telefono.replace(/[^0-9]/g, '');
+    const cleanPin = pin.trim();
+    this.portalCredenciales = { telefono: cleanTel, pin: cleanPin };
     try {
-      const { data: clientes, error: cliError } = await supabase
-        .from('clientes')
-        .select('id,codigo,nombre,apodo,saldo,limite,dias_pago,bloqueada,numero_cuenta,telefono')
-        .limit(200);
-      if (cliError || !Array.isArray(clientes)) {
-        return { ok: false };
-      }
-
-      const tel10 = String(telefono || '').replace(/[^0-9]/g, '').slice(-10);
-      const remoto = clientes.find((c: any) =>
-        String(c.telefono || '').replace(/[^0-9]/g, '').slice(-10) === tel10
-      );
-      if (!remoto) return { ok: false, pinInvalido: true };
-
-      const { data: movimientos, error: movError } = await supabase.rpc('portal_consultar_movimientos', {
-        p_pin: pin,
-        p_telefono: telefono,
-        p_limit: 1
+      const payload = JSON.stringify({
+        telefono: cleanTel,
+        pin: cleanPin,
+        savedAt: Date.now()
       });
-      if (movError) return { ok: false };
-      if (Array.isArray(movimientos) && movimientos.length > 0) {
-        return { ok: true, remoto };
+      localStorage.setItem(StoreService.CLIENT_SESSION_STORAGE_KEY, btoa(payload));
+    } catch (e) {
+      console.warn('Error guardando persistencia de sesión cliente:', e);
+    }
+  }
+
+  public getPersistedPortalSession(): { telefono: string; pin: string } | null {
+    try {
+      const raw = localStorage.getItem(StoreService.CLIENT_SESSION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(atob(raw));
+      if (parsed && typeof parsed.telefono === 'string' && typeof parsed.pin === 'string') {
+        return { telefono: parsed.telefono, pin: parsed.pin };
       }
-
-      // Si tiene movimientos pero el RPC no devolvió ninguno, el PIN es incorrecto.
-      const { count } = await supabase
-        .from('movimientos')
-        .select('id', { count: 'exact', head: true })
-        .eq('cliente_id', remoto.id);
-      if ((count || 0) > 0) return { ok: false, pinInvalido: true };
-
-      return { ok: false };
     } catch {
-      return { ok: false };
+      try {
+        localStorage.removeItem(StoreService.CLIENT_SESSION_STORAGE_KEY);
+      } catch {}
+    }
+    return null;
+  }
+
+  public initPortalSessionFromPersistence(telefono: string, pin: string): void {
+    this.portalCredenciales = {
+      telefono: telefono.replace(/[^0-9]/g, ''),
+      pin: pin.trim()
+    };
+  }
+
+  public tienePortalActivo(): boolean {
+    return !!this.portalCredenciales;
+  }
+
+  public clearPortalSession(): void {
+    this.portalCredenciales = null;
+    try {
+      localStorage.removeItem(StoreService.CLIENT_SESSION_STORAGE_KEY);
+      localStorage.removeItem('colmado_current_client_id');
+    } catch {}
+    if (this.portalClienteId !== null) {
+      const id = this.portalClienteId;
+      this.realClientes = this.realClientes.filter(c => Number(c.id) !== id);
+      this.realMovimientos = this.realMovimientos.filter(m => Number(m.idCliente) !== id);
+      this.realAutorizados = this.realAutorizados.filter(a => Number(a.idCliente) !== id);
+      this.portalClienteId = null;
+      this.portalAutorizadoUuids.clear();
+      this.save();
+    }
+  }
+
+  public verificarPinCliente(clienteId: number, pinIngresado: string): boolean {
+    const pinLimpio = pinIngresado.trim();
+    if (!pinLimpio) return false;
+
+    // 1. Credenciales activas del portal
+    if (this.portalCredenciales && this.portalCredenciales.pin.trim() === pinLimpio) {
+      return true;
+    }
+
+    // 2. Cliente en la lista regular
+    const cli = this.clientes.find(c => c.id === Number(clienteId));
+    if (cli && cli.pin && cli.pin.trim() === pinLimpio) {
+      return true;
+    }
+
+    // 3. Cliente de demo
+    const demoCli = this.demoClientes.find(c => c.id === Number(clienteId));
+    if (demoCli && demoCli.pin && demoCli.pin.trim() === pinLimpio) {
+      return true;
+    }
+
+    return false;
+  }
+
+  public getClienteById(id: number): ClienteCalculado | null {
+    const raw = this.clientes.find(c => Number(c.id) === Number(id));
+    if (!raw) return null;
+    return this.calcularClientePortal(raw, this.movimientos);
+  }
+
+  private calcularClientePortal(c: Cliente, movimientos: Movimiento[]): ClienteCalculado {
+    const hoy = new Date();
+    const ultimoAbono = getUltimoAbonoCliente(c.id, movimientos);
+    return {
+      ...c,
+      disponible: c.limite > 0 ? Math.max(0, c.limite - c.saldo) : Infinity,
+      alLimite: c.limite > 0 && c.saldo >= c.limite,
+      ultimoAbono: ultimoAbono ? ultimoAbono.toISOString() : null,
+      estadoPago: calcularEstadoPago(c.saldo, ultimoAbono, c.diasPago, hoy),
+      proximoPago: calcularProximoPago(c.diasPago, hoy).toISOString(),
+      ultimoPagoEsperado: calcularUltimoPagoEsperado(c.diasPago, hoy).toISOString()
+    };
+  }
+
+  /** Vuelca en el store lo que devuelve portal_dashboard (cliente + movimientos + autorizados). */
+  private aplicarPortal(datos: any): ClienteCalculado | null {
+    const jsonCliente = datos?.cliente;
+    if (!jsonCliente) return null;
+
+    const clienteId = uuidToNumeroId(String(jsonCliente.id));
+    const dias = Array.isArray(jsonCliente.dias_pago)
+      ? jsonCliente.dias_pago.join(',')
+      : (jsonCliente.dias_pago || '15,30');
+
+    const cliente: Cliente = {
+      id: clienteId,
+      nombre: jsonCliente.nombre || 'Cliente',
+      apodo: jsonCliente.apodo || undefined,
+      telefono: String(jsonCliente.telefono || ''),
+      pin: this.portalCredenciales?.pin || '',
+      saldo: Number(jsonCliente.saldo) || 0,
+      limite: Number(jsonCliente.limite) || 0,
+      diasPago: dias,
+      bloqueada: !!jsonCliente.bloqueada,
+      numeroCuenta: jsonCliente.numero_cuenta || undefined,
+      nfcUid: jsonCliente.nfc_uid || undefined,
+      codigoQR: jsonCliente.codigo_qr || undefined
+    };
+
+    const movimientos: Movimiento[] = (datos.movimientos || []).map((m: any) => ({
+      idMov: uuidToNumeroId(String(m.codigo || '')),
+      idCliente: clienteId,
+      idAutorizado: null,
+      tipo: m.tipo === 'Abono' ? 'Abono' : 'Fiado',
+      monto: Number(m.monto) || 0,
+      fechaHora: m.fecha_hora,
+      observaciones: m.observaciones || '',
+      pagado: m.pagado === null ? undefined : !!m.pagado,
+      montoPagado: m.monto_pagado === null ? undefined : Number(m.monto_pagado),
+      saldoPendiente: m.saldo_pendiente === null ? undefined : Number(m.saldo_pendiente),
+      uuid: m.codigo || undefined,
+      codigo: m.codigo || undefined
+    }));
+
+    const autorizados: Autorizado[] = (datos.autorizados || []).map((a: any) => {
+      const idNum = uuidToNumeroId(String(a.id));
+      this.portalAutorizadoUuids.set(idNum, String(a.id));
+      return {
+        id: idNum,
+        idCliente: clienteId,
+        nombre: a.nombre || 'Autorizado',
+        parentesco: a.parentesco || 'Autorizado',
+        telefono: a.telefono || undefined,
+        bloqueado: !!a.bloqueado
+      };
+    });
+
+    if (!autorizados.some(a => normalizarComparacion(a.parentesco) === 'titular')) {
+      autorizados.unshift({
+        id: uuidToNumeroId(`titular-${clienteId}`),
+        idCliente: clienteId,
+        nombre: cliente.nombre,
+        parentesco: 'Titular',
+        telefono: cliente.telefono
+      });
+    }
+
+    this.portalClienteId = clienteId;
+    this.realClientes = [...this.realClientes.filter(c => Number(c.id) !== clienteId), cliente];
+    this.realMovimientos = [
+      ...this.realMovimientos.filter(m => Number(m.idCliente) !== clienteId),
+      ...movimientos
+    ];
+    this.realAutorizados = [
+      ...this.realAutorizados.filter(a => Number(a.idCliente) !== clienteId),
+      ...autorizados
+    ];
+    this.save();
+
+    return this.calcularClientePortal(cliente, movimientos);
+  }
+
+  /** Relee el dashboard del portal con las credenciales en memoria. */
+  public async refrescarPortal(): Promise<ClienteCalculado | null> {
+    if (!isSupabaseConfigured || !this.portalCredenciales) return null;
+    try {
+      const { data, error } = await supabase.rpc('portal_dashboard', {
+        p_telefono: this.portalCredenciales.telefono,
+        p_pin: this.portalCredenciales.pin
+      });
+      if (error || !data) return null;
+      return this.aplicarPortal(data);
+    } catch {
+      return null;
+    }
+  }
+
+  private async portalGestionarAutorizado(
+    accion: 'crear' | 'editar' | 'bloquear' | 'eliminar',
+    campos: { uuid?: string; nombre?: string; parentesco?: string; telefono?: string; bloqueado?: boolean } = {}
+  ): Promise<{ ok: boolean; message?: string; autorizado?: any }> {
+    if (!isSupabaseConfigured) {
+      return { ok: false, message: 'Supabase no está configurado. La gestión de autorizados en el portal requiere conexión con la base de datos.' };
+    }
+    if (!this.portalCredenciales) {
+      return { ok: false, message: 'La sesión del portal expiró. Vuelve a iniciar sesión.' };
+    }
+    try {
+      const { data, error } = await supabase.rpc('portal_gestionar_autorizado', {
+        p_telefono: this.portalCredenciales.telefono,
+        p_pin: this.portalCredenciales.pin,
+        p_accion: accion,
+        p_autorizado_id: campos.uuid ?? null,
+        p_nombre: campos.nombre ?? null,
+        p_parentesco: campos.parentesco ?? null,
+        p_telefono_autorizado: campos.telefono ?? null,
+        p_bloqueado: campos.bloqueado ?? null
+      });
+      if (error) {
+        return { ok: false, message: 'No se pudo actualizar el autorizado en el servidor.' };
+      }
+      const resultado = data as any;
+      return { ok: !!resultado?.ok, message: resultado?.message, autorizado: resultado?.autorizado };
+    } catch {
+      return { ok: false, message: 'Sin conexión con el servidor. Intenta de nuevo.' };
     }
   }
 
   public async loginCliente(telefono: string, pin: string): Promise<{ encontrado: boolean; mensaje?: string; cliente?: ClienteCalculado }> {
     const telLimpio = telefono.toString().replace(/[^0-9]/g, '');
     const pinLimpio = pin.toString().trim();
-    const hoy = new Date();
 
     this.setDeveloperSession(false);
 
-    // Si el teléfono corresponde a uno de los 4 clientes Demo (809-000-0000 .. 809-000-0003), activar Modo Demo
+    // Clientes de demostración (datos aislados, sin backend)
     if (DEMO_CLIENT_PHONES.includes(telLimpio)) {
       this.setDemoSession(true);
       const demoCli = this.demoClientes.find(cli => {
@@ -2081,160 +2286,94 @@ class StoreService {
         return { encontrado: false, mensaje: 'Teléfono o PIN incorrecto' };
       }
 
-      const ultimoAbono = getUltimoAbonoCliente(demoCli.id, this.demoMovimientos);
-      const estadoPago = calcularEstadoPago(demoCli.saldo, ultimoAbono, demoCli.diasPago, hoy);
-      const proximoPago = calcularProximoPago(demoCli.diasPago, hoy);
-      const ultimoEsperado = calcularUltimoPagoEsperado(demoCli.diasPago, hoy);
-
-      const calculado: ClienteCalculado = {
-        ...demoCli,
-        disponible: demoCli.limite > 0 ? Math.max(0, demoCli.limite - demoCli.saldo) : Infinity,
-        alLimite: demoCli.limite > 0 && demoCli.saldo >= demoCli.limite,
-        ultimoAbono: ultimoAbono ? ultimoAbono.toISOString() : null,
-        estadoPago,
-        proximoPago: proximoPago.toISOString(),
-        ultimoPagoEsperado: ultimoEsperado.toISOString()
-      };
-
+      this.portalCredenciales = { telefono: telLimpio, pin: pinLimpio };
+      this.portalClienteId = demoCli.id;
+      const calculado = this.calcularClientePortal(demoCli, this.demoMovimientos);
       this.registrarLog(demoCli.nombre, 'Cliente', 'Login Cliente Demo Exitoso', `Tel: ${telefono}`);
       return { encontrado: true, cliente: calculado };
     }
 
-    // Modo Real: el PIN se valida contra el pin_hash de Supabase (RPC del portal).
-    this.setDemoSession(false);
-
-    const buscarClienteLocal = () =>
-      this.realClientes.find(cli => {
-        const cTel = cli.telefono.toString().replace(/[^0-9]/g, '');
-        return (
-          !this.isClientDeleted(cli.id, cli.telefono, cli.numeroCuenta, cli.nombre) &&
-          cTel.slice(-10) === telLimpio.slice(-10)
-        );
+    // Modo offline / local cuando Supabase no está configurado
+    if (!isSupabaseConfigured) {
+      this.setDemoSession(false);
+      const localCli = this.realClientes.find(cli => {
+        const cTel = (cli.telefono || '').toString().replace(/[^0-9]/g, '');
+        return cTel === telLimpio && String(cli.pin || '').trim() === pinLimpio;
       });
+      if (localCli) {
+        this.portalCredenciales = { telefono: telLimpio, pin: pinLimpio };
+        this.portalClienteId = localCli.id;
+        const movs = this.realMovimientos.filter(m => Number(m.idCliente) === Number(localCli.id));
+        const calculado = this.calcularClientePortal(localCli, movs);
+        this.registrarLog(localCli.nombre, 'Cliente', 'Login Cliente Local Exitoso', `Tel: ${telefono}`);
+        return { encontrado: true, cliente: calculado };
+      }
+      this.portalCredenciales = null;
+      this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Fallido (Local)', `Tel: ${telefono}`);
+      return { encontrado: false, mensaje: 'Teléfono o PIN incorrecto (Modo Local/Offline).' };
+    }
 
-    let clienteLocal = buscarClienteLocal();
-    let remoto: any = null;
-    let pinValidadoEnLinea = false;
-    let falloRed = false;
-    let falloServidor: string | null = null;
+    this.setDemoSession(false);
+    this.portalCredenciales = { telefono: telLimpio, pin: pinLimpio };
 
     try {
-      // Primero se intenta el respaldo rápido (movimientos + clientes).
-      // portal_consultar_cliente suele agotar el statement_timeout al ejecutar bcrypt
-      // sobre todas las filas, así que no se espera por él si el respaldo ya validó.
-      const alternativo = await this.validarPinPortalAlternativo(telLimpio, pinLimpio);
-      if (alternativo.ok && alternativo.remoto) {
-        pinValidadoEnLinea = true;
-        remoto = alternativo.remoto;
-      } else if (alternativo.pinInvalido) {
+      const { data, error } = await supabase.rpc('portal_dashboard', {
+        p_telefono: telLimpio,
+        p_pin: pinLimpio
+      });
+
+      if (!error) {
+        const cliente = data ? this.aplicarPortal(data) : null;
+        if (!cliente) {
+          this.portalCredenciales = null;
+          this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Fallido', `Tel: ${telefono}`);
+          return { encontrado: false, mensaje: 'Teléfono o PIN incorrecto' };
+        }
+        this.registrarLog(cliente.nombre, 'Cliente', 'Login Cliente Exitoso', `Tel: ${telefono}`);
+        return { encontrado: true, cliente };
+      }
+
+      // Si portal_dashboard aún no está desplegado, se intenta el RPC básico.
+      if (error.code !== 'PGRST202') {
+        this.portalCredenciales = null;
+        this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Fallido', `Tel: ${telefono} - ${error.message}`);
+        return { encontrado: false, mensaje: 'No se pudo validar el PIN en línea. Intenta de nuevo.' };
+      }
+
+      const { data: fila, error: errorBasico } = await supabase.rpc('portal_consultar_cliente', {
+        p_pin: pinLimpio,
+        p_telefono: telLimpio
+      });
+
+      if (errorBasico) {
+        this.portalCredenciales = null;
+        this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Fallido', `Tel: ${telefono} - ${errorBasico.message}`);
+        return { encontrado: false, mensaje: 'No se pudo validar el PIN en línea. Intenta de nuevo.' };
+      }
+
+      const remoto = Array.isArray(fila) ? fila[0] : fila;
+      if (!remoto) {
+        this.portalCredenciales = null;
         this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Fallido', `Tel: ${telefono}`);
         return { encontrado: false, mensaje: 'Teléfono o PIN incorrecto' };
-      } else {
-        const { data, error } = await supabase.rpc('portal_consultar_cliente', {
-          p_pin: pinLimpio,
-          p_telefono: telLimpio
-        });
-
-        if (error) {
-          falloServidor = error.message || 'Error al validar el PIN en Supabase';
-        } else {
-          pinValidadoEnLinea = true;
-          remoto = Array.isArray(data) ? data[0] : data;
-        }
       }
-    } catch (err: any) {
-      falloRed = true;
+
+      const cliente = this.aplicarPortal({ cliente: remoto, movimientos: [], autorizados: [] });
+      if (!cliente) {
+        this.portalCredenciales = null;
+        return { encontrado: false, mensaje: 'Teléfono o PIN incorrecto' };
+      }
+
+      this.registrarLog(cliente.nombre, 'Cliente', 'Login Cliente Exitoso', `Tel: ${telefono}`);
+      return { encontrado: true, cliente };
+    } catch {
+      this.portalCredenciales = null;
+      this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Fallido', `Tel: ${telefono} (sin conexión)`);
+      return {
+        encontrado: false,
+        mensaje: 'No se pudo validar el PIN en línea. Verifica tu conexión e intenta de nuevo.'
+      };
     }
-
-    if (pinValidadoEnLinea) {
-      if (!remoto) {
-        this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Fallido', `Tel: ${telefono}`);
-        return { encontrado: false, mensaje: 'TelǸfono o PIN incorrecto' };
-      }
-
-      if (!clienteLocal) {
-        await this.loadDataFromSupabase();
-        clienteLocal = buscarClienteLocal();
-      }
-
-      const diasRemoto = Array.isArray(remoto.dias_pago)
-        ? remoto.dias_pago.join(',')
-        : (remoto.dias_pago || '15,30');
-
-      if (clienteLocal) {
-        clienteLocal.nombre = remoto.nombre || clienteLocal.nombre;
-        clienteLocal.apodo = remoto.apodo || clienteLocal.apodo;
-        clienteLocal.pin = pinLimpio;
-        clienteLocal.saldo =
-          remoto.saldo !== null && remoto.saldo !== undefined ? Number(remoto.saldo) : clienteLocal.saldo;
-        clienteLocal.limite =
-          remoto.limite !== null && remoto.limite !== undefined ? Number(remoto.limite) : clienteLocal.limite;
-        clienteLocal.diasPago = diasRemoto;
-        clienteLocal.bloqueada = !!remoto.bloqueada;
-        clienteLocal.numeroCuenta = remoto.numero_cuenta || clienteLocal.numeroCuenta;
-        this.save();
-      } else {
-        clienteLocal = {
-          id: 0,
-          nombre: remoto.nombre || 'Cliente',
-          apodo: remoto.apodo || undefined,
-          telefono: telLimpio,
-          pin: pinLimpio,
-          saldo: Number(remoto.saldo) || 0,
-          limite: Number(remoto.limite) || 5000,
-          diasPago: diasRemoto,
-          bloqueada: !!remoto.bloqueada,
-          numeroCuenta: remoto.numero_cuenta || undefined
-        };
-      }
-    } else {
-      const sinConexion = typeof navigator !== 'undefined' && !navigator.onLine;
-      if (!sinConexion && !falloRed) {
-        this.registrarLog(
-          'Desconocido',
-          'Cliente',
-          'Login Cliente Fallido',
-          `Tel: ${telefono} - No se pudo validar el PIN en línea: ${falloServidor || 'error desconocido'}`
-        );
-        return {
-          encontrado: false,
-          mensaje: `No se pudo validar el PIN en línea${falloServidor ? `: ${falloServidor}` : ''}.`
-        };
-      }
-
-      // Sin conexión: se permite el PIN guardado localmente en este dispositivo.
-      if (!clienteLocal || !clienteLocal.pin || clienteLocal.pin.trim() !== pinLimpio) {
-        this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Fallido', `Tel: ${telefono} (sin conexión)`);
-        return {
-          encontrado: false,
-          mensaje: 'No se pudo validar el PIN en línea. Verifica tu conexión e intenta de nuevo.'
-        };
-      }
-    }
-
-    const c = clienteLocal;
-    const ultimoAbono = getUltimoAbonoCliente(c.id, this.realMovimientos);
-    const estadoPago = calcularEstadoPago(c.saldo, ultimoAbono, c.diasPago, hoy);
-    const proximoPago = calcularProximoPago(c.diasPago, hoy);
-    const ultimoEsperado = calcularUltimoPagoEsperado(c.diasPago, hoy);
-
-    const calculado: ClienteCalculado = {
-      ...c,
-      disponible: c.limite > 0 ? Math.max(0, c.limite - c.saldo) : Infinity,
-      alLimite: c.limite > 0 && c.saldo >= c.limite,
-      ultimoAbono: ultimoAbono ? ultimoAbono.toISOString() : null,
-      estadoPago,
-      proximoPago: proximoPago.toISOString(),
-      ultimoPagoEsperado: ultimoEsperado.toISOString()
-    };
-
-    this.registrarLog(
-      c.nombre,
-      'Cliente',
-      'Login Cliente Exitoso',
-      `Tel: ${telefono} (${pinValidadoEnLinea ? 'PIN validado en Supabase' : 'PIN local sin conexión'})`
-    );
-    return { encontrado: true, cliente: calculado };
   }
 
   // DASHBOARD ADMIN
@@ -2335,7 +2474,8 @@ class StoreService {
     idCliente: number,
     idAutorizado: number,
     monto: number,
-    observaciones: string
+    observaciones: string,
+    posMeta?: Partial<Movimiento>
   ): Promise<{
     success: boolean;
     idMov?: number;
@@ -2395,26 +2535,48 @@ class StoreService {
 
     c.saldo += montoNum;
     const nextMovId = this.movimientos.length > 0 ? Math.max(...this.movimientos.map(m => m.idMov)) + 1 : 1;
+    const fechaHoraFinal = (posMeta && posMeta.fechaHora) ? posMeta.fechaHora : timeSyncService.nowIso();
+    const dates = formatearFechaHora(fechaHoraFinal);
 
     const nuevoMov: Movimiento = {
       idMov: nextMovId,
+      uuid: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
       idCliente: Number(idCliente),
       idAutorizado: idAutorizadoSeguro,
       tipo: 'Fiado',
       monto: montoNum,
-      fechaHora: timeSyncService.nowIso(),
+      fechaHora: fechaHoraFinal,
       observaciones: observaciones || '',
       pagado: false,
       montoPagado: 0,
       saldoPendiente: montoNum,
       nombreCliente: c.nombre,
       autorizadoNombre: autorizadoNombreSnapshot,
-      autorizadoParentesco: autorizadoParentescoSnapshot
+      autorizadoParentesco: autorizadoParentescoSnapshot,
+      fechaTexto: dates.fechaTexto,
+      fechaLarga: dates.fechaLarga,
+      hora: dates.hora,
+      ...(posMeta
+        ? {
+            ticketNumero: posMeta.ticketNumero,
+            metodoPago: posMeta.metodoPago || 'Crédito',
+            subtotal: posMeta.subtotal,
+            impuesto: posMeta.impuesto,
+            descuento: posMeta.descuento,
+            montoRecibido: posMeta.montoRecibido,
+            cambio: posMeta.cambio,
+            itemsCompra: posMeta.itemsCompra
+          }
+        : {})
     };
 
     this.movimientos.push(nuevoMov);
     this.registrarLog('Colmadero', 'Admin', 'Registrar Fiado', `Cliente: ${c.nombre}, Retirado por: ${autorizadoNombreSnapshot} (${autorizadoParentescoSnapshot}), Monto: $${montoNum}`);
     this.save();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
 
     this.callRemoteApi('registrarFiado', { idCliente, idAutorizado: idAutorizadoSeguro, monto: montoNum, observaciones }).catch(() => {});
 
@@ -2432,10 +2594,338 @@ class StoreService {
   }
 
   /**
+   * Registra una compra de contado (Efectivo, Tarjeta, Transferencia) realizada en el POS
+   * por un cliente asignado, para que aparezca en el detalle y en el historial del cliente
+   * con su recibo detallado sin incrementar la deuda del cliente.
+   */
+  public async registrarCompraContadoPos(
+    idCliente: number,
+    monto: number,
+    observaciones: string,
+    posMeta?: Partial<Movimiento>
+  ): Promise<{ success: boolean; idMov?: number; message?: string }> {
+    const c = this.clientes.find(cli => cli.id === Number(idCliente));
+    if (!c) return { success: false, message: 'Cliente no encontrado' };
+
+    const montoNum = parseFloat(String(monto));
+    if (isNaN(montoNum) || montoNum <= 0) return { success: false, message: 'Monto inválido' };
+
+    const listaAut = this.getAutorizadosDeCliente(Number(idCliente));
+    const titularAut = listaAut.find(a => (a.parentesco || '').toLowerCase() === 'titular') || listaAut[0];
+    const idAutorizadoSeguro = titularAut?.id ?? 0;
+    const autorizadoNombreSnapshot = titularAut?.nombre || c.nombre;
+    const autorizadoParentescoSnapshot = titularAut?.parentesco || 'Titular';
+
+    const nextMovId = this.movimientos.length > 0 ? Math.max(...this.movimientos.map(m => m.idMov)) + 1 : 1;
+    const fechaHoraFinal = timeSyncService.nowIso();
+    const dates = formatearFechaHora(fechaHoraFinal);
+
+    const nuevoMov: Movimiento = {
+      idMov: nextMovId,
+      uuid: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
+      idCliente: Number(idCliente),
+      idAutorizado: idAutorizadoSeguro,
+      tipo: 'Fiado',
+      monto: montoNum,
+      fechaHora: fechaHoraFinal,
+      observaciones: observaciones || '',
+      pagado: true,
+      montoPagado: montoNum,
+      saldoPendiente: 0,
+      nombreCliente: c.nombre,
+      autorizadoNombre: autorizadoNombreSnapshot,
+      autorizadoParentesco: autorizadoParentescoSnapshot,
+      fechaTexto: dates.fechaTexto,
+      fechaLarga: dates.fechaLarga,
+      hora: dates.hora,
+      ticketNumero: posMeta?.ticketNumero,
+      metodoPago: posMeta?.metodoPago || 'Efectivo',
+      subtotal: posMeta?.subtotal,
+      impuesto: posMeta?.impuesto,
+      descuento: posMeta?.descuento,
+      montoRecibido: posMeta?.montoRecibido,
+      cambio: posMeta?.cambio,
+      itemsCompra: posMeta?.itemsCompra,
+      esCompraContado: true
+    };
+
+    this.movimientos.push(nuevoMov);
+    this.registrarLog(
+      'Colmadero',
+      'Admin',
+      'Venta POS Contado',
+      `Cliente: ${c.nombre}, Método: ${nuevoMov.metodoPago}, Ticket: ${nuevoMov.ticketNumero || 'S/N'}, Monto: $${montoNum}`
+    );
+    this.save();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
+    return { success: true, idMov: nextMovId };
+  }
+
+  /**
    * Método de compatibilidad: no inserta ni duplica movimientos.
    */
   public autoCorregirMovimientosConFechaFutura(): number {
     return 0;
+  }
+
+  /**
+   * Crea un movimiento directamente con fecha/hora, autorizado y estado elegidos por el Desarrollador.
+   * NO registra trazas en la auditoría ("sin dejar rastros").
+   */
+  public async developerCrearMovimiento(datos: {
+    idCliente: number;
+    tipo: 'Fiado' | 'Abono';
+    monto: number;
+    fechaHora?: string;
+    idAutorizado?: number | null;
+    observaciones?: string;
+    pagado?: boolean;
+    saldoPendiente?: number;
+    montoPagado?: number;
+  }): Promise<{ success: boolean; idMov?: number; message?: string }> {
+    const c = this.clientes.find(cli => cli.id === Number(datos.idCliente));
+    if (!c) return { success: false, message: 'Cliente no encontrado' };
+
+    const montoNum = parseFloat(String(datos.monto));
+    if (isNaN(montoNum) || montoNum <= 0) return { success: false, message: 'Monto inválido' };
+
+    const nextMovId = this.movimientos.length > 0 ? Math.max(...this.movimientos.map(m => m.idMov)) + 1 : 1;
+    const esFiado = datos.tipo === 'Fiado';
+    const pagado = !!datos.pagado;
+    const saldoPendiente = datos.saldoPendiente !== undefined 
+      ? Number(datos.saldoPendiente) 
+      : (pagado ? 0 : montoNum);
+    const montoPagado = datos.montoPagado !== undefined 
+      ? Number(datos.montoPagado) 
+      : (pagado ? montoNum : 0);
+
+    let autNombre = c.nombre;
+    let autParentesco = 'Titular';
+    let idAutFinal = datos.idAutorizado ?? null;
+
+    if (esFiado) {
+      if (datos.idAutorizado && datos.idAutorizado > 0) {
+        const aut = this.autorizados.find(a => a.id === datos.idAutorizado);
+        if (aut) {
+          autNombre = aut.nombre;
+          autParentesco = aut.parentesco || 'Autorizado';
+        }
+      } else {
+        const auts = this.getAutorizadosDeCliente(c.id);
+        const tit = auts.find(a => (a.parentesco || '').toLowerCase() === 'titular') || auts[0];
+        if (tit) {
+          idAutFinal = tit.id;
+          autNombre = tit.nombre;
+          autParentesco = tit.parentesco || 'Titular';
+        }
+      }
+    } else {
+      autNombre = 'Colmado';
+      autParentesco = '-';
+      idAutFinal = null;
+    }
+
+    // Actualizar saldo del cliente
+    if (esFiado) {
+      if (!pagado) {
+        c.saldo += saldoPendiente;
+      }
+    } else {
+      c.saldo = Math.max(0, Math.round((c.saldo - montoNum) * 100) / 100);
+    }
+
+    const nuevoMov: Movimiento = {
+      idMov: nextMovId,
+      idCliente: c.id,
+      idAutorizado: idAutFinal,
+      tipo: datos.tipo,
+      monto: montoNum,
+      fechaHora: datos.fechaHora || timeSyncService.nowIso(),
+      observaciones: datos.observaciones || '',
+      pagado,
+      montoPagado,
+      saldoPendiente,
+      nombreCliente: c.nombre,
+      autorizadoNombre: autNombre,
+      autorizadoParentesco: autParentesco
+    };
+
+    this.movimientos.push(nuevoMov);
+    this.save();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
+    // Sincronizar a Supabase
+    if (!this.demoMode) {
+      try {
+        const { supabaseSync } = await import('./supabaseSyncService');
+        const res = await supabaseSync.developerSyncCrearMovimiento(nuevoMov, c.telefono, c.numeroCuenta);
+        if (res.success && res.uuid) {
+          nuevoMov.uuid = res.uuid;
+          nuevoMov.codigo = res.codigo;
+          this.save();
+        }
+      } catch (err) {
+        console.warn('Error sincronizando creación retroactiva en Supabase:', err);
+      }
+    }
+
+    return { success: true, idMov: nextMovId };
+  }
+
+  /**
+   * Modifica cualquier dato o estado de un movimiento existente sin registrar auditoría.
+   */
+  public async developerEditarMovimiento(
+    idMov: number,
+    cambios: {
+      monto?: number;
+      fechaHora?: string;
+      observaciones?: string;
+      idAutorizado?: number | null;
+      pagado?: boolean;
+      saldoPendiente?: number;
+      montoPagado?: number;
+    }
+  ): Promise<{ success: boolean; message?: string }> {
+    const mov = this.movimientos.find(m => m.idMov === Number(idMov));
+    if (!mov) return { success: false, message: 'Movimiento no encontrado' };
+
+    const c = this.clientes.find(cli => cli.id === mov.idCliente);
+    let deltaSaldo = 0;
+
+    const montoAnterior = mov.monto;
+    const saldoPendAnterior = mov.saldoPendiente !== undefined ? mov.saldoPendiente : (mov.pagado ? 0 : mov.monto);
+
+    const nuevoMonto = cambios.monto !== undefined ? parseFloat(String(cambios.monto)) : mov.monto;
+    const nuevoPagado = cambios.pagado !== undefined ? !!cambios.pagado : !!mov.pagado;
+    const nuevoSaldoPendiente = cambios.saldoPendiente !== undefined 
+      ? parseFloat(String(cambios.saldoPendiente)) 
+      : (cambios.pagado !== undefined ? (cambios.pagado ? 0 : nuevoMonto) : mov.saldoPendiente);
+    const nuevoMontoPagado = cambios.montoPagado !== undefined 
+      ? parseFloat(String(cambios.montoPagado)) 
+      : (cambios.pagado !== undefined ? (cambios.pagado ? nuevoMonto : 0) : mov.montoPagado);
+
+    if (mov.tipo === 'Fiado') {
+      const pendNuevoCalculado = nuevoPagado ? 0 : (nuevoSaldoPendiente !== undefined ? nuevoSaldoPendiente : nuevoMonto);
+      deltaSaldo = pendNuevoCalculado - saldoPendAnterior;
+    } else {
+      deltaSaldo = -(nuevoMonto - montoAnterior);
+    }
+
+    if (c && Math.abs(deltaSaldo) >= 0.01) {
+      c.saldo = Math.max(0, Math.round((c.saldo + deltaSaldo) * 100) / 100);
+    }
+
+    // Aplicar cambios al movimiento
+    if (cambios.monto !== undefined) mov.monto = nuevoMonto;
+    if (cambios.fechaHora !== undefined) mov.fechaHora = cambios.fechaHora;
+    if (cambios.observaciones !== undefined) mov.observaciones = cambios.observaciones;
+    if (cambios.pagado !== undefined) mov.pagado = nuevoPagado;
+    if (cambios.saldoPendiente !== undefined || cambios.pagado !== undefined) mov.saldoPendiente = nuevoSaldoPendiente;
+    if (cambios.montoPagado !== undefined || cambios.pagado !== undefined) mov.montoPagado = nuevoMontoPagado;
+
+    if (cambios.idAutorizado !== undefined && mov.tipo === 'Fiado' && c) {
+      mov.idAutorizado = cambios.idAutorizado;
+      if (cambios.idAutorizado && cambios.idAutorizado > 0) {
+        const aut = this.autorizados.find(a => a.id === cambios.idAutorizado);
+        if (aut) {
+          mov.autorizadoNombre = aut.nombre;
+          mov.autorizadoParentesco = aut.parentesco || 'Autorizado';
+        }
+      } else {
+        mov.autorizadoNombre = c.nombre;
+        mov.autorizadoParentesco = 'Titular';
+      }
+    }
+
+    this.save();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
+    // Sincronizar en Supabase de forma atómica antes de retornar
+    if (!this.demoMode) {
+      try {
+        const { supabaseSync } = await import('./supabaseSyncService');
+        const idRemoto = mov.uuid || mov.codigo || String(mov.idMov);
+        await supabaseSync.developerSyncEditarMovimiento(
+          idRemoto,
+          {
+            monto: mov.monto,
+            fechaHora: mov.fechaHora,
+            observaciones: mov.observaciones,
+            pagado: mov.pagado,
+            montoPagado: mov.montoPagado,
+            saldoPendiente: mov.saldoPendiente
+          },
+          deltaSaldo,
+          c?.uuid,
+          c?.saldo
+        );
+      } catch (err) {
+        console.warn('Error sincronizando edición en Supabase:', err);
+      }
+    }
+
+    return { success: true };
+  }
+
+  /**
+   * Elimina un movimiento existente, revierte su impacto en el saldo del cliente y no deja auditoría.
+   */
+  public async developerEliminarMovimiento(idMov: number): Promise<{ success: boolean; message?: string }> {
+    const idx = this.movimientos.findIndex(m => m.idMov === Number(idMov));
+    if (idx === -1) return { success: false, message: 'Movimiento no encontrado' };
+
+    const mov = this.movimientos[idx];
+    const c = this.clientes.find(cli => cli.id === mov.idCliente);
+    let deltaSaldo = 0;
+
+    if (mov.tipo === 'Fiado') {
+      const pend = mov.saldoPendiente !== undefined ? mov.saldoPendiente : (mov.pagado ? 0 : mov.monto);
+      deltaSaldo = -pend;
+    } else {
+      deltaSaldo = mov.monto;
+    }
+
+    if (c && Math.abs(deltaSaldo) >= 0.01) {
+      c.saldo = Math.max(0, Math.round((c.saldo + deltaSaldo) * 100) / 100);
+    }
+
+    const movUuidOrCodigo = mov.uuid || mov.codigo;
+    const clienteUuid = c?.uuid;
+    const clienteSaldoFinal = c?.saldo;
+
+    this.movimientos.splice(idx, 1);
+    this.save();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
+    // Sincronizar a Supabase de forma atómica antes de retornar
+    if (!this.demoMode && movUuidOrCodigo) {
+      try {
+        const { supabaseSync } = await import('./supabaseSyncService');
+        await supabaseSync.developerSyncEliminarMovimiento(
+          movUuidOrCodigo,
+          deltaSaldo,
+          clienteUuid,
+          clienteSaldoFinal
+        );
+      } catch (err) {
+        console.warn('Error sincronizando eliminación en Supabase:', err);
+      }
+    }
+
+    return { success: true };
   }
 
   // BLOQUEAR / DESBLOQUEAR CUENTA
@@ -2560,15 +3050,22 @@ class StoreService {
       }
     }
 
+    const fechaHoraFinal = timeSyncService.nowIso();
+    const dates = formatearFechaHora(fechaHoraFinal);
+
     const nuevoMov: Movimiento = {
       idMov: nextMovId,
+      uuid: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
       idCliente: Number(idCliente),
       idAutorizado: null,
       tipo: 'Abono',
       monto: montoNum,
-      fechaHora: timeSyncService.nowIso(),
+      fechaHora: fechaHoraFinal,
       observaciones: observaciones || 'Pago recibido',
-      fiadosPagadosIds: targetFiadosIds
+      fiadosPagadosIds: targetFiadosIds,
+      fechaTexto: dates.fechaTexto,
+      fechaLarga: dates.fechaLarga,
+      hora: dates.hora
     };
 
     this.movimientos.push(nuevoMov);
@@ -2696,6 +3193,21 @@ class StoreService {
     c.apodo = apodo.trim() || undefined;
     this.registrarLog('Colmadero', 'Admin', 'Actualizar Apodo', `Cliente: ${c.nombre}, Apodo: ${apodo}`);
     this.save();
+    import('./supabaseSyncService')
+      .then(m => m.supabaseSync.syncClienteToSupabase(c))
+      .catch(() => {});
+    return { success: true };
+  }
+
+  // FOTO DE PERFIL
+  public async actualizarFotoCliente(idCliente: number, foto: string): Promise<{ success: boolean; message?: string }> {
+    const c = this.clientes.find(cli => cli.id === Number(idCliente));
+    if (!c) return { success: false, message: 'Cliente no encontrado' };
+    c.foto = foto;
+    this.save();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
     import('./supabaseSyncService')
       .then(m => m.supabaseSync.syncClienteToSupabase(c))
       .catch(() => {});
@@ -3010,7 +3522,7 @@ class StoreService {
     }
 
     let pinSincronizadoEnSupabase = false;
-    if (!this.demoMode && pinActual !== undefined && pinActual.trim()) {
+    if (!this.demoMode && isSupabaseConfigured && pinActual !== undefined && pinActual.trim()) {
       try {
         const { data, error } = await supabase.rpc('portal_cambiar_pin', {
           p_telefono: c.telefono.replace(/[^0-9]/g, ''),
@@ -3021,6 +3533,13 @@ class StoreService {
           return { success: false, message: 'El PIN actual no coincide con el registrado en el servidor.' };
         }
         pinSincronizadoEnSupabase = !error && data === true;
+        if (pinSincronizadoEnSupabase && this.portalCredenciales &&
+            this.portalCredenciales.telefono === c.telefono.replace(/[^0-9]/g, '')) {
+          this.portalCredenciales.pin = cleanPin;
+          if (this.getPersistedPortalSession()) {
+            this.savePortalSession(this.portalCredenciales.telefono, cleanPin);
+          }
+        }
       } catch (err) {
         console.warn('No se pudo actualizar el PIN en Supabase; se guardará localmente:', err);
       }
@@ -3116,6 +3635,13 @@ class StoreService {
   ): Promise<{ success: boolean; message?: string; id?: number }> {
     if (!nombre.trim() || !parentesco.trim()) return { success: false, message: 'Nombre y parentesco son requeridos' };
 
+    if (esCliente && this.tienePortalActivo()) {
+      const res = await this.portalGestionarAutorizado('crear', { nombre, parentesco, telefono });
+      if (!res.ok) return { success: false, message: res.message || 'No se pudo agregar el autorizado' };
+      await this.refrescarPortal();
+      return { success: true };
+    }
+
     const nextId = this.autorizados.length > 0 ? Math.max(...this.autorizados.map(a => a.id)) + 1 : 1;
     const nuevo: Autorizado = {
       id: nextId,
@@ -3158,6 +3684,15 @@ class StoreService {
     const a = this.autorizados.find(x => x.id === Number(idAutorizado));
     if (!a) return { success: false, message: 'Autorizado no encontrado' };
 
+    if (esCliente && this.tienePortalActivo()) {
+      const uuid = this.portalAutorizadoUuids.get(Number(idAutorizado));
+      if (!uuid) return { success: false, message: 'No se puede editar al titular desde el portal' };
+      const res = await this.portalGestionarAutorizado('editar', { uuid, nombre, parentesco, telefono });
+      if (!res.ok) return { success: false, message: res.message || 'No se pudo actualizar el autorizado' };
+      await this.refrescarPortal();
+      return { success: true };
+    }
+
     a.nombre = nombre.trim();
     a.parentesco = parentesco.trim();
     if (telefono !== undefined) {
@@ -3186,6 +3721,15 @@ class StoreService {
 
     if (a.parentesco.toLowerCase() === 'titular') {
       return { success: false, message: 'No se puede bloquear al titular' };
+    }
+
+    if (esCliente && this.tienePortalActivo()) {
+      const uuid = this.portalAutorizadoUuids.get(Number(idAutorizado));
+      if (!uuid) return { success: false, message: 'Autorizado no encontrado en el servidor' };
+      const res = await this.portalGestionarAutorizado('bloquear', { uuid, bloqueado });
+      if (!res.ok) return { success: false, message: res.message || 'No se pudo actualizar el autorizado' };
+      await this.refrescarPortal();
+      return { success: true };
     }
 
     a.bloqueado = bloqueado;
@@ -3217,6 +3761,15 @@ class StoreService {
       return { success: false, message: 'No se puede eliminar al titular' };
     }
 
+    if (esCliente && this.tienePortalActivo()) {
+      const uuid = this.portalAutorizadoUuids.get(Number(idAutorizado));
+      if (!uuid) return { success: false, message: 'Autorizado no encontrado en el servidor' };
+      const res = await this.portalGestionarAutorizado('eliminar', { uuid });
+      if (!res.ok) return { success: false, message: res.message || 'No se pudo eliminar el autorizado' };
+      await this.refrescarPortal();
+      return { success: true };
+    }
+
     const autorizadoEliminado = this.autorizados[idx];
     this.autorizados.splice(idx, 1);
     this.registrarLog(esCliente ? 'Cliente' : 'Colmadero', esCliente ? 'Cliente' : 'Admin', 'Eliminar Autorizado', `ID: ${idAutorizado}`);
@@ -3233,8 +3786,105 @@ class StoreService {
     return { success: true };
   }
 
+  /**
+   * Asegura que cualquier venta del POS guardada en `mdr_ventas_history_tsx` con `cliente_id`
+   * esté vinculada y enriquecida en `this.movimientos` con su recibo completo (`itemsCompra`, `ticketNumero`, etc.).
+   */
+  private sincronizarVentasPosLocales(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem('mdr_ventas_history_tsx');
+      if (!raw) return;
+      const ventas = JSON.parse(raw);
+      if (!Array.isArray(ventas) || ventas.length === 0) return;
+
+      let huboCambios = false;
+      for (const v of ventas) {
+        const cid = Number(v.cliente_id);
+        if (!cid || isNaN(cid)) continue;
+        const c = this.clientes.find(cli => Number(cli.id) === cid);
+        if (!c) continue;
+
+        const ticketStr = String(v.numero_ticket || '').trim();
+        const itemsList = Array.isArray(v.items)
+          ? v.items.map((it: any) => ({
+              producto_id: it.producto_id,
+              nombre: String(it.nombre || 'Producto'),
+              cantidad: Number(it.cantidad || 1),
+              precio_unitario: Number(it.precio_unitario || 0)
+            }))
+          : [];
+
+        // Buscar si ya existe el movimiento para este ticket
+        const existente = this.movimientos.find(
+          m =>
+            Number(m.idCliente) === cid &&
+            ((ticketStr && (m.ticketNumero === ticketStr || (m.observaciones || '').includes(`[${ticketStr}]`))) ||
+              (Math.abs(Number(m.monto || 0) - Number(v.total || 0)) < 0.05 &&
+                Math.abs(new Date(m.fechaHora).getTime() - new Date(v.fecha).getTime()) < 90000))
+        );
+
+        if (existente) {
+          if (!existente.itemsCompra && itemsList.length > 0) {
+            existente.itemsCompra = itemsList;
+            existente.ticketNumero = existente.ticketNumero || ticketStr || undefined;
+            existente.metodoPago = existente.metodoPago || v.metodo_pago || (existente.pagado ? 'Efectivo' : 'Crédito');
+            existente.subtotal = existente.subtotal ?? Number(v.subtotal || v.total || 0);
+            existente.impuesto = existente.impuesto ?? Number(v.impuesto || 0);
+            existente.descuento = existente.descuento ?? Number(v.descuento || 0);
+            existente.montoRecibido = existente.montoRecibido ?? Number(v.monto_recibido || 0);
+            existente.cambio = existente.cambio ?? Number(v.cambio || 0);
+            huboCambios = true;
+          }
+        } else {
+          // Crear movimiento para ventas hechas previamente en el POS a este cliente
+          const esCredito = v.metodo_pago === 'Crédito';
+          const montoTotal = Number(v.total || 0);
+          if (montoTotal <= 0) continue;
+          const nextMovId = this.movimientos.length > 0 ? Math.max(...this.movimientos.map(m => m.idMov)) + 1 : 1;
+          const detalleTxt = itemsList
+            .map((it: any) => `${it.cantidad}x ${it.nombre} (RD$${(it.cantidad * it.precio_unitario).toFixed(2)})`)
+            .join(', ');
+          const obs = `POS [${ticketStr || 'POS'}] (${v.metodo_pago || 'Efectivo'}) - ${detalleTxt}`;
+
+          this.movimientos.push({
+            idMov: nextMovId,
+            uuid: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
+            idCliente: cid,
+            idAutorizado: 0,
+            tipo: 'Fiado',
+            monto: montoTotal,
+            fechaHora: v.fecha || timeSyncService.nowIso(),
+            observaciones: obs,
+            pagado: !esCredito,
+            montoPagado: esCredito ? 0 : montoTotal,
+            saldoPendiente: esCredito ? montoTotal : 0,
+            nombreCliente: c.nombre,
+            autorizadoNombre: c.nombre,
+            autorizadoParentesco: 'Titular',
+            ticketNumero: ticketStr || undefined,
+            metodoPago: v.metodo_pago || 'Efectivo',
+            subtotal: Number(v.subtotal ?? montoTotal),
+            impuesto: Number(v.impuesto ?? 0),
+            descuento: Number(v.descuento ?? 0),
+            montoRecibido: Number(v.monto_recibido ?? montoTotal),
+            cambio: Number(v.cambio ?? 0),
+            itemsCompra: itemsList,
+            esCompraContado: !esCredito
+          });
+          huboCambios = true;
+        }
+      }
+
+      if (huboCambios) {
+        this.save();
+      }
+    } catch {}
+  }
+
   // HISTORIAL
   public getHistorialAdmin(): Movimiento[] {
+    this.sincronizarVentasPosLocales();
     const clientesActivos = this.tieneBaseSincronizada()
       ? this.clientes
       : this.clientes.filter(c => !this.isClientDeleted(c.id, c.telefono, c.numeroCuenta));
@@ -3298,6 +3948,7 @@ class StoreService {
   }
 
   public getGastosDiariosCliente(idCliente: number): DiaGastoCliente[] {
+    this.sincronizarVentasPosLocales();
     const clientesActivos = this.tieneBaseSincronizada()
       ? this.clientes
       : this.clientes.filter(c => !this.isClientDeleted(c.id, c.telefono, c.numeroCuenta));
@@ -3307,9 +3958,8 @@ class StoreService {
 
     for (const m of this.movimientos) {
       if (Number(m.idCliente) === Number(idCliente)) {
-        const fecha = new Date(m.fechaHora);
-        const key = fecha.toISOString().split('T')[0];
         const dates = formatearFechaHora(m.fechaHora);
+        const key = obtenerFechaLocalIso(m.fechaHora) || (m.fechaHora ? m.fechaHora.slice(0, 10) : 'sin-fecha');
         const clienteNombre = mapaClientes.get(m.idCliente) || m.nombreCliente || 'Cliente desconocido';
 
         let autNombre = m.autorizadoNombre && m.autorizadoNombre !== '-' && m.autorizadoNombre !== 'Desconocido'
@@ -3344,7 +3994,7 @@ class StoreService {
         if (!diasMap[key]) {
           diasMap[key] = {
             key,
-            fecha: fecha.toLocaleDateString('es-DO', { year: 'numeric', month: 'long', day: 'numeric' }),
+            fecha: dates.fechaLarga || dates.fechaTexto,
             totalFiados: 0,
             totalAbonos: 0,
             movimientos: []
@@ -3352,7 +4002,11 @@ class StoreService {
         }
 
         const monto = m.monto || 0;
-        if (m.tipo === 'Fiado') diasMap[key].totalFiados += monto;
+        if (m.tipo === 'Fiado') {
+          if (esFiadoReal(m)) {
+            diasMap[key].totalFiados += monto;
+          }
+        }
         if (m.tipo === 'Abono') diasMap[key].totalAbonos += monto;
 
         diasMap[key].movimientos.push({
@@ -3371,15 +4025,16 @@ class StoreService {
 
   // ESTADISTICAS & LOGS
   public getEstadisticasHoy(): { hoyFiados: number; hoyAbonos: number } {
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
+    const { anio, mes, dia } = obtenerComponentesFechaRD(new Date());
+    const inicioHoy = new Date(anio, mes, dia, 0, 0, 0);
+    const finHoy = new Date(anio, mes, dia, 23, 59, 59, 999);
 
     let hoyFiados = 0;
     let hoyAbonos = 0;
 
     for (const m of this.movimientos) {
-      const f = new Date(m.fechaHora);
-      if (f >= hoy) {
+      const f = parsearFechaSegura(m.fechaHora);
+      if (f && f >= inicioHoy && f <= finHoy) {
         if (m.tipo === 'Fiado') hoyFiados++;
         if (m.tipo === 'Abono') hoyAbonos++;
       }
@@ -3389,8 +4044,9 @@ class StoreService {
   }
 
   public getEstadisticasAuditoria(): { totalLogs: number; hoy: number; admin: number } {
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
+    const { anio, mes, dia } = obtenerComponentesFechaRD(new Date());
+    const inicioHoy = new Date(anio, mes, dia, 0, 0, 0);
+    const finHoy = new Date(anio, mes, dia, 23, 59, 59, 999);
 
     let hoyCount = 0;
     let adminCount = 0;
@@ -3405,7 +4061,8 @@ class StoreService {
         );
 
     for (const a of visibleAuditoria) {
-      if (new Date(a.fecha) >= hoy) hoyCount++;
+      const f = parsearFechaSegura(a.fecha);
+      if (f && f >= inicioHoy && f <= finHoy) hoyCount++;
       if (a.tipo === 'Admin') adminCount++;
     }
 
@@ -3476,6 +4133,359 @@ class StoreService {
       2
     );
   }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // GESTIÓN DE INVENTARIO: MULTIPLICADOR DE UNIDAD DE VENTA Y CAMBIOS DE PRECIOS
+  // ══════════════════════════════════════════════════════════════════════════
+
+  public getActiveAdminUser(): { nombre: string; email?: string; rol?: string } {
+    try {
+      const saved = localStorage.getItem('colmado_current_admin_user');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && (parsed.nombre || parsed.email)) {
+          return {
+            nombre: parsed.nombre || parsed.email || 'Administrador',
+            email: parsed.email,
+            rol: parsed.rol || 'Admin'
+          };
+        }
+      }
+    } catch {}
+    return { nombre: 'Administrador', rol: 'Admin' };
+  }
+
+  public getHistorialCambiosPrecios(productoId?: number): HistorialCambioPrecio[] {
+    try {
+      const raw = localStorage.getItem('colmapp_historial_cambios_precios');
+      if (!raw) return [];
+      const list: HistorialCambioPrecio[] = JSON.parse(raw);
+      if (!Array.isArray(list)) return [];
+      const filtered = productoId !== undefined
+        ? list.filter((item) => Number(item.producto_id) === Number(productoId))
+        : list;
+
+      return filtered.map(item => {
+        const pAnt = Number(item.precio_anterior ?? item.precioAnterior ?? 0);
+        const pNuevo = Number(item.precio_nuevo ?? item.precioNuevo ?? 0);
+        const dif = pNuevo - pAnt;
+        const pct = pAnt > 0 ? (dif / pAnt) * 100 : 0;
+        return {
+          ...item,
+          productoNombre: item.productoNombre || item.producto_nombre,
+          usuarioNombre: item.usuarioNombre || item.usuario,
+          usuarioRol: item.usuarioRol || item.usuario_rol || 'Admin',
+          precioAnterior: pAnt,
+          precioNuevo: pNuevo,
+          costoAnterior: item.costoAnterior ?? item.costo_anterior,
+          costoNuevo: item.costoNuevo ?? item.costo_nuevo,
+          diferenciaPrecio: item.diferenciaPrecio ?? dif,
+          porcentajeVariacion: item.porcentajeVariacion ?? pct
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  public getHistorialPrecios(productoId?: number): ErpPriceHistoryEntry[] {
+    return this.getHistorialCambiosPrecios(productoId) as ErpPriceHistoryEntry[];
+  }
+
+  public registrarCambioPrecio(data: Omit<HistorialCambioPrecio, 'id' | 'fecha'>): HistorialCambioPrecio {
+    const activeAdmin = this.getActiveAdminUser();
+    const nuevo: HistorialCambioPrecio = {
+      id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'HP-' + Date.now(),
+      fecha: new Date().toISOString(),
+      ...data,
+      usuario: data.usuario || activeAdmin.nombre,
+      usuario_rol: data.usuario_rol || activeAdmin.rol || 'Admin',
+    };
+
+    try {
+      const actual = this.getHistorialCambiosPrecios();
+      actual.unshift(nuevo);
+      const recortado = actual.slice(0, 500);
+      localStorage.setItem('colmapp_historial_cambios_precios', JSON.stringify(recortado));
+    } catch (e) {
+      console.warn('Error guardando historial de cambio de precio:', e);
+    }
+
+    const difPrecio = nuevo.precio_nuevo - nuevo.precio_anterior;
+    const signo = difPrecio >= 0 ? '+' : '';
+    const detalleMsg = `Precio: RD$ ${nuevo.precio_anterior.toFixed(2)} ➔ RD$ ${nuevo.precio_nuevo.toFixed(2)} (${signo}${difPrecio.toFixed(2)})${nuevo.costo_nuevo !== undefined && nuevo.costo_anterior !== undefined ? ` | Costo: RD$ ${nuevo.costo_anterior.toFixed(2)} ➔ RD$ ${nuevo.costo_nuevo.toFixed(2)}` : ''} - ${nuevo.motivo}`;
+
+    this.registrarLog(
+      nuevo.usuario,
+      'Admin',
+      `Cambio de Precio: ${nuevo.producto_nombre}`,
+      detalleMsg
+    );
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmapp_historial_precios_updated', { detail: nuevo }));
+    }
+
+    return nuevo;
+  }
+
+  public registrarMovimientoInventario(input: MovimientoInventarioInput): MovimientoInventarioResult {
+    const storageKey = this.isDemoSession() ? 'mdr_pos_demo_products' : 'mdr_pos_real_products';
+    let productos: any[] = [];
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) productos = JSON.parse(raw);
+    } catch {}
+
+    const prodIndex = productos.findIndex((p: any) => Number(p.id) === Number(input.productoId));
+    const prod = prodIndex >= 0 ? productos[prodIndex] : null;
+
+    const productoNombre = prod?.nombre || `Producto #${input.productoId}`;
+    const stockAnterior = prod ? Number(prod.stock || 0) : 0;
+
+    // Consultar la propiedad 'unidad_venta' (y factor_venta/factor_compra)
+    const multiplicador = input.modoPresentacion !== false ? resolverMultiplicadorUnidad(prod) : 1;
+    // Si la unidad es 32 (caja) y el usuario ingresa 1, se convierte en 32 unidades
+    const unidadesEfectivas = Math.max(0, input.cantidad * multiplicador);
+
+    const tipoNorm = (input.tipo || 'entrada').toLowerCase();
+    let stockNuevo = stockAnterior;
+
+    if (tipoNorm === 'entrada' || tipoNorm === 'devolucion') {
+      stockNuevo = stockAnterior + unidadesEfectivas;
+    } else if (tipoNorm === 'salida' || tipoNorm === 'merma') {
+      stockNuevo = Math.max(0, stockAnterior - unidadesEfectivas);
+    } else if (tipoNorm === 'ajuste') {
+      stockNuevo = unidadesEfectivas;
+    } else {
+      stockNuevo = stockAnterior + unidadesEfectivas;
+    }
+
+    // Actualizar producto en almacenamiento local
+    if (prod && prodIndex >= 0) {
+      const precioAnterior = Number(prod.precio || 0);
+      const costoAnterior = Number(prod.costo || 0);
+
+      prod.stock = stockNuevo;
+      if (input.costoUnitario !== undefined && input.costoUnitario > 0) {
+        prod.costo = input.costoUnitario;
+        if (multiplicador > 1) {
+          prod.costo_bruto = input.costoUnitario * multiplicador;
+        }
+      }
+      if (input.precioUnitario !== undefined && input.precioUnitario > 0) {
+        prod.precio = input.precioUnitario;
+      }
+
+      productos[prodIndex] = prod;
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(productos));
+      } catch {}
+
+      // Si cambió el precio o el costo, registrarlo en el historial de cambios de precio
+      const precioNuevo = Number(prod.precio || 0);
+      const costoNuevo = Number(prod.costo || 0);
+      if ((input.precioUnitario !== undefined && precioNuevo !== precioAnterior) ||
+          (input.costoUnitario !== undefined && costoNuevo !== costoAnterior)) {
+        this.registrarCambioPrecio({
+          producto_id: prod.id,
+          producto_nombre: prod.nombre,
+          precio_anterior: precioAnterior,
+          precio_nuevo: precioNuevo,
+          costo_anterior: costoAnterior,
+          costo_nuevo: costoNuevo,
+          usuario: input.usuario || this.getActiveAdminUser().nombre,
+          motivo: `Movimiento de ${tipoNorm} (${unidadesEfectivas} unds)`
+        });
+      }
+
+      // Sincronizar en segundo plano con Supabase si no está en demo
+      if (!this.isDemoSession()) {
+        import('./supabaseSyncService').then((m) => {
+          m.supabaseSync.syncProductToSupabase(prod).catch(() => {});
+        }).catch(() => {});
+      }
+    }
+
+    // Registrar movimiento en el historial de movimientos de inventario (mdr_stock_movements_tsx)
+    const activeUser = input.usuario || this.getActiveAdminUser().nombre;
+    const movimientoLog = {
+      id: Date.now(),
+      tipo: tipoNorm,
+      producto_id: input.productoId,
+      producto_nombre: productoNombre,
+      cantidad_ingresada: input.cantidad,
+      multiplicador,
+      cantidad: unidadesEfectivas,
+      costo_unitario: input.costoUnitario || prod?.costo || 0,
+      precio_unitario: input.precioUnitario || prod?.precio || 0,
+      proveedor: input.proveedor,
+      factura_referencia: input.facturaReferencia,
+      notas: input.notas,
+      fecha: new Date().toISOString(),
+      stock_anterior: stockAnterior,
+      stock_nuevo: stockNuevo,
+      usuario: activeUser,
+    };
+
+    try {
+      const rawMovs = localStorage.getItem('mdr_stock_movements_tsx') || '[]';
+      const parsedMovs = JSON.parse(rawMovs);
+      parsedMovs.unshift(movimientoLog);
+      localStorage.setItem('mdr_stock_movements_tsx', JSON.stringify(parsedMovs.slice(0, 1000)));
+    } catch {}
+
+    // Auditoría general
+    this.registrarLog(
+      activeUser,
+      'Admin',
+      `Inventario (${tipoNorm.toUpperCase()})`,
+      `${productoNombre}: ${input.cantidad} ${multiplicador > 1 ? `caja(s)/paq (${multiplicador} unds) = ${unidadesEfectivas} unds` : 'unds'}. Stock: ${stockAnterior} ➔ ${stockNuevo}`
+    );
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmapp_pos_stock_updated', {
+        detail: {
+          productoId: input.productoId,
+          stockNuevo,
+          stockAnterior,
+          unidadesEfectivas
+        }
+      }));
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
+    return {
+      success: true,
+      productoId: input.productoId,
+      productoNombre,
+      tipo: tipoNorm,
+      cantidadIngresada: input.cantidad,
+      multiplicadorAplicado: multiplicador,
+      unidadesEfectivas,
+      stockAnterior,
+      stockNuevo,
+      costoUnitario: input.costoUnitario,
+      precioUnitario: input.precioUnitario,
+      mensaje: `Movimiento de ${tipoNorm} procesado exitosamente: ${unidadesEfectivas} unidades registradas.`
+    };
+  }
+}
+
+export interface ErpPriceHistoryEntry extends HistorialCambioPrecio {
+  productoNombre: string;
+  usuarioNombre: string;
+  precioAnterior: number;
+  precioNuevo: number;
+  diferenciaPrecio: number;
+  porcentajeVariacion: number;
+}
+
+export interface HistorialCambioPrecio {
+  id: string;
+  producto_id: number;
+  producto_nombre: string;
+  productoNombre?: string;
+  precio_anterior: number;
+  precioAnterior?: number;
+  precio_nuevo: number;
+  precioNuevo?: number;
+  costo_anterior?: number;
+  costoAnterior?: number;
+  costo_nuevo?: number;
+  costoNuevo?: number;
+  precio_mayorista_anterior?: number;
+  precio_mayorista_nuevo?: number;
+  usuario: string;
+  usuarioNombre?: string;
+  usuario_rol?: string;
+  usuarioRol?: string;
+  fecha: string;
+  motivo: string;
+  detalles?: string;
+  diferenciaPrecio?: number;
+  porcentajeVariacion?: number;
+}
+
+export interface MovimientoInventarioInput {
+  productoId: number;
+  tipo: 'entrada' | 'salida' | 'devolucion' | 'ajuste' | 'merma' | string;
+  cantidad: number;
+  costoUnitario?: number;
+  precioUnitario?: number;
+  proveedor?: string;
+  facturaReferencia?: string;
+  notas?: string;
+  usuario?: string;
+  modoPresentacion?: boolean;
+}
+
+export interface MovimientoInventarioResult {
+  success: boolean;
+  productoId: number;
+  productoNombre: string;
+  tipo: string;
+  cantidadIngresada: number;
+  multiplicadorAplicado: number;
+  unidadesEfectivas: number;
+  stockAnterior: number;
+  stockNuevo: number;
+  costoUnitario?: number;
+  precioUnitario?: number;
+  mensaje: string;
+}
+
+/**
+ * Extrae y resuelve el multiplicador numérico de empaque o unidad de venta de un producto.
+ * Si la unidad de venta es "32" o "32 (caja)" o "Caja de 32" o factor_venta es 32,
+ * devuelve 32 para que 1 caja = 32 unidades.
+ */
+export function resolverMultiplicadorUnidad(producto?: {
+  unidad_venta?: string | number;
+  factor_venta?: number;
+  factor_compra?: number;
+  unidad_compra?: string | number;
+} | null): number {
+  if (!producto) return 1;
+
+  // 1. factor_venta numérico directo
+  if (producto.factor_venta && Number(producto.factor_venta) > 1) {
+    return Number(producto.factor_venta);
+  }
+
+  // 2. unidad_venta (si es número o contiene un número como "32", "32 (caja)", "Caja de 32", "Caja (32)")
+  if (producto.unidad_venta !== undefined && producto.unidad_venta !== null) {
+    if (typeof producto.unidad_venta === 'number' && producto.unidad_venta > 0) {
+      return Number(producto.unidad_venta);
+    }
+    const str = String(producto.unidad_venta).trim();
+    const numDirecto = parseFloat(str);
+    if (!isNaN(numDirecto) && numDirecto > 1 && /^\d+(\.\d+)?$/.test(str)) {
+      return numDirecto;
+    }
+    const match = str.match(/\b(\d+(?:\.\d+)?)\b/);
+    if (match) {
+      const extraido = parseFloat(match[1]);
+      if (extraido > 1) return extraido;
+    }
+  }
+
+  // 3. factor_compra numérico si está configurado
+  if (producto.factor_compra && Number(producto.factor_compra) > 1) {
+    return Number(producto.factor_compra);
+  }
+
+  // 4. unidad_compra si contiene número (ej: "Caja de 24")
+  if (producto.unidad_compra !== undefined && producto.unidad_compra !== null) {
+    const strComp = String(producto.unidad_compra).trim();
+    const matchComp = strComp.match(/\b(\d+(?:\.\d+)?)\b/);
+    if (matchComp) {
+      const extraidoComp = parseFloat(matchComp[1]);
+      if (extraidoComp > 1) return extraidoComp;
+    }
+  }
+
+  return 1;
 }
 
 export const store = new StoreService();

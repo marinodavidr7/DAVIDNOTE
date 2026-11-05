@@ -14,9 +14,12 @@ import {
   Gauge,
   TrendingUp,
   ShieldAlert,
-  Info
+  Info,
+  FileText,
+  Check
 } from 'lucide-react';
 import { ClienteCalculado, Movimiento } from '../types';
+import { store } from '../services/storeService';
 import { formatoMoneda } from '../utils/paymentCycle';
 import {
   calcularAnalitica,
@@ -24,6 +27,13 @@ import {
   generarCsvAnalitica,
   NivelEsfuerzo
 } from '../utils/analitica';
+import { AnaliticaFlujoChart } from './analitica/AnaliticaFlujoChart';
+import { AnaliticaAgingDonut } from './analitica/AnaliticaAgingDonut';
+import { AnaliticaTopDeudoresBar } from './analitica/AnaliticaTopDeudoresBar';
+import { AnaliticaPatronSemanal } from './analitica/AnaliticaPatronSemanal';
+import { AnaliticaDistribucionCredito } from './analitica/AnaliticaDistribucionCredito';
+import { AnaliticaHorariosPico } from './analitica/AnaliticaHorariosPico';
+import { ReporteDeudaModal } from './ReporteDeudaModal';
 
 interface AdminAnaliticaViewProps {
   clientes: ClienteCalculado[];
@@ -62,6 +72,9 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
   vibrate
 }) => {
   const [exportado, setExportado] = useState(false);
+  const [isReporteModalOpen, setIsReporteModalOpen] = useState(false);
+  const [toastMsg, setToastMsg] = useState<{ id: string; title: string; message: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
+  const [filtroGraficos, setFiltroGraficos] = useState<'todos' | 'flujo' | 'mora' | 'deudores' | 'habitos'>('todos');
   const temporizadorExportado = useRef<number | null>(null);
   const analitica = useMemo(() => calcularAnalitica(clientes, historial), [clientes, historial]);
   const { cartera, aging, topRiesgo, semanas, recomendaciones, alertasDatos } = analitica;
@@ -115,14 +128,26 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
             <p className="text-[10px] text-blue-200 truncate">Deudores, pagos y morosidad</p>
           </div>
         </div>
-        <button
-          onClick={exportar}
-          className="w-10 h-10 rounded-xl bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer"
-          title="Exportar análisis a CSV"
-          aria-label="Exportar análisis a CSV"
-        >
-          <Download className="w-5 h-5 text-white" />
-        </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={() => { vibrate(10); setIsReporteModalOpen(true); }}
+            className="px-2.5 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white font-bold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+            title="Generar Reporte de Deuda Mensual"
+            aria-label="Generar Reporte de Deuda Mensual"
+          >
+            <FileText className="w-4 h-4 text-yellow-300" />
+            <span className="hidden xs:inline">Deuda</span>
+          </button>
+          <button
+            onClick={exportar}
+            className="w-10 h-10 rounded-xl bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer"
+            title="Exportar análisis a CSV"
+            aria-label="Exportar análisis a CSV"
+          >
+            <Download className="w-5 h-5 text-white" />
+          </button>
+        </div>
       </div>
 
       {/* HEADER ESCRITORIO (>= 1024px) */}
@@ -146,16 +171,58 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
             </p>
           </div>
         </div>
-        <button
-          onClick={exportar}
-          className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-2 shadow-xs transition active:scale-95 cursor-pointer"
-        >
-          <Download className="w-4 h-4" />
-          {exportado ? 'CSV descargado' : 'Exportar CSV'}
-        </button>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => { vibrate(10); setIsReporteModalOpen(true); }}
+            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-700 to-indigo-700 hover:from-blue-800 hover:to-indigo-800 text-white text-xs font-black flex items-center gap-2 shadow-sm transition active:scale-95 cursor-pointer"
+            title="Generar y descargar o compartir Reporte de Deuda Mensual en PDF o WhatsApp"
+          >
+            <FileText className="w-4 h-4 text-yellow-300" />
+            <span>Reporte de Deuda Mensual</span>
+          </button>
+          <button
+            onClick={exportar}
+            className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-2 transition active:scale-95 cursor-pointer border border-slate-200"
+          >
+            <Download className="w-4 h-4" />
+            {exportado ? 'CSV descargado' : 'Exportar CSV'}
+          </button>
+        </div>
       </div>
 
       <div className="w-full px-3 py-4 lg:px-6 xl:px-10 lg:py-6 pt-[calc(4.75rem+env(safe-area-inset-top))] lg:pt-6 space-y-5">
+        {/* TARJETA DESTACADA: REPORTE DE DEUDA MENSUAL */}
+        <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shrink-0 shadow-md shadow-blue-500/20">
+              <FileText className="w-6 h-6 text-yellow-300" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base sm:text-lg font-black text-white leading-tight">
+                  Reporte de Deuda Mensual
+                </h3>
+                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-blue-500/30 text-blue-300 border border-blue-400/30">
+                  PDF & WhatsApp
+                </span>
+              </div>
+              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                Descarga el informe oficial en PDF con desglose contable o comparte el resumen formateado por WhatsApp para cobros y seguimiento de cartera.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => { vibrate(15); setIsReporteModalOpen(true); }}
+            className="w-full md:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-black shadow-md shadow-blue-600/30 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer shrink-0"
+          >
+            <FileText className="w-4 h-4" />
+            <span>Generar Reporte</span>
+          </button>
+        </div>
         {sinDatos && (
           <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs text-center">
             <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3">
@@ -324,65 +391,75 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
-                {/* Antigüedad de la deuda */}
-                <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs">
-                  <h4 className="font-extrabold text-sm text-slate-900 mb-1">Antigüedad de la deuda</h4>
-                  <p className="text-[11px] text-slate-500 mb-4">Saldo pendiente según días de atraso del cliente</p>
-                  <div className="space-y-3">
-                    {aging.map(grupo => (
-                      <div key={grupo.clave}>
-                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 mb-1">
-                          <span>{grupo.etiqueta}</span>
-                          <span className="text-slate-900">
-                            {formatoMoneda(grupo.monto)}
-                            <span className="text-slate-400 font-medium"> · {grupo.clientes} cli.</span>
-                          </span>
-                        </div>
-                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${estiloAging[grupo.clave] || 'bg-slate-400'}`}
-                            style={{ width: `${Math.min(100, Math.max(grupo.monto > 0 ? 2 : 0, grupo.pct))}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+              {/* Selector interactivo de categoría de gráficos */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mt-6 mb-4 px-1">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                    <BarChart3 className="w-4 h-4 text-blue-600" />
+                    Panel de Gráficos del Negocio
+                  </h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Visualizaciones interactivas de liquidez, comportamiento comercial y deudores
+                  </p>
                 </div>
 
-                {/* Flujo semanal */}
-                <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs">
-                  <h4 className="font-extrabold text-sm text-slate-900 mb-1">Flujo de las últimas 8 semanas</h4>
-                  <p className="text-[11px] text-slate-500 mb-4">Barras rojas: fiados · verdes: abonos</p>
-                  <div
-                    className="flex items-end justify-between gap-1.5 h-32"
-                    role="img"
-                    aria-label={`Flujo semanal. ${semanas
-                      .map(
-                        semana =>
-                          `Semana del ${semana.etiqueta}: fiados ${formatoMoneda(semana.fiados)}, abonos ${formatoMoneda(semana.abonos)}`
-                      )
-                      .join('. ')}`}
-                  >
-                    {semanas.map(semana => (
-                      <div key={semana.etiqueta} aria-hidden="true" className="flex-1 flex flex-col items-center justify-end gap-1 h-full">
-                        <div className="w-full flex items-end justify-center gap-0.5 flex-1">
-                          <div
-                            className="w-1/2 max-w-[10px] bg-red-400 rounded-t-sm"
-                            style={{ height: `${Math.max(2, (semana.fiados / maxSemana) * 100)}%` }}
-                            title={`Fiados ${formatoMoneda(semana.fiados)}`}
-                          />
-                          <div
-                            className="w-1/2 max-w-[10px] bg-emerald-500 rounded-t-sm"
-                            style={{ height: `${Math.max(2, (semana.abonos / maxSemana) * 100)}%` }}
-                            title={`Abonos ${formatoMoneda(semana.abonos)}`}
-                          />
-                        </div>
-                        <span className="text-[9px] text-slate-400 whitespace-nowrap">{semana.etiqueta}</span>
-                      </div>
-                    ))}
-                  </div>
+                <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-2xl flex-wrap">
+                  {[
+                    { id: 'todos', label: 'Todos' },
+                    { id: 'flujo', label: 'Flujo & Caja' },
+                    { id: 'mora', label: 'Mora & Cartera' },
+                    { id: 'deudores', label: 'Top Deudores' },
+                    { id: 'habitos', label: 'Días & Horarios' }
+                  ].map(tab => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => { vibrate(10); setFiltroGraficos(tab.id as any); }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        filtroGraficos === tab.id
+                          ? 'bg-white text-slate-900 shadow-xs font-black'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
+              </div>
+
+              {/* Suite de Gráficos Interactivos */}
+              <div className="space-y-4">
+                {/* 1. Flujo de Caja y Antigüedad Donut */}
+                {(filtroGraficos === 'todos' || filtroGraficos === 'flujo' || filtroGraficos === 'mora') && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {(filtroGraficos === 'todos' || filtroGraficos === 'flujo') && (
+                      <AnaliticaFlujoChart semanas={semanas} cartera={cartera} />
+                    )}
+                    {(filtroGraficos === 'todos' || filtroGraficos === 'mora') && (
+                      <AnaliticaAgingDonut aging={aging} totalCartera={cartera.totalCartera} />
+                    )}
+                  </div>
+                )}
+
+                {/* 2. Top Deudores vs Límite y Estratificación de Crédito */}
+                {(filtroGraficos === 'todos' || filtroGraficos === 'deudores' || filtroGraficos === 'mora') && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {(filtroGraficos === 'todos' || filtroGraficos === 'deudores') && (
+                      <AnaliticaTopDeudoresBar clientes={clientes} />
+                    )}
+                    {(filtroGraficos === 'todos' || filtroGraficos === 'mora' || filtroGraficos === 'deudores') && (
+                      <AnaliticaDistribucionCredito clientes={clientes} />
+                    )}
+                  </div>
+                )}
+
+                {/* 3. Patrón Semanal (Días) y Horarios Pico */}
+                {(filtroGraficos === 'todos' || filtroGraficos === 'habitos') && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <AnaliticaPatronSemanal historial={historial} />
+                    <AnaliticaHorariosPico historial={historial} />
+                  </div>
+                )}
               </div>
             </section>
 
@@ -550,6 +627,33 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
           </>
         )}
       </div>
+
+      {/* Modal Reporte de Deuda Mensual */}
+      <ReporteDeudaModal
+        isOpen={isReporteModalOpen}
+        onClose={() => setIsReporteModalOpen(false)}
+        clientes={clientes}
+        historial={historial}
+        datosColmado={store.getDatosColmado()}
+        vibrate={vibrate}
+        showToast={(titulo, msj, tipo) => {
+          vibrate(10);
+          setToastMsg({ id: Math.random().toString(), title: titulo, message: msj, type: tipo || 'info' });
+          setTimeout(() => setToastMsg(null), 3500);
+        }}
+      />
+
+      {/* Floating Toast Notification */}
+      {toastMsg && (
+        <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs font-bold border border-slate-700 animate-in slide-in-from-bottom-3 duration-200">
+          <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+          <div>
+            <div className="text-white">{toastMsg.title}</div>
+            {toastMsg.message && <div className="text-[10px] text-slate-300 font-normal">{toastMsg.message}</div>}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+

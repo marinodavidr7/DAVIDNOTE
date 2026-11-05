@@ -1,7 +1,8 @@
-import { supabase, testSupabaseConnection, SupabaseConnectionStatus } from '../lib/supabaseClient';
+import { supabase, testSupabaseConnection, SupabaseConnectionStatus, isSupabaseConfigured } from '../lib/supabaseClient';
 import { store, DEMO_CLIENT_PHONES } from './storeService';
 import { Cliente, CuentaCliente, IdentificadorCliente, Movimiento, Autorizado, DatosColmado, Usuario, RolUsuario, generarNumeroCuentaCliente } from '../types';
 import { timeSyncService } from './timeSyncService';
+import { inventoryService, EntradaInventarioInput, EntradaInventarioResult } from './inventoryService';
 
 const normalizarComparacion = (valor?: string | null) =>
   (valor || '')
@@ -32,6 +33,93 @@ export interface SyncResult {
 export class SupabaseSyncService {
   private lastCheckStatus: SupabaseConnectionStatus | null = null;
   private isSyncing = false;
+  private offlineMovQueue: Array<{
+    mov: Movimiento;
+    telefono?: string;
+    numeroCuenta?: string;
+    nuevoSaldo?: number;
+    timestamp: string;
+  }> = [];
+
+  constructor() {
+    this.loadOfflineQueue();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => {
+        void this.flushOfflineQueue();
+      });
+    }
+  }
+
+  private loadOfflineQueue() {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('colmado_supabase_offline_movs') : null;
+      this.offlineMovQueue = raw ? JSON.parse(raw) : [];
+    } catch {
+      this.offlineMovQueue = [];
+    }
+  }
+
+  private saveOfflineQueue() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('colmado_supabase_offline_movs', JSON.stringify(this.offlineMovQueue));
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('colmado_supabase_queue_changed', { detail: { count: this.offlineMovQueue.length } }));
+      }
+    } catch (e) {
+      console.warn('Error guardando cola offline de Supabase:', e);
+    }
+  }
+
+  public getPendingMovimientoUuids(): string[] {
+    return this.offlineMovQueue.map(item => item.mov.uuid).filter(Boolean) as string[];
+  }
+
+  public getPendingOfflineCount(): number {
+    return this.offlineMovQueue.length;
+  }
+
+  public enqueueMovimiento(mov: Movimiento, telefono?: string, numeroCuenta?: string, nuevoSaldo?: number) {
+    if (store.isDemoSession()) return;
+    const exists = this.offlineMovQueue.some(item => (item.mov.uuid && item.mov.uuid === mov.uuid) || (item.mov.idMov && item.mov.idMov === mov.idMov));
+    if (!exists) {
+      this.offlineMovQueue.push({
+        mov,
+        telefono,
+        numeroCuenta,
+        nuevoSaldo,
+        timestamp: timeSyncService.nowIso()
+      });
+      this.saveOfflineQueue();
+    }
+  }
+
+  public async flushOfflineQueue(): Promise<{ processed: number; failed: number }> {
+    if (!isSupabaseConfigured || this.offlineMovQueue.length === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return { processed: 0, failed: 0 };
+    }
+    const queueToProcess = [...this.offlineMovQueue];
+    const remaining: typeof this.offlineMovQueue = [];
+    let processed = 0;
+
+    for (const item of queueToProcess) {
+      try {
+        const ok = await this.directSyncMovimiento(item.mov, item.telefono, item.numeroCuenta, item.nuevoSaldo);
+        if (ok) {
+          processed++;
+        } else {
+          remaining.push(item);
+        }
+      } catch {
+        remaining.push(item);
+      }
+    }
+
+    this.offlineMovQueue = remaining;
+    this.saveOfflineQueue();
+    return { processed, failed: remaining.length };
+  }
 
   public async getStatus(): Promise<SupabaseConnectionStatus> {
     const status = await testSupabaseConnection();
@@ -319,6 +407,9 @@ export class SupabaseSyncService {
    * a la base de datos de Supabase.
    */
   public async uploadLocalDataToSupabase(): Promise<SyncResult> {
+    if (!isSupabaseConfigured) {
+      return { success: false, message: 'Supabase no está configurado (VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY no definidos). Los datos se mantienen en almacenamiento local seguro.' };
+    }
     if (store.isDemoSession()) {
       return { success: false, message: 'La sincronización no está disponible en modo demo.' };
     }
@@ -331,6 +422,7 @@ export class SupabaseSyncService {
       clientesSubidos: 0,
       movimientosSubidos: 0,
       autorizadosSubidos: 0,
+      productosSubidos: 0,
       datosColmadoActualizados: false,
       errores: [] as string[]
     };
@@ -526,15 +618,32 @@ export class SupabaseSyncService {
         }
       }
 
+      // 4. Subir Catálogo de Productos
+      try {
+        const rawProds = localStorage.getItem('mdr_pos_real_products');
+        if (rawProds) {
+          const prodsParsed = JSON.parse(rawProds);
+          if (Array.isArray(prodsParsed) && prodsParsed.length > 0) {
+            const resProd = await this.syncAllProductsToSupabase(prodsParsed);
+            detalles.productosSubidos = resProd.count;
+            if (resProd.error) {
+              detalles.errores.push(`Productos: ${resProd.error}`);
+            }
+          }
+        }
+      } catch (errProd: any) {
+        detalles.errores.push(`Error al leer productos locales: ${errProd?.message || errProd}`);
+      }
+
       const hasErrors = detalles.errores.length > 0;
       if (detalles.clientesSubidos > 0) {
         store.marcarBaseSincronizada();
       }
       return {
-        success: !hasErrors || detalles.clientesSubidos > 0,
+        success: !hasErrors || detalles.clientesSubidos > 0 || detalles.productosSubidos > 0,
         message: hasErrors
-          ? `Sincronización parcial: ${detalles.clientesSubidos} clientes, ${detalles.movimientosSubidos} movimientos. Hubo algunos avisos.`
-          : `¡Sincronización completada! ${detalles.clientesSubidos} clientes y ${detalles.movimientosSubidos} movimientos cargados a Supabase.`,
+          ? `Sincronización parcial: ${detalles.clientesSubidos} clientes, ${detalles.movimientosSubidos} movimientos, ${detalles.productosSubidos} productos. Hubo algunos avisos.`
+          : `¡Sincronización completada! ${detalles.clientesSubidos} clientes, ${detalles.movimientosSubidos} movimientos y ${detalles.productosSubidos} productos cargados a Supabase.`,
         detalles
       };
     } catch (err: any) {
@@ -552,7 +661,7 @@ export class SupabaseSyncService {
    * Elimina un cliente y sus registros asociados de la base de datos de Supabase.
    */
   public async deleteClienteFromSupabase(cliente: { id?: number; telefono?: string; numeroCuenta?: string; nombre?: string }): Promise<boolean> {
-    if (store.isDemoSession()) return false;
+    if (!isSupabaseConfigured || store.isDemoSession()) return false;
     try {
       if (!cliente.telefono && !cliente.numeroCuenta && !cliente.id) return false;
 
@@ -609,7 +718,7 @@ export class SupabaseSyncService {
     autorizados?: { nombre: string; parentesco: string; telefono?: string; bloqueado?: boolean }[],
     pin?: string
   ): Promise<boolean> {
-    if (store.isDemoSession()) return false;
+    if (!isSupabaseConfigured || store.isDemoSession()) return false;
     try {
       if (!cliente.telefono) return false;
       const cleanPin = String(pin || '').trim();
@@ -702,7 +811,7 @@ export class SupabaseSyncService {
     pin: string,
     pinActual?: string
   ): Promise<boolean> {
-    if (store.isDemoSession()) return false;
+    if (!isSupabaseConfigured || store.isDemoSession()) return false;
     try {
       const cleanPin = String(pin || '').trim();
       if (!/^\d{4}$/.test(cleanPin)) return false;
@@ -769,7 +878,7 @@ export class SupabaseSyncService {
    * Guarda los datos del colmado en Supabase (tabla singleton id=1).
    */
   public async syncDatosColmadoToSupabase(datos: DatosColmado): Promise<boolean> {
-    if (store.isDemoSession()) return false;
+    if (!isSupabaseConfigured || store.isDemoSession()) return false;
     try {
       const { error } = await supabase
         .from('datos_colmado')
@@ -800,7 +909,7 @@ export class SupabaseSyncService {
    * Elimina un autorizado en Supabase (por cliente + nombre).
    */
   public async deleteAutorizadoFromSupabase(clienteTelefono: string, nombre: string): Promise<boolean> {
-    if (store.isDemoSession()) return false;
+    if (!isSupabaseConfigured || store.isDemoSession()) return false;
     try {
       const cleanTel = clienteTelefono.replace(/[^0-9]/g, '');
       if (!cleanTel || !nombre.trim()) return false;
@@ -835,7 +944,37 @@ export class SupabaseSyncService {
     clienteNumeroCuenta?: string,
     nuevoSaldo?: number
   ): Promise<boolean> {
-    if (store.isDemoSession()) return false;
+    if (!isSupabaseConfigured || store.isDemoSession()) return false;
+
+    // Si no hay red, encolar inmediatamente
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.enqueueMovimiento(mov, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+      return false;
+    }
+
+    try {
+      const ok = await this.directSyncMovimiento(mov, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+      if (!ok) {
+        this.enqueueMovimiento(mov, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+      }
+      return ok;
+    } catch {
+      this.enqueueMovimiento(mov, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+      return false;
+    }
+  }
+
+  /**
+   * Envía directamente un movimiento a Supabase utilizando UUID para idempotencia.
+   * Respeta el trigger de base de datos `aplicar_saldo_movimiento` para no desfasar el saldo.
+   */
+  public async directSyncMovimiento(
+    mov: Movimiento,
+    clienteTelefono?: string,
+    clienteNumeroCuenta?: string,
+    _nuevoSaldoIgnorado?: number
+  ): Promise<boolean> {
+    if (!isSupabaseConfigured) return false;
     try {
       const filterConditions: string[] = [];
       if (clienteTelefono) {
@@ -865,34 +1004,36 @@ export class SupabaseSyncService {
         }
       }
 
-      // 2. Insertar el movimiento
-      await supabase
+      // 2. Insertar el movimiento de forma idempotente con UUID
+      const movPayload: Record<string, any> = {
+        cliente_id: existing.id,
+        autorizado_id: autorizadoId,
+        tipo: mov.tipo === 'Fiado' ? 'Fiado' : 'Abono',
+        monto: mov.monto,
+        fecha_hora: mov.fechaHora || timeSyncService.nowIso(),
+        observaciones: mov.observaciones || null,
+        pagado: mov.pagado || false,
+        monto_pagado: mov.montoPagado || 0,
+        saldo_pendiente: mov.saldoPendiente !== undefined ? mov.saldoPendiente : mov.monto
+      };
+
+      if (mov.uuid && mov.uuid.length === 36) {
+        movPayload.id = mov.uuid;
+      }
+
+      const { error: insErr } = await supabase
         .from('movimientos')
-        .insert({
-          cliente_id: existing.id,
-          autorizado_id: autorizadoId,
-          tipo: mov.tipo === 'Fiado' ? 'Fiado' : 'Abono',
-          monto: mov.monto,
-          fecha_hora: mov.fechaHora || timeSyncService.nowIso(),
-          observaciones: mov.observaciones || null,
-          pagado: mov.pagado || false,
-          monto_pagado: mov.montoPagado || 0,
-          saldo_pendiente: mov.saldoPendiente !== undefined ? mov.saldoPendiente : mov.monto
-        });
+        .upsert(movPayload, { onConflict: 'id' });
 
-      // 3. Actualizar el saldo en Supabase si se provee o calcularlo
-      const saldoFinal = nuevoSaldo !== undefined ? nuevoSaldo : (
-        mov.tipo === 'Fiado' ? (existing.saldo || 0) + mov.monto : Math.max(0, (existing.saldo || 0) - mov.monto)
-      );
+      if (insErr) {
+        console.warn('Error insertando movimiento en Supabase:', insErr.message);
+        return false;
+      }
 
-      await supabase
-        .from('clientes')
-        .update({ saldo: saldoFinal })
-        .eq('id', existing.id);
-
+      // El trigger oficial en Postgres `aplicar_saldo_movimiento` actualiza el balance atómicamente.
       return true;
     } catch (e) {
-      console.warn('Error sincronizando movimiento a Supabase:', e);
+      console.warn('Error en directSyncMovimiento a Supabase:', e);
       return false;
     }
   }
@@ -901,6 +1042,9 @@ export class SupabaseSyncService {
    * Descarga los datos remotos de Supabase e inicializa/actualiza la tienda local.
    */
   public async pullDataFromSupabase(): Promise<SyncResult> {
+    if (!isSupabaseConfigured) {
+      return { success: false, message: 'Supabase no está configurado (VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY ausentes).' };
+    }
     if (store.isDemoSession()) {
       return { success: false, message: 'La sincronización no está disponible en modo demo.' };
     }
@@ -1111,6 +1255,7 @@ export class SupabaseSyncService {
 
         return {
           id: numId,
+          uuid: c.id,
           nombre: c.nombre,
           apodo: c.apodo || undefined,
           telefono: c.telefono,
@@ -1168,6 +1313,11 @@ export class SupabaseSyncService {
 
       const mappedMovimientos: Movimiento[] = [];
       for (const [index, movimiento] of (dbMovimientos || []).entries()) {
+        // Ignorar movimientos fantasma de ajustes antiguos
+        if (movimiento.observaciones === 'Ajuste desarrollador') {
+          continue;
+        }
+
         const numClientId = uuidToNumId.get(movimiento.cliente_id);
         if (!numClientId) continue;
 
@@ -1195,7 +1345,9 @@ export class SupabaseSyncService {
           saldoPendiente: Number(movimiento.saldo_pendiente) || 0,
           nombreCliente: clienteNom,
           autorizadoNombre: esFiado ? (autorizado?.nombre || clienteNom) : 'Colmado',
-          autorizadoParentesco: esFiado ? (autorizado?.parentesco || 'Titular') : '-'
+          autorizadoParentesco: esFiado ? (autorizado?.parentesco || 'Titular') : '-',
+          uuid: movimiento.id,
+          codigo: movimiento.codigo
         });
       }
 
@@ -1208,7 +1360,7 @@ export class SupabaseSyncService {
           uuid: u.id,
           nombre: u.nombre,
           email: u.email,
-          password: u.password_hash || '1234',
+          password: '',
           rol: isSuperDev ? ('Desarrollador' as RolUsuario) : ((u.rol || 'Cajero') as RolUsuario),
           activo: u.activo !== false,
           cargo: isSuperDev
@@ -1242,6 +1394,502 @@ export class SupabaseSyncService {
     } catch (err: any) {
       return { success: false, message: err?.message || 'Error al conectar con Supabase' };
     }
+  }
+
+  /**
+   * Ajusta el saldo de un cliente en Supabase respetando el trigger de saldo (SECURITY DEFINER).
+   * delta > 0: aumenta la deuda del cliente.
+   * delta < 0: reduce la deuda del cliente.
+   */
+  public async adjustRemoteClienteSaldo(
+    clienteIdRemoto: string,
+    delta: number,
+    nuevoSaldoExacto?: number
+  ): Promise<boolean> {
+    try {
+      let saldoFinal: number;
+      if (typeof nuevoSaldoExacto === 'number' && !isNaN(nuevoSaldoExacto)) {
+        saldoFinal = Math.max(0, Math.round(nuevoSaldoExacto * 100) / 100);
+      } else {
+        if (Math.abs(delta) < 0.01) return true;
+        const { data: cli, error: cliErr } = await supabase
+          .from('clientes')
+          .select('id, saldo')
+          .eq('id', clienteIdRemoto)
+          .maybeSingle();
+
+        if (cliErr || !cli) {
+          console.warn('No se encontró el cliente remoto para ajustar saldo:', cliErr?.message);
+          return false;
+        }
+        saldoFinal = Math.max(0, Math.round(((Number(cli.saldo) || 0) + delta) * 100) / 100);
+      }
+
+      const { error: updErr } = await supabase
+        .from('clientes')
+        .update({ saldo: saldoFinal })
+        .eq('id', clienteIdRemoto);
+
+      if (updErr) {
+        console.warn('Error actualizando saldo de cliente en Supabase:', updErr.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Error ajustando saldo remoto:', e);
+      return false;
+    }
+  }
+
+  /**
+   * Creación manual / retroactiva de un movimiento en Supabase por el Desarrollador.
+   */
+  public async developerSyncCrearMovimiento(
+    mov: Movimiento,
+    clienteTelefono?: string,
+    clienteNumeroCuenta?: string
+  ): Promise<{ success: boolean; uuid?: string; codigo?: string; error?: string }> {
+    try {
+      const filterConditions: string[] = [];
+      if (clienteTelefono) {
+        const cleanTel = clienteTelefono.replace(/[^0-9]/g, '');
+        if (cleanTel) filterConditions.push(`telefono.eq.${cleanTel}`);
+      }
+      if (clienteNumeroCuenta) {
+        filterConditions.push(`numero_cuenta.eq.${clienteNumeroCuenta}`);
+      }
+
+      if (filterConditions.length === 0) {
+        return { success: false, error: 'Identificador de cliente no proporcionado' };
+      }
+
+      const { data: existing } = await supabase
+        .from('clientes')
+        .select('id, saldo')
+        .or(filterConditions.join(','))
+        .maybeSingle();
+
+      if (!existing?.id) {
+        return { success: false, error: 'Cliente no encontrado en Supabase' };
+      }
+
+      let autorizadoId: string | null = null;
+      if (mov.tipo === 'Fiado') {
+        const autLocal = this.resolveAutorizadoLocal(mov.idCliente, mov.idAutorizado, mov.autorizadoNombre);
+        if (autLocal) {
+          autorizadoId = await this.ensureAutorizadoRemoto(existing.id, autLocal);
+        }
+      }
+
+      const saldoPendienteFinal = mov.saldoPendiente !== undefined 
+        ? mov.saldoPendiente 
+        : (mov.pagado ? 0 : mov.monto);
+      const montoPagadoFinal = mov.montoPagado !== undefined 
+        ? mov.montoPagado 
+        : (mov.pagado ? mov.monto : 0);
+
+      const movPayload: Record<string, any> = {
+        cliente_id: existing.id,
+        autorizado_id: autorizadoId,
+        tipo: mov.tipo === 'Fiado' ? 'Fiado' : 'Abono',
+        monto: mov.monto,
+        fecha_hora: mov.fechaHora || timeSyncService.nowIso(),
+        observaciones: mov.observaciones || null,
+        pagado: !!mov.pagado,
+        monto_pagado: montoPagadoFinal,
+        saldo_pendiente: saldoPendienteFinal
+      };
+
+      if (mov.uuid && mov.uuid.length === 36) {
+        movPayload.id = mov.uuid;
+      }
+
+      const { data: inserted, error: insErr } = await supabase
+        .from('movimientos')
+        .insert(movPayload)
+        .select('id, codigo')
+        .single();
+
+      if (insErr) {
+        return { success: false, error: insErr.message };
+      }
+
+      // Si se creó un Fiado marcado como ya pagado, revertir el cargo al saldo del cliente directamente
+      if (mov.tipo === 'Fiado' && mov.pagado) {
+        await this.adjustRemoteClienteSaldo(existing.id, -mov.monto);
+      }
+
+      return { success: true, uuid: inserted?.id, codigo: inserted?.codigo };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Error al crear movimiento remoto' };
+    }
+  }
+
+  /**
+   * Edición directa de cualquier campo y estado de un movimiento en Supabase por el Desarrollador.
+   */
+  public async developerSyncEditarMovimiento(
+    movUuidOrCodigo: string,
+    cambios: {
+      monto?: number;
+      fechaHora?: string;
+      observaciones?: string;
+      pagado?: boolean;
+      montoPagado?: number;
+      saldoPendiente?: number;
+    },
+    deltaSaldoCliente?: number,
+    clienteIdRemoto?: string,
+    nuevoSaldoExactoCliente?: number
+  ): Promise<boolean> {
+    try {
+      const updateData: Record<string, any> = {};
+      if (cambios.monto !== undefined) updateData.monto = cambios.monto;
+      if (cambios.fechaHora !== undefined) updateData.fecha_hora = cambios.fechaHora;
+      if (cambios.observaciones !== undefined) updateData.observaciones = cambios.observaciones || null;
+      if (cambios.pagado !== undefined) updateData.pagado = cambios.pagado;
+      if (cambios.montoPagado !== undefined) updateData.monto_pagado = cambios.montoPagado;
+      if (cambios.saldoPendiente !== undefined) updateData.saldo_pendiente = cambios.saldoPendiente;
+
+      let querySelect = supabase.from('movimientos').select('id, cliente_id');
+      if (movUuidOrCodigo.includes('-') && movUuidOrCodigo.length > 20) {
+        querySelect = querySelect.eq('id', movUuidOrCodigo);
+      } else {
+        querySelect = querySelect.eq('codigo', movUuidOrCodigo);
+      }
+      const { data: existing } = await querySelect.maybeSingle();
+
+      const targetId = existing?.id || (movUuidOrCodigo.includes('-') && movUuidOrCodigo.length > 20 ? movUuidOrCodigo : undefined);
+
+      let query = supabase.from('movimientos').update(updateData);
+      if (targetId) {
+        query = query.eq('id', targetId);
+      } else {
+        query = query.eq('codigo', movUuidOrCodigo);
+      }
+
+      const { data: updated, error } = await query.select('id, cliente_id').maybeSingle();
+      if (error) {
+        console.warn('Error al editar movimiento en Supabase:', error.message);
+        return false;
+      }
+
+      const targetClienteId = clienteIdRemoto || existing?.cliente_id || updated?.cliente_id;
+      if (targetClienteId) {
+        await this.adjustRemoteClienteSaldo(targetClienteId, deltaSaldoCliente || 0, nuevoSaldoExactoCliente);
+      }
+
+      return true;
+    } catch (e) {
+      console.warn('Error en developerSyncEditarMovimiento:', e);
+      return false;
+    }
+  }
+
+  /**
+   * Eliminación directa de un movimiento en Supabase por el Desarrollador.
+   * Elimina el movimiento de forma limpia y ajusta el saldo del cliente directamente
+   * sin generar movimientos ficticios de Abono.
+   */
+  public async developerSyncEliminarMovimiento(
+    movUuidOrCodigo: string,
+    deltaSaldoCliente?: number,
+    clienteIdRemoto?: string,
+    nuevoSaldoExactoCliente?: number
+  ): Promise<boolean> {
+    try {
+      let querySelect = supabase.from('movimientos').select('id, cliente_id, monto, tipo');
+      if (movUuidOrCodigo.includes('-') && movUuidOrCodigo.length > 20) {
+        querySelect = querySelect.eq('id', movUuidOrCodigo);
+      } else {
+        querySelect = querySelect.eq('codigo', movUuidOrCodigo);
+      }
+
+      const { data: existing } = await querySelect.maybeSingle();
+
+      let queryDel = supabase.from('movimientos').delete();
+      if (existing?.id) {
+        queryDel = queryDel.eq('id', existing.id);
+      } else if (movUuidOrCodigo.includes('-') && movUuidOrCodigo.length > 20) {
+        queryDel = queryDel.eq('id', movUuidOrCodigo);
+      } else {
+        queryDel = queryDel.eq('codigo', movUuidOrCodigo);
+      }
+
+      const { error } = await queryDel;
+      if (error) {
+        console.warn('Error al eliminar movimiento en Supabase:', error.message);
+        return false;
+      }
+
+      const targetClienteId = clienteIdRemoto || existing?.cliente_id;
+      if (targetClienteId) {
+        await this.adjustRemoteClienteSaldo(targetClienteId, deltaSaldoCliente || 0, nuevoSaldoExactoCliente);
+      }
+
+      return true;
+    } catch (e) {
+      console.warn('Error en developerSyncEliminarMovimiento:', e);
+      return false;
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // SINCRONIZACIÓN DE ERP, PRODUCTOS, VENTAS Y GASTOS OPERATIVOS
+  // ══════════════════════════════════════════════════════════════════════════
+
+  public async syncProductToSupabase(p: any): Promise<boolean> {
+    try {
+      let descFinal = p.descripcion || '';
+      const metaObj: Record<string, any> = {};
+      if (p.factor_compra !== undefined) metaObj.fc = Number(p.factor_compra);
+      if (p.unidad_compra) metaObj.uc = p.unidad_compra;
+      if (p.factor_venta !== undefined) metaObj.fv = Number(p.factor_venta);
+      if (p.unidad_venta) metaObj.uv = p.unidad_venta;
+      if (p.costo_bruto !== undefined) metaObj.cb = Number(p.costo_bruto);
+
+      descFinal = descFinal.replace(/\[META:\{.*?\}\]/g, '').trim();
+      if (Object.keys(metaObj).length > 0) {
+        descFinal = (descFinal ? descFinal + ' ' : '') + `[META:${JSON.stringify(metaObj)}]`;
+      }
+
+      const { error } = await supabase.from('productos').upsert({
+        id: p.id,
+        codigo_barras: p.codigo_barras || null,
+        nombre: p.nombre,
+        descripcion: descFinal || null,
+        departamento: p.departamento || 'General',
+        categoria: p.categoria || 'General',
+        subcategoria: p.subcategoria || null,
+        marca: p.marca || null,
+        precio: Number(p.precio) || 0,
+        precio_mayorista: Number(p.precio_mayorista) || 0,
+        costo: Number(p.costo) || 0,
+        stock: Number(p.stock) || 0,
+        stock_minimo: Number(p.stock_minimo) || 5,
+        stock_maximo: Number(p.stock_maximo) || 50,
+        ubicacion: p.ubicacion || null,
+        unidad_medida: p.unidad_medida || 'Unidad',
+        usa_envase: !!p.usa_envase,
+        imagen: p.imagen || null,
+        estado: p.estado || 'Activo',
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+
+      if (error) {
+        console.error('[SupabaseSync] Error al sincronizar producto individual:', error);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.error('[SupabaseSync] Excepción al sincronizar producto individual:', err);
+      return false;
+    }
+  }
+
+  public async syncAllProductsToSupabase(products: any[]): Promise<{ success: boolean; count: number; error?: string }> {
+    try {
+      if (!products || products.length === 0) return { success: true, count: 0 };
+      const rows = products.map((p) => {
+        let descFinal = p.descripcion || '';
+        const metaObj: Record<string, any> = {};
+        if (p.factor_compra !== undefined) metaObj.fc = Number(p.factor_compra);
+        if (p.unidad_compra) metaObj.uc = p.unidad_compra;
+        if (p.factor_venta !== undefined) metaObj.fv = Number(p.factor_venta);
+        if (p.unidad_venta) metaObj.uv = p.unidad_venta;
+        if (p.costo_bruto !== undefined) metaObj.cb = Number(p.costo_bruto);
+
+        descFinal = descFinal.replace(/\[META:\{.*?\}\]/g, '').trim();
+        if (Object.keys(metaObj).length > 0) {
+          descFinal = (descFinal ? descFinal + ' ' : '') + `[META:${JSON.stringify(metaObj)}]`;
+        }
+
+        return {
+          id: p.id,
+          codigo_barras: p.codigo_barras || null,
+          nombre: p.nombre,
+          descripcion: descFinal || null,
+          departamento: p.departamento || 'General',
+          categoria: p.categoria || 'General',
+          subcategoria: p.subcategoria || null,
+          marca: p.marca || null,
+          precio: Number(p.precio) || 0,
+          precio_mayorista: Number(p.precio_mayorista) || 0,
+          costo: Number(p.costo) || 0,
+          stock: Number(p.stock) || 0,
+          stock_minimo: Number(p.stock_minimo) || 5,
+          stock_maximo: Number(p.stock_maximo) || 50,
+          ubicacion: p.ubicacion || null,
+          unidad_medida: p.unidad_medida || 'Unidad',
+          usa_envase: !!p.usa_envase,
+          imagen: p.imagen || null,
+          estado: p.estado || 'Activo',
+          updated_at: new Date().toISOString()
+        };
+      });
+      const { error } = await supabase.from('productos').upsert(rows, { onConflict: 'id' });
+      if (error) {
+        console.error('[SupabaseSync] Error al sincronizar catálogo completo de productos:', error);
+        return { success: false, count: 0, error: error.message };
+      }
+      return { success: true, count: rows.length };
+    } catch (err: any) {
+      console.error('[SupabaseSync] Excepción al sincronizar catálogo completo de productos:', err);
+      return { success: false, count: 0, error: err?.message || 'Error de conexión' };
+    }
+  }
+
+  public async fetchProductosFromSupabase(): Promise<any[] | null> {
+    try {
+      const { data, error } = await supabase.from('productos').select('*').order('id', { ascending: true });
+      if (error) {
+        console.warn('Error al consultar productos de Supabase:', error);
+        return null;
+      }
+      if (!data) return [];
+      const parsed = data.map((item: any) => {
+        let desc = item.descripcion || '';
+        let factor_compra = 1;
+        let unidad_compra = 'Unidad';
+        let factor_venta = 1;
+        let unidad_venta = 'Unidad';
+        let costo_bruto = item.costo || 0;
+
+        const match = desc.match(/\[META:(\{.*?\})\]/);
+        if (match) {
+          try {
+            const m = JSON.parse(match[1]);
+            if (m.fc !== undefined) factor_compra = Number(m.fc);
+            if (m.uc) unidad_compra = m.uc;
+            if (m.fv !== undefined) factor_venta = Number(m.fv);
+            if (m.uv) unidad_venta = m.uv;
+            if (m.cb !== undefined) costo_bruto = Number(m.cb);
+            desc = desc.replace(match[0], '').trim();
+          } catch {}
+        }
+        return {
+          ...item,
+          descripcion: desc,
+          factor_compra,
+          unidad_compra,
+          factor_venta,
+          unidad_venta,
+          costo_bruto,
+        };
+      });
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  public async deleteProductFromSupabase(id: number): Promise<boolean> {
+    try {
+      const { error } = await supabase.from('productos').delete().eq('id', id);
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  public async syncVentaToSupabase(venta: any): Promise<boolean> {
+    try {
+      const { error } = await supabase.from('ventas').upsert({
+        id: Number(venta.id) || Date.now(),
+        numero_ticket: String(venta.numero_ticket),
+        fecha: venta.fecha || new Date().toISOString(),
+        cliente_id: null,
+        cliente_nombre: venta.cliente_nombre || 'Consumidor Final',
+        metodo_pago: venta.metodo_pago || 'Efectivo',
+        subtotal: Number(venta.subtotal) || 0,
+        impuesto: Number(venta.impuesto) || 0,
+        descuento: Number(venta.descuento) || 0,
+        total: Number(venta.total) || 0,
+        monto_recibido: Number(venta.monto_recibido) || 0,
+        cambio: Number(venta.cambio) || 0,
+        items: venta.items || [],
+      }, { onConflict: 'numero_ticket' });
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  public async fetchVentasFromSupabase(): Promise<any[] | null> {
+    try {
+      const { data, error } = await supabase.from('ventas').select('*').order('fecha', { ascending: false });
+      if (error || !data || data.length === 0) return null;
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  public async syncGastoOperativoToSupabase(gasto: any): Promise<boolean> {
+    try {
+      const { error } = await supabase.from('gastos_operativos').upsert({
+        id: gasto.id,
+        fecha: gasto.fecha,
+        categoria: gasto.categoria,
+        concepto: gasto.concepto,
+        monto: Number(gasto.monto) || 0,
+        metodo_pago: gasto.metodoPago || gasto.metodo_pago || 'Efectivo',
+      }, { onConflict: 'id' });
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  public async deleteGastoOperativoFromSupabase(id: string): Promise<boolean> {
+    try {
+      const { error } = await supabase.from('gastos_operativos').delete().eq('id', id);
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  public async syncAllGastosOperativosToSupabase(gastos: any[]): Promise<boolean> {
+    try {
+      if (!gastos || gastos.length === 0) return true;
+      const rows = gastos.map((g) => ({
+        id: g.id,
+        fecha: g.fecha,
+        categoria: g.categoria,
+        concepto: g.concepto,
+        monto: Number(g.monto) || 0,
+        metodo_pago: g.metodoPago || g.metodo_pago || 'Efectivo',
+      }));
+      const { error } = await supabase.from('gastos_operativos').upsert(rows, { onConflict: 'id' });
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  public async fetchGastosOperativosFromSupabase(): Promise<any[] | null> {
+    try {
+      const { data, error } = await supabase.from('gastos_operativos').select('*').order('fecha', { ascending: false });
+      if (error || !data || data.length === 0) return null;
+      return data.map((g: any) => ({
+        id: g.id,
+        fecha: g.fecha,
+        categoria: g.categoria,
+        concepto: g.concepto,
+        monto: Number(g.monto) || 0,
+        metodoPago: g.metodo_pago || 'Efectivo',
+      }));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Registra una entrada de inventario ejecutando las reglas de negocio (FIFO + Caja General)
+   */
+  public async registrarEntradaInventario(input: EntradaInventarioInput): Promise<EntradaInventarioResult> {
+    return inventoryService.registrarEntrada(input);
   }
 }
 

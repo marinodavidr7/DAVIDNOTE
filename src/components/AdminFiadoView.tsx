@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   CheckCircle2,
+  Clock,
   DollarSign,
   ReceiptText,
   ShieldCheck,
@@ -9,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ClienteCalculado } from '../types';
 import { formatoMoneda } from '../utils/paymentCycle';
+import { timeSyncService } from '../services/timeSyncService';
 import { AdminFormShell } from './AdminFormShell';
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
 
@@ -96,6 +99,33 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
   const excedeDisponible = disponibleNum !== null && montoNum > disponibleNum;
   const nuevoSaldo = saldo + montoNum;
 
+  const fechaTexto = useMemo(() => {
+    try {
+      const d = timeSyncService.now();
+      return d.toLocaleDateString('es-DO', {
+        weekday: 'short',
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric'
+      });
+    } catch {
+      return '';
+    }
+  }, []);
+
+  const horaTexto = useMemo(() => {
+    try {
+      const d = timeSyncService.now();
+      return d.toLocaleTimeString('es-DO', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true
+      });
+    } catch {
+      return '';
+    }
+  }, []);
+
   const opcionesClientes: SearchableSelectOption[] = clientes.map(cliente => ({
     value: String(cliente.id),
     label: cliente.apodo ? `${cliente.nombre} (${cliente.apodo})` : cliente.nombre,
@@ -165,6 +195,8 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
                 </div>
 
                 <div className="mt-4 space-y-2 border-t border-slate-100 pt-4">
+                  <SummaryRow label="Fecha" value={fechaTexto} />
+                  <SummaryRow label="Hora" value={horaTexto} />
                   <SummaryRow label="Este fiado" value={formatoMoneda(montoNum)} strong />
                   <SummaryRow label="Saldo después" value={formatoMoneda(nuevoSaldo)} />
                 </div>
@@ -209,11 +241,24 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
     >
       <form id="form-fiado" onSubmit={onSubmit} className="space-y-4">
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <SectionTitle
-            icon={<User className="h-5 w-5" />}
-            title="Cliente y autorizado"
-            subtitle="El fiado siempre se carga al titular de la cuenta"
-          />
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <SectionTitle
+              icon={<User className="h-5 w-5" />}
+              title="Cliente y autorizado"
+              subtitle="El fiado siempre se carga al titular de la cuenta"
+            />
+            <div className="inline-flex items-center gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-2xs">
+              <span className="flex items-center gap-1 text-slate-600">
+                <Calendar className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                <span className="capitalize">{fechaTexto}</span>
+              </span>
+              <span className="text-slate-300">·</span>
+              <span className="flex items-center gap-1 font-bold text-slate-800">
+                <Clock className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                <span>{horaTexto}</span>
+              </span>
+            </div>
+          </div>
 
           <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div>

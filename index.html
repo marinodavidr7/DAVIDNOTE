@@ -3,36 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
-    <title>Súper Colmado DAVID</title>
-    <meta name="description" content="Sistema de gestión de fiados y clientes para Súper Colmado DAVID con soporte para Google Sheets y generación de APK / PWA móvil." />
+    <title>Colmapp</title>
+    <meta name="description" content="Colmapp - Sistema de gestión de fiados y clientes con soporte para Google Sheets y generación de APK / PWA móvil." />
     
     <!-- PWA / Mobile Meta Tags -->
     <meta name="color-scheme" content="light">
-    <meta name="theme-color" content="#2563eb">
+    <meta name="theme-color" content="#1e40af">
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="Colmado DAVID" />
+    <meta name="apple-mobile-web-app-title" content="Colmapp" />
     <meta name="format-detection" content="telephone=no" />
     
     <!-- OpenGraph / Social / WhatsApp Preview -->
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Súper Colmado DAVID" />
-    <meta property="og:title" content="Súper Colmado DAVID · ColmApp" />
-    <meta property="og:description" content="Sistema de gestión de fiados y clientes para Súper Colmado DAVID con soporte para Google Sheets y generación de APK / PWA móvil." />
-    <meta property="og:url" content="https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app/" />
-    <meta property="og:image" content="https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app/og-image.png" />
-    <meta property="og:image:secure_url" content="https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app/og-image.png" />
+    <meta property="og:site_name" content="Colmapp" />
+    <meta property="og:title" content="Colmapp · Sistema Digital de Fiados" />
+    <meta property="og:description" content="Colmapp - Sistema de gestión de fiados y clientes con soporte para Google Sheets y generación de APK / PWA móvil." />
+    <meta property="og:url" content="/" />
+    <meta property="og:image" content="/og-image.png" />
+    <meta property="og:image:secure_url" content="/og-image.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="600" />
     <meta property="og:image:height" content="600" />
-    <meta property="og:image:alt" content="ColmApp - Súper Colmado DAVID" />
+    <meta property="og:image:alt" content="Colmapp" />
 
     <!-- Twitter / X Card -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Súper Colmado DAVID · ColmApp" />
-    <meta name="twitter:description" content="Sistema de gestión de fiados y clientes para Súper Colmado DAVID con soporte para Google Sheets y generación de APK / PWA móvil." />
-    <meta name="twitter:image" content="https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app/og-image.png" />
+    <meta name="twitter:title" content="Colmapp · Sistema Digital de Fiados" />
+    <meta name="twitter:description" content="Colmapp - Sistema de gestión de fiados y clientes con soporte para Google Sheets y generación de APK / PWA móvil." />
+    <meta name="twitter:image" content="/og-image.png" />
 
     <script>
       (function() {
@@ -57,32 +57,46 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    
-    <!-- FontAwesome for original icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
 
     <style id="responsive-fix">
-/* Evita desbordamiento horizontal */
+/* Evita desbordamiento horizontal y permite scroll vertical nativo y fluido */
 html {
-  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
   overflow-x: hidden;
-  box-sizing: border-box;
+  overflow-y: auto !important;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
 }
+
 body {
-  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100%;
+  min-height: 100dvh;
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
 }
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
 
-/* El contenido principal no debe desbordar la pantalla */
+/* El contenido principal no debe desbordar horizontalmente y permite el scroll */
 #root {
+  width: 100%;
+  min-height: 100%;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  width: 100%;
-  overflow-x: clip;
+  overflow-x: hidden;
+  overflow-y: visible;
 }
 
 /* Inputs y botones táctiles */

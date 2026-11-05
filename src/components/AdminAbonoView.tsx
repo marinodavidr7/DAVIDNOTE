@@ -10,7 +10,7 @@ import {
   Wallet
 } from 'lucide-react';
 import { ClienteCalculado, Movimiento } from '../types';
-import { formatoMoneda } from '../utils/paymentCycle';
+import { formatoMoneda, obtenerFechaLocalIso } from '../utils/paymentCycle';
 import { AdminFormShell } from './AdminFormShell';
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
 
@@ -368,7 +368,7 @@ export const AdminAbonoView: React.FC<AdminAbonoViewProps> = ({
                                     </span>
                                   )}
                                   <span className="text-[10px] text-slate-400">
-                                    ({f.fechaTexto || f.fechaHora.slice(0, 10)})
+                                    ({f.fechaTexto || obtenerFechaLocalIso(f.fechaHora)})
                                   </span>
                                 </div>
                                 <div className="truncate text-[11px] text-slate-500">

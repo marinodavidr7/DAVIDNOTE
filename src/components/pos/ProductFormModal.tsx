@@ -1,0 +1,905 @@
+import React, { useEffect, useRef, useState } from 'react';
+
+export interface ErpProducto {
+  id: number;
+  nombre: string;
+  codigo_barras?: string;
+  descripcion?: string;
+  departamento?: string;
+  categoria?: string;
+  subcategoria?: string;
+  marca?: string;
+  precio: number;
+  precio_mayorista?: number;
+  costo: number;
+  costo_bruto?: number;
+  stock: number;
+  stock_minimo?: number;
+  stock_maximo?: number;
+  ubicacion?: string;
+  proveedor_default?: number | string | null;
+  unidad_medida?: string;
+  unidad_compra?: string;
+  factor_compra?: number;
+  unidad_venta?: string;
+  factor_venta?: number;
+  usa_envase?: boolean | number | string;
+  botellas_por_huacal?: number;
+  costo_huacal?: number;
+  costo_botella?: number;
+  costo_envase?: number;
+  estado?: 'Activo' | 'Inactivo' | string;
+  imagen?: string;
+}
+
+export interface ErpCategoriaConfig {
+  id?: string | number;
+  nombre: string;
+  departamento?: string;
+  subcategorias?: string[];
+  marcas?: string[];
+  activa?: boolean;
+  estado?: 'Activo' | 'Inactivo' | string;
+}
+
+export interface ErpProveedor {
+  id: number;
+  nombre: string;
+  rnc?: string;
+  telefono?: string;
+  email?: string;
+  direccion?: string;
+  estado?: string;
+}
+
+interface ProductFormModalProps {
+  open: boolean;
+  initialProduct: ErpProducto | null;
+  categorias: ErpCategoriaConfig[];
+  departamentos: string[];
+  proveedores?: ErpProveedor[];
+  onClose: () => void;
+  onSave: (data: Partial<ErpProducto>) => Promise<boolean | void> | boolean | void;
+  onOpenScanner: (onCode: (code: string) => void) => void;
+}
+
+const UNIDADES_MEDIDA = [
+  'Unidad',
+  'Caja',
+  'Paquete',
+  'Six Pack',
+  'Fardo',
+  'Saco',
+  'Libra',
+  'Kg',
+  'Litro',
+  'Galón',
+];
+const UBICACIONES_SUGERIDAS = [
+  'A-01', 'A-02', 'A-03', 'A-04',
+  'B-01', 'B-02', 'B-03', 'B-04',
+  'C-01', 'C-02', 'C-03', 'C-04',
+  'D-01', 'D-02', 'D-03', 'D-04',
+];
+
+export const ProductFormModal: React.FC<ProductFormModalProps> = ({
+  open,
+  initialProduct,
+  categorias,
+  departamentos,
+  proveedores = [],
+  onClose,
+  onSave,
+  onOpenScanner,
+}) => {
+  // 1. Información Principal
+  const [nombre, setNombre] = useState('');
+  const [estado, setEstado] = useState<'Activo' | 'Inactivo'>('Activo');
+  const [codigoBarras, setCodigoBarras] = useState('');
+  const [descripcion, setDescripcion] = useState('');
+
+  // 2. Clasificación
+  const [departamento, setDepartamento] = useState('');
+  const [categoria, setCategoria] = useState('');
+  const [subcategoria, setSubcategoria] = useState('');
+  const [marca, setMarca] = useState('');
+  const [unidadMedida, setUnidadMedida] = useState('Unidad');
+
+  // 3. Envases Compuestos
+  const [usaEnvase, setUsaEnvase] = useState(false);
+  const [botellasHuacal, setBotellasHuacal] = useState('0');
+  const [costoHuacal, setCostoHuacal] = useState('0');
+  const [costoBotella, setCostoBotella] = useState('0');
+
+  // 4. Unidades de Venta y Compra
+  const [unidadCompra, setUnidadCompra] = useState('Unidad');
+  const [factorCompra, setFactorCompra] = useState('1');
+  const [unidadVenta, setUnidadVenta] = useState('Unidad');
+  const [factorVenta, setFactorVenta] = useState('1');
+
+  // 5. Inventario y Precios
+  const [stock, setStock] = useState('0');
+  const [stockMinimo, setStockMinimo] = useState('5');
+  const [stockMaximo, setStockMaximo] = useState('0');
+  const [ubicacion, setUbicacion] = useState('');
+  const [proveedorDefault, setProveedorDefault] = useState<string>('');
+  const [costoBruto, setCostoBruto] = useState('0');
+  const [costoUnitario, setCostoUnitario] = useState('0');
+  const [precioVenta, setPrecioVenta] = useState('0');
+  const [precioCaja, setPrecioCaja] = useState('0');
+
+  // 6. Imagen del Producto
+  const [imagenUrl, setImagenUrl] = useState('');
+  const [uploadingImg, setUploadingImg] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const populateFromProduct = (p: ErpProducto) => {
+    setNombre(p.nombre || '');
+    setEstado(p.estado === 'Inactivo' ? 'Inactivo' : 'Activo');
+    setCodigoBarras(p.codigo_barras || '');
+    setDescripcion(p.descripcion || '');
+    setDepartamento(p.departamento || '');
+    setCategoria(p.categoria || 'General');
+    setSubcategoria(p.subcategoria || '');
+    setMarca(p.marca || '');
+    setUnidadMedida(p.unidad_medida || 'Unidad');
+
+    setUsaEnvase(Boolean(p.usa_envase && p.usa_envase !== '0' && p.usa_envase !== 0));
+    setBotellasHuacal(String(p.botellas_por_huacal ?? 0));
+    setCostoHuacal(String(p.costo_huacal ?? 0));
+    setCostoBotella(String(p.costo_botella ?? 0));
+
+    setUnidadCompra(p.unidad_compra || 'Unidad');
+    setFactorCompra(String(p.factor_compra ?? 1));
+    setUnidadVenta(p.unidad_venta || 'Unidad');
+    setFactorVenta(String(p.factor_venta ?? 1));
+
+    setStock(String(p.stock ?? 0));
+    setStockMinimo(String(p.stock_minimo ?? 5));
+    setStockMaximo(String(p.stock_maximo ?? 0));
+    setUbicacion(p.ubicacion || '');
+    setProveedorDefault(p.proveedor_default ? String(p.proveedor_default) : '');
+
+    const cUnit = Number(p.costo ?? 0);
+    const fComp = Number(p.factor_compra ?? 1) || 1;
+    const cBruto = Number(p.costo_bruto ?? cUnit * fComp);
+    setCostoUnitario(String(cUnit));
+    setCostoBruto(String(cBruto));
+
+    const pUnit = Number(p.precio ?? 0);
+    const fVent = Number(p.factor_venta ?? 1) || 1;
+    const pMay = Number(p.precio_mayorista ?? pUnit * fVent);
+    setPrecioVenta(String(pUnit));
+    setPrecioCaja(String(pMay));
+
+    setImagenUrl(p.imagen || '');
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setFormError(null);
+    if (initialProduct) {
+      populateFromProduct(initialProduct);
+    } else {
+      setNombre('');
+      setEstado('Activo');
+      setCodigoBarras('');
+      setDescripcion('');
+      setDepartamento('');
+      setCategoria(categorias[0]?.nombre || 'General');
+      setSubcategoria('');
+      setMarca('');
+      setUnidadMedida('Unidad');
+
+      setUsaEnvase(false);
+      setBotellasHuacal('0');
+      setCostoHuacal('0');
+      setCostoBotella('0');
+
+      setUnidadCompra('Unidad');
+      setFactorCompra('1');
+      setUnidadVenta('Unidad');
+      setFactorVenta('1');
+
+      setStock('0');
+      setStockMinimo('5');
+      setStockMaximo('0');
+      setUbicacion('');
+      setProveedorDefault('');
+      setCostoBruto('0');
+      setCostoUnitario('0');
+      setPrecioVenta('0');
+      setPrecioCaja('0');
+      setImagenUrl('');
+    }
+  }, [open, initialProduct]);
+
+  // Listener para escaneos desde la Pistola Móvil o escáner externo mientras la ficha está abierta
+  useEffect(() => {
+    const handleRemoteBarcode = (e: any) => {
+      const code = e?.detail?.code;
+      if (code) {
+        setCodigoBarras(String(code).trim());
+      }
+    };
+    window.addEventListener('colmapp_set_barcode', handleRemoteBarcode);
+    return () => window.removeEventListener('colmapp_set_barcode', handleRemoteBarcode);
+  }, []);
+
+  if (!open) return null;
+
+  const generateRandomBarcode = () => {
+    const random12 = '746' + Math.floor(100000000 + Math.random() * 900000000).toString();
+    setCodigoBarras(random12);
+  };
+
+  // Sincronización automática de Costo Bruto <-> Costo Unitario según Factor de Compra
+  const handleCostoBrutoChange = (val: string) => {
+    setCostoBruto(val);
+    const bruto = parseFloat(val) || 0;
+    const factor = Math.max(1, parseFloat(factorCompra) || 1);
+    setCostoUnitario((bruto / factor).toFixed(2));
+  };
+
+  const handleCostoUnitarioChange = (val: string) => {
+    setCostoUnitario(val);
+    const unit = parseFloat(val) || 0;
+    const factor = Math.max(1, parseFloat(factorCompra) || 1);
+    setCostoBruto((unit * factor).toFixed(2));
+  };
+
+  // Sincronización de Precio Venta <-> Precio Caja según Factor de Venta
+  const handlePrecioVentaChange = (val: string) => {
+    setPrecioVenta(val);
+    const unit = parseFloat(val) || 0;
+    const factor = Math.max(1, parseFloat(factorVenta) || 1);
+    if (factor > 1) {
+      setPrecioCaja((unit * factor).toFixed(2));
+    }
+  };
+
+  const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingImg(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      if (dataUrl) {
+        setImagenUrl(dataUrl);
+      }
+    } finally {
+      setUploadingImg(false);
+    }
+  };
+
+  const costoNum = parseFloat(costoUnitario) || 0;
+  const precioNum = parseFloat(precioVenta) || 0;
+  const ganancia = precioNum - costoNum;
+  const margenPct = precioNum > 0 ? Math.round(((precioNum - costoNum) / precioNum) * 100) : 0;
+
+  const currentCatObj = categorias.find((c) => c.nombre === categoria);
+  const subcategoriasOpts = Array.from(
+    new Set([...(currentCatObj?.subcategorias || []), ...(subcategoria ? [subcategoria] : [])])
+  );
+  const marcasOpts = Array.from(
+    new Set([...(currentCatObj?.marcas || []), ...(marca ? [marca] : [])])
+  );
+  const categoriasNames = Array.from(
+    new Set(['General', ...categorias.map((c) => c.nombre), ...(categoria ? [categoria] : [])].filter(Boolean))
+  );
+  const departamentosNames = Array.from(
+    new Set([...departamentos, ...(departamento ? [departamento] : [])].filter(Boolean))
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!nombre.trim()) {
+      setFormError('El nombre del producto es obligatorio.');
+      return;
+    }
+    if (precioNum <= 0) {
+      setFormError('El precio de venta debe ser mayor a 0.');
+      return;
+    }
+    const finalCat = categoria.trim() || 'General';
+    setSaving(true);
+    try {
+      const ok = await onSave({
+        id: initialProduct?.id,
+        nombre: nombre.trim(),
+        estado,
+        codigo_barras: codigoBarras.trim(),
+        descripcion: descripcion.trim(),
+        departamento,
+        categoria: finalCat,
+        subcategoria,
+        marca,
+        unidad_medida: unidadMedida,
+        usa_envase: usaEnvase ? 1 : 0,
+        botellas_por_huacal: parseInt(botellasHuacal, 10) || 0,
+        costo_huacal: parseFloat(costoHuacal) || 0,
+        costo_botella: parseFloat(costoBotella) || 0,
+        unidad_compra: unidadCompra,
+        factor_compra: parseFloat(factorCompra) || 1,
+        unidad_venta: unidadVenta,
+        factor_venta: parseFloat(factorVenta) || 1,
+        stock: parseFloat(stock) || 0,
+        stock_minimo: parseFloat(stockMinimo) || 0,
+        stock_maximo: parseFloat(stockMaximo) || 0,
+        ubicacion: ubicacion.trim(),
+        proveedor_default: proveedorDefault ? Number(proveedorDefault) : null,
+        costo_bruto: parseFloat(costoBruto) || 0,
+        costo: costoNum,
+        precio: precioNum,
+        precio_mayorista: parseFloat(precioCaja) || 0,
+        imagen: imagenUrl.trim(),
+      });
+      if (ok !== false) {
+        onClose();
+      } else {
+        setFormError('No se pudo guardar el producto. Verifica los campos.');
+      }
+    } catch (err: any) {
+      setFormError(err?.message || 'Error al guardar el producto.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop-tsx" onClick={onClose}>
+      <div className="modal-card-tsx" style={{ maxWidth: 1080 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header-tsx">
+          <h2>{initialProduct ? `✏️ Editar Producto #${initialProduct.id}` : '➕ Nuevo Producto'}</h2>
+          <button type="button" className="icon-close-btn" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+
+        {formError && (
+          <div
+            style={{
+              background: 'rgba(239, 68, 68, 0.15)',
+              border: '1px solid rgba(239, 68, 68, 0.4)',
+              color: '#fca5a5',
+              padding: '10px 14px',
+              borderRadius: 10,
+              marginBottom: 14,
+              fontSize: '0.88rem',
+              fontWeight: 700,
+            }}
+          >
+            ⚠️ {formError}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="pf-grid-tsx">
+          {/* ══════════════ COLUMNA IZQUIERDA ══════════════ */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* 1. INFORMACIÓN PRINCIPAL */}
+            <div className="pf-section-card">
+              <div className="pf-section-title">🏷️ Información Principal</div>
+
+              <div className="floating-group">
+                <input
+                  type="text"
+                  className="floating-input"
+                  placeholder=" "
+                  required
+                  value={nombre}
+                  onChange={(e) => setNombre(e.target.value)}
+                />
+                <label className="floating-label">Nombre del Producto *</label>
+              </div>
+
+              <div className="segmented-row">
+                <button
+                  type="button"
+                  className={`seg-btn ${estado === 'Activo' ? 'active' : ''}`}
+                  onClick={() => setEstado('Activo')}
+                >
+                  🟢 Activo
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${estado === 'Inactivo' ? 'active' : ''}`}
+                  onClick={() => setEstado('Inactivo')}
+                >
+                  ⚪ Inactivo
+                </button>
+              </div>
+
+              <div className="floating-group has-actions">
+                <input
+                  type="text"
+                  className="floating-input"
+                  placeholder=" "
+                  value={codigoBarras}
+                  onChange={(e) => setCodigoBarras(e.target.value)}
+                />
+                <label className="floating-label">Código de Barras</label>
+                <div className="input-actions-right">
+                  <button
+                    type="button"
+                    className="action-chip-btn scan-chip"
+                    title="Escanear código con cámara"
+                    onClick={() => onOpenScanner((code) => setCodigoBarras(code))}
+                  >
+                    📷
+                  </button>
+                  <button
+                    type="button"
+                    className="action-chip-btn"
+                    title="Generar código automático"
+                    onClick={generateRandomBarcode}
+                  >
+                    🎲
+                  </button>
+                </div>
+              </div>
+
+              <div className="floating-group">
+                <textarea
+                  className="floating-input floating-textarea"
+                  placeholder=" "
+                  rows={3}
+                  value={descripcion}
+                  onChange={(e) => setDescripcion(e.target.value)}
+                />
+                <label className="floating-label">Descripción (admite saltos de línea)</label>
+              </div>
+            </div>
+
+            {/* 2. CLASIFICACIÓN */}
+            <div className="pf-section-card">
+              <div className="pf-section-title">🗂️ Clasificación</div>
+
+              <div className="pf-two-cols">
+                <div className="floating-group">
+                  <select
+                    className="floating-input"
+                    value={departamento}
+                    onChange={(e) => setDepartamento(e.target.value)}
+                  >
+                    <option value="">Seleccione Departamento</option>
+                    {departamentosNames.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="floating-label select-lbl">Departamento</label>
+                </div>
+
+                <div className="floating-group">
+                  <select
+                    className="floating-input"
+                    required
+                    value={categoria}
+                    onChange={(e) => setCategoria(e.target.value)}
+                  >
+                    <option value="">Seleccione Categoría</option>
+                    {categoriasNames.map((cName) => (
+                      <option key={cName} value={cName}>
+                        {cName}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="floating-label select-lbl">Categoría *</label>
+                </div>
+
+                <div className="floating-group">
+                  <input
+                    type="text"
+                    list="tsx_subcategorias_list"
+                    className="floating-input"
+                    placeholder=" "
+                    value={subcategoria}
+                    onChange={(e) => setSubcategoria(e.target.value)}
+                  />
+                  <label className="floating-label">Subcategoría</label>
+                  <datalist id="tsx_subcategorias_list">
+                    {subcategoriasOpts.map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="floating-group">
+                  <input
+                    type="text"
+                    list="tsx_marcas_list"
+                    className="floating-input"
+                    placeholder=" "
+                    value={marca}
+                    onChange={(e) => setMarca(e.target.value)}
+                  />
+                  <label className="floating-label">Marca</label>
+                  <datalist id="tsx_marcas_list">
+                    {marcasOpts.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+
+              <div className="floating-group">
+                <select
+                  className="floating-input"
+                  value={unidadMedida}
+                  onChange={(e) => setUnidadMedida(e.target.value)}
+                >
+                  {UNIDADES_MEDIDA.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+                <label className="floating-label select-lbl">Unidad de Medida Base</label>
+              </div>
+            </div>
+
+            {/* 3. ENVASES COMPUESTOS */}
+            <div className="pf-section-card">
+              <div className="pf-section-title">♻️ Envases Compuestos</div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontWeight: 700, fontSize: '0.9rem' }}>
+                <input
+                  type="checkbox"
+                  checked={usaEnvase}
+                  onChange={(e) => setUsaEnvase(e.target.checked)}
+                  style={{ width: 18, height: 18, accentColor: '#7c5cff' }}
+                />
+                <span>Requiere envase retornable (Botellas / Huacal)</span>
+              </label>
+
+              {usaEnvase && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+                  <div className="floating-group">
+                    <input
+                      type="number"
+                      min="0"
+                      className="floating-input"
+                      placeholder=" "
+                      value={botellasHuacal}
+                      onChange={(e) => setBotellasHuacal(e.target.value)}
+                    />
+                    <label className="floating-label">Botellas por Huacal</label>
+                  </div>
+
+                  <div className="pf-two-cols">
+                    <div className="floating-group">
+                      <input
+                        type="number"
+                        step="0.01"
+                        className="floating-input"
+                        placeholder=" "
+                        value={costoHuacal}
+                        onChange={(e) => setCostoHuacal(e.target.value)}
+                      />
+                      <label className="floating-label">Costo Huacal ($)</label>
+                    </div>
+
+                    <div className="floating-group">
+                      <input
+                        type="number"
+                        step="0.01"
+                        className="floating-input"
+                        placeholder=" "
+                        value={costoBotella}
+                        onChange={(e) => setCostoBotella(e.target.value)}
+                      />
+                      <label className="floating-label">Costo Botella ($)</label>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* ══════════════ COLUMNA DERECHA ══════════════ */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* 4. UNIDADES DE VENTA Y COMPRA */}
+            <div className="pf-section-card">
+              <div className="pf-section-title">📦 Unidades de Venta y Compra</div>
+
+              <div className="pf-two-cols">
+                <div className="floating-group">
+                  <select
+                    className="floating-input"
+                    value={unidadCompra}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setUnidadCompra(val);
+                      if (val === 'Six Pack' && (factorCompra === '1' || !factorCompra || factorCompra === '0')) {
+                        setFactorCompra('6');
+                      }
+                    }}
+                  >
+                    {UNIDADES_MEDIDA.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="floating-label select-lbl">Unidad de Compra</label>
+                </div>
+
+                <div className="floating-group">
+                  <input
+                    type="number"
+                    min="1"
+                    className="floating-input"
+                    placeholder=" "
+                    value={factorCompra}
+                    onChange={(e) => setFactorCompra(e.target.value)}
+                  />
+                  <label className="floating-label">Factor (Und/Compra)</label>
+                </div>
+
+                <div className="floating-group">
+                  <select
+                    className="floating-input"
+                    value={unidadVenta}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setUnidadVenta(val);
+                      if (val === 'Six Pack' && (factorVenta === '1' || !factorVenta || factorVenta === '0')) {
+                        setFactorVenta('6');
+                      }
+                    }}
+                  >
+                    {UNIDADES_MEDIDA.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="floating-label select-lbl">Unidad de Venta</label>
+                </div>
+
+                <div className="floating-group">
+                  <input
+                    type="number"
+                    min="1"
+                    className="floating-input"
+                    placeholder=" "
+                    value={factorVenta}
+                    onChange={(e) => setFactorVenta(e.target.value)}
+                  />
+                  <label className="floating-label">Factor (Und/Venta)</label>
+                </div>
+              </div>
+            </div>
+
+            {/* 5. INVENTARIO Y PRECIOS */}
+            <div className="pf-section-card">
+              <div className="pf-section-title">📈 Inventario y Precios</div>
+
+              <div className="floating-group">
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  className="floating-input"
+                  placeholder=" "
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                />
+                <label className="floating-label">Stock Actual *</label>
+              </div>
+
+              <div className="pf-two-cols">
+                <div className="floating-group">
+                  <input
+                    type="number"
+                    className="floating-input"
+                    placeholder=" "
+                    value={stockMinimo}
+                    onChange={(e) => setStockMinimo(e.target.value)}
+                  />
+                  <label className="floating-label">Stock Mínimo</label>
+                </div>
+
+                <div className="floating-group">
+                  <input
+                    type="number"
+                    className="floating-input"
+                    placeholder=" "
+                    value={stockMaximo}
+                    onChange={(e) => setStockMaximo(e.target.value)}
+                  />
+                  <label className="floating-label">Stock Máximo</label>
+                </div>
+              </div>
+
+              <div className="floating-group">
+                <input
+                  type="text"
+                  list="tsx_ubicacion_sugerencias"
+                  className="floating-input"
+                  placeholder=" "
+                  value={ubicacion}
+                  onChange={(e) => setUbicacion(e.target.value)}
+                />
+                <label className="floating-label">Ubicación en Almacén (Ej: A-01)</label>
+                <datalist id="tsx_ubicacion_sugerencias">
+                  {UBICACIONES_SUGERIDAS.map((ub) => (
+                    <option key={ub} value={ub} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="floating-group">
+                <select
+                  className="floating-input"
+                  value={proveedorDefault}
+                  onChange={(e) => setProveedorDefault(e.target.value)}
+                >
+                  <option value="">Seleccione Proveedor</option>
+                  {proveedores.map((pr) => (
+                    <option key={pr.id} value={String(pr.id)}>
+                      {pr.nombre}
+                    </option>
+                  ))}
+                </select>
+                <label className="floating-label select-lbl">Proveedor</label>
+              </div>
+
+              <div className="pf-two-cols">
+                <div className="floating-group">
+                  <input
+                    type="number"
+                    step="0.01"
+                    className="floating-input"
+                    placeholder=" "
+                    value={costoBruto}
+                    onChange={(e) => handleCostoBrutoChange(e.target.value)}
+                  />
+                  <label className="floating-label">Costo Bruto ($)</label>
+                </div>
+
+                <div className="floating-group">
+                  <input
+                    type="number"
+                    step="0.01"
+                    className="floating-input"
+                    placeholder=" "
+                    value={costoUnitario}
+                    onChange={(e) => handleCostoUnitarioChange(e.target.value)}
+                  />
+                  <label className="floating-label">Costo Unitario ($)</label>
+                </div>
+
+                <div className="floating-group">
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    className="floating-input"
+                    placeholder=" "
+                    value={precioVenta}
+                    onChange={(e) => handlePrecioVentaChange(e.target.value)}
+                  />
+                  <label className="floating-label">Precio Venta ($) *</label>
+                </div>
+
+                <div className="floating-group">
+                  <input
+                    type="number"
+                    step="0.01"
+                    className="floating-input"
+                    placeholder=" "
+                    value={precioCaja}
+                    onChange={(e) => setPrecioCaja(e.target.value)}
+                  />
+                  <label className="floating-label">Precio Caja / Mayorista ($)</label>
+                </div>
+              </div>
+
+              <div className="margin-pill-preview">
+                <span>Ganancia: RD$ {ganancia.toFixed(2)}</span>
+                <strong style={{ color: margenPct >= 20 ? '#10b981' : '#f59e0b' }}>
+                  Margen: {margenPct}%
+                </strong>
+              </div>
+            </div>
+
+            {/* 6. IMAGEN DEL PRODUCTO */}
+            <div className="pf-section-card">
+              <div className="pf-section-title">📸 Imagen del Producto</div>
+
+              <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+                <div
+                  style={{
+                    width: 84,
+                    height: 84,
+                    borderRadius: 10,
+                    border: '1px dashed var(--border)',
+                    background: '#ffffff',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    overflow: 'hidden',
+                    flexShrink: 0,
+                    padding: 4,
+                  }}
+                >
+                  {imagenUrl ? (
+                    <img
+                      src={imagenUrl}
+                      alt="Vista previa"
+                      style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                    />
+                  ) : (
+                    <span style={{ fontSize: '1.8rem', opacity: 0.5 }}>🖼️</span>
+                  )}
+                </div>
+
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <input
+                    type="text"
+                    className="floating-input"
+                    style={{ padding: '10px 12px' }}
+                    placeholder="Pegar URL de la imagen..."
+                    value={imagenUrl}
+                    onChange={(e) => setImagenUrl(e.target.value)}
+                  />
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn-secondary-tsx"
+                      style={{ flex: 1, padding: '8px 12px', fontSize: '0.84rem' }}
+                      disabled={uploadingImg}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      {uploadingImg ? '⏳ Subiendo...' : '📁 Subir desde PC / Teléfono'}
+                    </button>
+                    {imagenUrl && (
+                      <button
+                        type="button"
+                        className="btn-secondary-tsx"
+                        style={{ padding: '8px 12px', color: '#f87171' }}
+                        onClick={() => setImagenUrl('')}
+                        title="Quitar imagen"
+                      >
+                        🗑️
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={handleUploadFile}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* ══════════════ ACCIONES INFERIORES ══════════════ */}
+          <div className="modal-actions-tsx">
+            <button type="button" className="btn-secondary-tsx" onClick={onClose}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn-primary-tsx" disabled={saving}>
+              {saving ? '⏳ Guardando...' : '💾 Guardar Producto'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

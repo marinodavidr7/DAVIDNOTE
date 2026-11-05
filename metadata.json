@@ -1,6 +1,6 @@
 {
-  "name": "Remix Remix Súper Colmado DAVID",
-  "description": "Sistema de gestión de fiados y clientes para Súper Colmado DAVID con soporte para Google Sheets y generación de APK / PWA móvil.",
+  "name": "colmapp",
+  "description": "Sistema de gestión de fiados y clientes para Negocios con soporte para Google Sheets y generación de APK / PWA móvil.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

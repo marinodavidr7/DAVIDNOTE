@@ -1,22 +1,37 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Movimiento } from '../types';
-import { formatoMoneda, obtenerQuincenaActual } from './paymentCycle';
+import { Movimiento, DatosColmado, extraerReciboDeMovimiento, esFiadoReal } from '../types';
+import { formatoMoneda, obtenerQuincenaActual, obtenerFechaLocalIso } from './paymentCycle';
 import { store } from '../services/storeService';
+import type { ResumenDeudaMensual } from './reporteDeuda';
+import { guardarArchivoConDestino } from './fileSaver';
+
+async function guardarPdfDoc(doc: jsPDF, nombreArchivo: string): Promise<void> {
+  try {
+    const blob = doc.output('blob');
+    await guardarArchivoConDestino(blob, nombreArchivo, 'application/pdf');
+  } catch (err) {
+    void guardarPdfDoc(doc, nombreArchivo);
+  }
+}
 
 /**
  * Genera y descarga un recibo en PDF para un movimiento individual (Fiado o Abono)
  */
 export function generarReciboPDF(mov: Movimiento): void {
   const datosColmado = store.getDatosColmado();
+  const reciboPos = extraerReciboDeMovimiento(mov);
+  const numItems = reciboPos.items.length;
+  const altoTicket = Math.max(160, 115 + (numItems > 0 ? numItems * 5.5 + 40 : 25));
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: [80, 150] // Formato ticket de recibo térmico/móvil estándar (80mm ancho x 150mm alto)
+    format: [80, altoTicket]
   });
 
   const esFiado = mov.tipo === 'Fiado';
-  const colorPrimario = esFiado ? [220, 38, 38] : [16, 185, 129]; // Rojo para fiado, Verde para abono
+  const colorPrimario = !esFiado ? [16, 185, 129] : (mov.pagado ? [14, 165, 233] : [220, 38, 38]);
 
   // Encabezado
   doc.setFillColor(30, 58, 138); // Azul marino colmado
@@ -35,11 +50,16 @@ export function generarReciboPDF(mov: Movimiento): void {
 
   // Tipo de comprobante
   doc.setFillColor(colorPrimario[0], colorPrimario[1], colorPrimario[2]);
-  doc.roundedRect(12, 28, 56, 9, 2, 2, 'F');
+  doc.roundedRect(10, 28, 60, 9, 2, 2, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text(esFiado ? 'COMPROBANTE DE FIADO' : 'RECIBO DE ABONO', 40, 34, { align: 'center' });
+  doc.setFontSize(9.5);
+  const tituloComprobante = !esFiado
+    ? 'RECIBO DE ABONO'
+    : numItems > 0
+      ? (mov.pagado ? 'TICKET DE VENTA (PAGADO)' : 'COMPROBANTE DE COMPRA')
+      : 'COMPROBANTE DE FIADO';
+  doc.text(tituloComprobante, 40, 34, { align: 'center' });
 
   // Línea divisoria decorativa
   doc.setDrawColor(226, 232, 240);
@@ -48,17 +68,17 @@ export function generarReciboPDF(mov: Movimiento): void {
 
   // Datos del movimiento
   let y = 47;
-  const paso = 6;
+  const paso = 5.5;
 
   doc.setFontSize(8);
 
-  // ID Movimiento y Fecha
+  // ID Movimiento o Ticket
   doc.setTextColor(100, 116, 139);
   doc.setFont('helvetica', 'normal');
-  doc.text('No. Comprobante:', 8, y);
+  doc.text(reciboPos.ticketNumero ? 'Ticket / No.:' : 'No. Comprobante:', 8, y);
   doc.setTextColor(30, 41, 59);
   doc.setFont('helvetica', 'bold');
-  doc.text(`#${mov.idMov}`, 72, y, { align: 'right' });
+  doc.text(reciboPos.ticketNumero || `#${mov.idMov}`, 72, y, { align: 'right' });
   y += paso;
 
   doc.setTextColor(100, 116, 139);
@@ -82,7 +102,7 @@ export function generarReciboPDF(mov: Movimiento): void {
   // Cliente
   doc.setTextColor(100, 116, 139);
   doc.setFont('helvetica', 'normal');
-  doc.text('Cliente Titular:', 8, y);
+  doc.text('Cliente:', 8, y);
   doc.setTextColor(30, 41, 59);
   doc.setFont('helvetica', 'bold');
   const clienteCorto = (mov.nombreCliente || 'Cliente').substring(0, 22);
@@ -101,8 +121,47 @@ export function generarReciboPDF(mov: Movimiento): void {
     y += paso;
   }
 
-  // Observaciones
-  if (mov.observaciones && mov.observaciones.trim()) {
+  // Si tiene items de compra desglosados
+  if (numItems > 0) {
+    y += 2;
+    doc.setDrawColor(203, 213, 225);
+    doc.line(8, y, 72, y);
+    y += 3.5;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(71, 85, 105);
+    doc.text('CANT', 8, y);
+    doc.text('PRODUCTO', 20, y);
+    doc.text('TOTAL', 72, y, { align: 'right' });
+    y += 2;
+    doc.line(8, y, 72, y);
+    y += 4;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    reciboPos.items.forEach(it => {
+      doc.setTextColor(30, 41, 59);
+      doc.text(`${it.cantidad}x`, 8, y);
+      const nombreCorto = it.nombre.length > 20 ? it.nombre.substring(0, 19) + '…' : it.nombre;
+      doc.text(nombreCorto, 20, y);
+      doc.text(formatoMoneda(it.cantidad * it.precio_unitario), 72, y, { align: 'right' });
+      y += 4.2;
+    });
+
+    doc.line(8, y, 72, y);
+    y += 3.5;
+
+    if (reciboPos.metodoPago) {
+      doc.setFontSize(7);
+      doc.setTextColor(100, 116, 139);
+      doc.text('Método de Pago:', 8, y);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 41, 59);
+      doc.text(reciboPos.metodoPago, 72, y, { align: 'right' });
+      y += 5;
+    }
+  } else if (mov.observaciones && mov.observaciones.trim()) {
     doc.setTextColor(100, 116, 139);
     doc.setFont('helvetica', 'normal');
     doc.text('Detalle/Nota:', 8, y);
@@ -140,7 +199,7 @@ export function generarReciboPDF(mov: Movimiento): void {
   doc.text('Súper Colmado DAVID · Sistema Digital de Fiados', 40, y + 4, { align: 'center' });
 
   // Descargar archivo
-  doc.save(`Recibo_ColmadoDAVID_${mov.tipo}_${mov.idMov}.pdf`);
+  void guardarPdfDoc(doc, `Recibo_ColmadoDAVID_${mov.tipo}_${reciboPos.ticketNumero || mov.idMov}.pdf`);
 }
 
 /**
@@ -148,7 +207,7 @@ export function generarReciboPDF(mov: Movimiento): void {
  */
 export function generarReporteHistorialPDF(
   movimientos: Movimiento[],
-  filtro: 'todos' | 'Fiado' | 'Abono',
+  filtro: 'todos' | 'Fiado' | 'Abono' | 'Contado',
   totalCobrar?: number
 ): void {
   const datosColmado = store.getDatosColmado();
@@ -187,7 +246,7 @@ export function generarReporteHistorialPDF(
   doc.text(`Filtro aplicado: ${filtro === 'todos' ? 'TODOS' : filtro.toUpperCase() + 'S'}`, 196, 20, { align: 'right' });
 
   // Tarjetas de Resumen
-  const totalFiados = movimientos.filter(m => m.tipo === 'Fiado').reduce((acc, m) => acc + m.monto, 0);
+  const totalFiados = movimientos.filter(m => esFiadoReal(m)).reduce((acc, m) => acc + m.monto, 0);
   const totalAbonos = movimientos.filter(m => m.tipo === 'Abono').reduce((acc, m) => acc + m.monto, 0);
 
   // Card 1: Cantidad
@@ -504,7 +563,7 @@ export function generarGastosQuincenaPDF(
     ? `Gastos_Quincena_${opciones.nombreCliente?.replace(/\s+/g, '_')}.pdf`
     : `Gastos_Quincena_ColmadoDAVID_${new Date().toISOString().split('T')[0]}.pdf`;
 
-  doc.save(nombreArchivo);
+  void guardarPdfDoc(doc, nombreArchivo);
 }
 
 /**
@@ -550,7 +609,8 @@ export function generarReporteAbonosClientePDF(
   if (opciones.telefonoCliente) {
     doc.text(`Teléfono: ${opciones.telefonoCliente}`, 14, 48);
   }
-  doc.text(`Fecha de emisión: ${new Date().toLocaleDateString('es-DO', { timeZone: 'America/Santo_Domingo' })} · ${new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Santo_Domingo' })}`, 14, opciones.telefonoCliente ? 54 : 48);
+  const tzEmision = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Santo_Domingo' : 'America/Santo_Domingo';
+  doc.text(`Fecha de emisión: ${new Date().toLocaleDateString('es-DO', { timeZone: tzEmision })} · ${new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: tzEmision })}`, 14, opciones.telefonoCliente ? 54 : 48);
 
   // Resumen en caja
   const startBoxY = opciones.telefonoCliente ? 60 : 54;
@@ -571,7 +631,7 @@ export function generarReporteAbonosClientePDF(
 
   // Filas de la tabla
   const rows = abonos.map((a, idx) => {
-    const fechaHora = `${a.fechaTexto || a.fechaHora.slice(0, 10)} ${a.hora || ''}`.trim();
+    const fechaHora = `${a.fechaTexto || obtenerFechaLocalIso(a.fechaHora)} ${a.hora || ''}`.trim();
     const obs = a.observaciones || 'Pago recibido';
     const fiadosTxt = a.fiadosPagadosIds && a.fiadosPagadosIds.length > 0 ? ` (Fiados: #${a.fiadosPagadosIds.join(', #')})` : '';
     return [
@@ -635,7 +695,7 @@ export function generarReporteAbonosClientePDF(
   }
 
   const nombreArchivo = `Historial_Abonos_${opciones.nombreCliente.replace(/\s+/g, '_')}.pdf`;
-  doc.save(nombreArchivo);
+  void guardarPdfDoc(doc, nombreArchivo);
 }
 
 
@@ -670,7 +730,7 @@ export function generarHistorialCompletoClientePDF(
     .filter(m => m.idCliente === cliente.id)
     .sort((a, b) => new Date(b.fechaHora).getTime() - new Date(a.fechaHora).getTime());
 
-  const totalFiados = movsCliente.filter(m => m.tipo === 'Fiado').reduce((acc, m) => acc + m.monto, 0);
+  const totalFiados = movsCliente.filter(m => esFiadoReal(m)).reduce((acc, m) => acc + m.monto, 0);
   const totalAbonos = movsCliente.filter(m => m.tipo === 'Abono').reduce((acc, m) => acc + m.monto, 0);
   const saldoActual = Number(cliente.saldo || 0);
 
@@ -1227,6 +1287,321 @@ export function generarResumenMensualPDF(
 
   const mesNum = String(mesIndex + 1).padStart(2, '0');
   const nombreArchivo = `Resumen_Mensual_ColmadoDAVID_${anio}_${mesNum}.pdf`;
-  doc.save(nombreArchivo);
+  void guardarPdfDoc(doc, nombreArchivo);
 }
+
+/**
+ * Genera y descarga un Reporte Formal de Deuda y Cartera Mensual en formato PDF (A4)
+ */
+export function generarReporteDeudaMensualPDF(
+  resumen: ResumenDeudaMensual,
+  datosColmadoParam?: DatosColmado
+): void {
+  const datosColmado = datosColmadoParam || store.getDatosColmado();
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4' // 210 x 297 mm
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 12;
+  const contenidoW = pageWidth - marginX * 2;
+
+  // ================= ENCABEZADO INSTITUCIONAL =================
+  // Bloque azul marino
+  doc.setFillColor(30, 58, 138);
+  doc.rect(0, 0, pageWidth, 28, 'F');
+
+  // Acento dorado inferior
+  doc.setFillColor(245, 158, 11);
+  doc.rect(0, 28, pageWidth, 2, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(datosColmado.nombre.toUpperCase(), marginX, 10);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(219, 234, 254);
+  doc.text(
+    `${datosColmado.slogan || 'Control de Fiados y Crédito Comercial'} · RNC/Reg: ${datosColmado.rnc || 'Colmado Registrado'} · Tel: ${datosColmado.telefono}`,
+    marginX,
+    16
+  );
+  doc.text(
+    `${datosColmado.direccion || 'República Dominicana'} · Moneda Oficial: Peso Dominicano (DOP / RD$)`,
+    marginX,
+    21
+  );
+
+  // Etiqueta del documento a la derecha
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(pageWidth - marginX - 58, 6, 58, 16, 2, 2, 'F');
+  doc.setTextColor(30, 58, 138);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('REPORTE DE DEUDA', pageWidth - marginX - 29, 12, { align: 'center' });
+  doc.setFontSize(7.5);
+  doc.setTextColor(180, 83, 9);
+  doc.text('ESTADO DE CUENTAS POR COBRAR', pageWidth - marginX - 29, 17, { align: 'center' });
+
+  // ================= BARRA DE PERÍODO Y EMISIÓN =================
+  const yMeta = 34;
+  doc.setFillColor(241, 245, 249);
+  doc.roundedRect(marginX, yMeta, contenidoW, 8.5, 1.5, 1.5, 'F');
+
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.setFont('helvetica', 'normal');
+  doc.text('PERÍODO ANALIZADO:', marginX + 3, yMeta + 5.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(30, 41, 59);
+  doc.text(resumen.mesNombre.toUpperCase(), marginX + 36, yMeta + 5.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(71, 85, 105);
+  doc.text('FECHA DE EMISIÓN:', pageWidth / 2 + 5, yMeta + 5.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(30, 41, 59);
+  doc.text(resumen.fechaGeneracion, pageWidth / 2 + 37, yMeta + 5.5);
+
+  // ================= 4 TARJETAS KPI RESUMEN DE CARTERA =================
+  const yKpi = 46;
+  const cardH = 17;
+  const cardGap = 3;
+  const cardW = (contenidoW - cardGap * 3) / 4;
+
+  // Tarjeta 1: Cartera Total Pendiente
+  doc.setFillColor(254, 242, 242);
+  doc.setDrawColor(254, 202, 202);
+  doc.roundedRect(marginX, yKpi, cardW, cardH, 2, 2, 'FD');
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(153, 27, 27);
+  doc.text('TOTAL CARTERA PENDIENTE', marginX + 3, yKpi + 4.5);
+  doc.setFontSize(10.5);
+  doc.text(formatoMoneda(resumen.totalCartera), marginX + 3, yKpi + 10.5);
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(185, 28, 28);
+  doc.text(`${resumen.clientesConDeuda} clientes con balance`, marginX + 3, yKpi + 14.5);
+
+  // Tarjeta 2: Clientes y Distribución
+  const xCard2 = marginX + cardW + cardGap;
+  doc.setFillColor(239, 246, 255);
+  doc.setDrawColor(191, 219, 254);
+  doc.roundedRect(xCard2, yKpi, cardW, cardH, 2, 2, 'FD');
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(30, 64, 175);
+  doc.text('CLIENTES REGISTRADOS', xCard2 + 3, yKpi + 4.5);
+  doc.setFontSize(10.5);
+  doc.text(`${resumen.totalClientes} Clientes`, xCard2 + 3, yKpi + 10.5);
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(29, 78, 216);
+  doc.text(`${resumen.clientesAlDia} clientes al día (RD$0)`, xCard2 + 3, yKpi + 14.5);
+
+  // Tarjeta 3: Fiado en el Mes
+  const xCard3 = xCard2 + cardW + cardGap;
+  doc.setFillColor(255, 251, 235);
+  doc.setDrawColor(253, 230, 138);
+  doc.roundedRect(xCard3, yKpi, cardW, cardH, 2, 2, 'FD');
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(146, 64, 14);
+  doc.text(`FIADO EN ${resumen.mesTextoCorto.toUpperCase()}`, xCard3 + 3, yKpi + 4.5);
+  doc.setFontSize(10.5);
+  doc.text(formatoMoneda(resumen.totalFiadosMes), xCard3 + 3, yKpi + 10.5);
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(180, 83, 9);
+  doc.text(`Cobrado: ${formatoMoneda(resumen.totalAbonosMes)}`, xCard3 + 3, yKpi + 14.5);
+
+  // Tarjeta 4: Promedio de Saldo
+  const xCard4 = xCard3 + cardW + cardGap;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(xCard4, yKpi, cardW, cardH, 2, 2, 'FD');
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(71, 85, 105);
+  doc.text('PROMEDIO POR DEUDOR', xCard4 + 3, yKpi + 4.5);
+  doc.setFontSize(10.5);
+  doc.text(formatoMoneda(resumen.promedioDeuda), xCard4 + 3, yKpi + 10.5);
+  doc.setFontSize(6.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(100, 116, 139);
+  doc.text(`Cupo usado: ${resumen.ocupacionCreditoPct}% total`, xCard4 + 3, yKpi + 14.5);
+
+  // ================= TABLA DE DEUDORES DETALLADA =================
+  let sumaFiadosMes = 0;
+  let sumaAbonosMes = 0;
+  let sumaSaldoTotal = 0;
+
+  const tablaDatos = resumen.items.map((item, idx) => {
+    sumaFiadosMes += item.fiadosMes;
+    sumaAbonosMes += item.abonosMes;
+    sumaSaldoTotal += item.saldo;
+
+    const apodoStr = item.apodo?.trim() ? ` “${item.apodo.trim()}”` : '';
+    const clienteStr = `${item.nombre}${apodoStr}`;
+    const telStr = item.telefono || '—';
+    const diasStr = item.diasPago || '15,30';
+    const limiteStr = item.limite > 0 ? formatoMoneda(item.limite) : '—';
+    const fiadosMesStr = item.fiadosMes > 0 ? formatoMoneda(item.fiadosMes) : '—';
+    const abonosMesStr = item.abonosMes > 0 ? formatoMoneda(item.abonosMes) : '—';
+    const saldoStr = item.saldo > 0 ? formatoMoneda(item.saldo) : 'RD$ 0.00';
+
+    return [
+      String(idx + 1),
+      clienteStr,
+      telStr,
+      diasStr,
+      limiteStr,
+      fiadosMesStr,
+      abonosMesStr,
+      saldoStr,
+      item.estadoMora
+    ];
+  });
+
+  autoTable(doc, {
+    startY: 67,
+    margin: { left: marginX, right: marginX, bottom: 22 },
+    head: [[
+      '#',
+      'Cliente Titular',
+      'Teléfono',
+      'Días Pago',
+      'Límite',
+      `Fiado (${resumen.mesTextoCorto})`,
+      `Abono (${resumen.mesTextoCorto})`,
+      'Saldo Pendiente',
+      'Antigüedad / Estado'
+    ]],
+    body: tablaDatos.length > 0 ? tablaDatos : [
+      ['—', 'No se registran clientes con saldo pendiente en los criterios seleccionados', '—', '—', '—', '—', '—', '—', '—']
+    ],
+    foot: [
+      [
+        '',
+        'TOTALES GENERALES:',
+        '',
+        '',
+        `${resumen.items.length} clientes`,
+        formatoMoneda(sumaFiadosMes),
+        formatoMoneda(sumaAbonosMes),
+        formatoMoneda(sumaSaldoTotal),
+        resumen.clientesConDeuda > 0 ? `${resumen.clientesConDeuda} deudores` : 'Cartera al día'
+      ]
+    ],
+    theme: 'grid',
+    showHead: 'everyPage',
+    headStyles: {
+      fillColor: [30, 58, 138],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.5,
+      cellPadding: 2,
+      halign: 'left'
+    },
+    styles: {
+      fontSize: 7,
+      cellPadding: 1.8,
+      textColor: [30, 41, 59],
+      valign: 'middle',
+      lineColor: [226, 232, 240],
+      lineWidth: 0.1
+    },
+    columnStyles: {
+      0: { cellWidth: 7, halign: 'center', fontStyle: 'bold' },
+      1: { cellWidth: 42, fontStyle: 'bold' },
+      2: { cellWidth: 22 },
+      3: { cellWidth: 16, halign: 'center' },
+      4: { cellWidth: 20, halign: 'right' },
+      5: { cellWidth: 20, halign: 'right', textColor: [185, 28, 28] },
+      6: { cellWidth: 20, halign: 'right', textColor: [4, 120, 87] },
+      7: { cellWidth: 23, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
+      8: { cellWidth: 'auto', halign: 'center', fontStyle: 'bold' }
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252]
+    },
+    footStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [30, 41, 59],
+      fontStyle: 'bold',
+      fontSize: 7.5,
+      cellPadding: 2.2
+    },
+    didParseCell: (data) => {
+      // Resaltar celdas según estado de mora
+      if (data.section === 'body' && data.column.index === 8) {
+        const val = String(data.cell.raw);
+        if (val === '+30 días') {
+          data.cell.styles.textColor = [185, 28, 28]; // Rojo
+        } else if (val === '16-30 días') {
+          data.cell.styles.textColor = [217, 119, 6]; // Ámbar
+        } else if (val === '0-15 días') {
+          data.cell.styles.textColor = [59, 130, 246]; // Azul
+        } else if (val === 'Al día') {
+          data.cell.styles.textColor = [16, 185, 129]; // Verde
+        }
+      }
+    }
+  });
+
+  // ================= SECCIÓN DE FIRMAS CONTABLES =================
+  const lastY = (doc as any).lastAutoTable?.finalY || 200;
+  let firmaY = lastY + 10;
+  if (firmaY > 255) {
+    doc.addPage();
+    firmaY = 30;
+  }
+
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.3);
+
+  // Línea firma 1
+  doc.line(marginX + 8, firmaY + 12, marginX + 70, firmaY + 12);
+  doc.setFontSize(7.2);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(100, 116, 139);
+  doc.text('Elaborado por (Cajero / Administrador)', marginX + 9, firmaY + 16);
+
+  // Línea firma 2
+  doc.line(pageWidth - marginX - 70, firmaY + 12, pageWidth - marginX - 8, firmaY + 12);
+  doc.text('Aprobado y Conforme (Propietario / Gerencia)', pageWidth - marginX - 69, firmaY + 16);
+
+  // ================= PAGINACIÓN Y PIE INSTITUCIONAL =================
+  const totalPages = (doc as any).internal.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(marginX, 286, pageWidth - marginX, 286);
+
+    doc.setFontSize(6.8);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `Página ${i} de ${totalPages} · Reporte de Deuda Mensual · ${datosColmado.nombre} · Tel: ${datosColmado.telefono}`,
+      marginX,
+      290
+    );
+    doc.text(
+      `Colmapp v2.2 · Documento de Control y Cobranza Comercial`,
+      pageWidth - marginX,
+      290,
+      { align: 'right' }
+    );
+  }
+
+  const cleanColmado = datosColmado.nombre.replace(/[^a-zA-Z0-9]/g, '_');
+  const nombreArchivo = `Reporte_Deuda_Mensual_${cleanColmado}_${resumen.anio}_${String(resumen.mesNumero).padStart(2, '0')}.pdf`;
+  void guardarPdfDoc(doc, nombreArchivo);
+}
+
 

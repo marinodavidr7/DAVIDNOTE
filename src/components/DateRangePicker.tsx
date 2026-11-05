@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Calendar, X, RotateCcw, ChevronDown, Check } from 'lucide-react';
+import { obtenerFechaLocalIso } from '../utils/paymentCycle';
 
 export interface DateRange {
   startDate: string; // YYYY-MM-DD or ''
@@ -26,8 +27,7 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
   const hasFilter = Boolean(range.startDate || range.endDate);
 
   const getTodayStr = () => {
-    const now = new Date();
-    return now.toISOString().slice(0, 10);
+    return obtenerFechaLocalIso();
   };
 
   const setPreset = (type: 'hoy' | 'ayer' | 'semana' | 'quincena' | 'mes' | 'mes_anterior') => {

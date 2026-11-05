@@ -79,26 +79,6 @@ export const ClientNfcModal: React.FC<ClientNfcModalProps> = ({
     );
   };
 
-  const handleSimularLectura = (tipo: 'tarjeta' | 'llavero' | 'celular') => {
-    if (!cliente) return;
-    if (navigator.vibrate) navigator.vibrate(50);
-    // Generar UID simulado realista (ej. 04:A1:B2:C3:D4:E5 o TAG-NFC-XXXX)
-    const randomHex = Array.from({ length: 4 }, () =>
-      Math.floor(Math.random() * 256)
-        .toString(16)
-        .toUpperCase()
-        .padStart(2, '0')
-    ).join(':');
-
-    const prefix = tipo === 'tarjeta' ? '04' : tipo === 'llavero' ? '2B' : 'E0';
-    const fakeUid = `${prefix}:${randomHex}`;
-
-    setDetectedUid(fakeUid);
-    setInputUid(fakeUid);
-    setSuccessMsg(`Tag NFC simulado (${tipo.toUpperCase()}) detectado: ${fakeUid}`);
-    setErrorMsg(null);
-  };
-
   const handleGuardar = async () => {
     if (!cliente) return;
     const cleanUid = inputUid.trim().toUpperCase();
@@ -262,41 +242,6 @@ export const ClientNfcModal: React.FC<ClientNfcModalProps> = ({
                 UID Actual registrado: <span className="font-mono font-bold text-slate-800">{cliente.nfcUid}</span>
               </p>
             )}
-          </div>
-
-          {/* Simulador rápido de Tag NFC (para pruebas sin hardware físico) */}
-          <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-black uppercase text-slate-700 flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Simular Toque de Tag para Pruebas:</span>
-              </span>
-              <span className="text-[10px] text-slate-400">1-clic</span>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleSimularLectura('tarjeta')}
-                className="py-2 px-2 bg-white hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-xl text-center text-xs font-bold text-slate-700 hover:text-indigo-700 transition active:scale-95 shadow-2xs"
-              >
-                💳 Tarjeta
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSimularLectura('llavero')}
-                className="py-2 px-2 bg-white hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-xl text-center text-xs font-bold text-slate-700 hover:text-indigo-700 transition active:scale-95 shadow-2xs"
-              >
-                🔑 Llavero
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSimularLectura('celular')}
-                className="py-2 px-2 bg-white hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-xl text-center text-xs font-bold text-slate-700 hover:text-indigo-700 transition active:scale-95 shadow-2xs"
-              >
-                📱 Celular
-              </button>
-            </div>
           </div>
         </div>
 

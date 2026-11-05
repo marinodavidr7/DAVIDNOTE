@@ -206,7 +206,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   };
 
   const actionLabel = (notif: ColmadoNotification) => {
-    if (notif.tipo === 'consumo') return 'Ver detalle';
+    if (notif.tipo === 'consumo') return rol === 'admin' ? 'Ver cliente' : 'Ver detalle';
     if (notif.tipo === 'abono') return rol === 'admin' ? 'Ver cliente' : 'Ver movimiento';
     if (notif.tipo === 'limite-credito') {
       return rol === 'admin' ? 'Aumentar límite' : 'Ver detalle';
@@ -301,17 +301,28 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 )}
               </div>
               <p className="text-[11px] text-slate-400 font-medium mt-0.5">
-                Fiados, abonos y alertas de tu cuenta
+                {rol === 'admin' ? 'Fiados, abonos y alertas del colmado' : 'Fiados, abonos y alertas de tu cuenta'}
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Cerrar"
-            className="w-9 h-9 shrink-0 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition active:scale-95"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => (onOpenSettings ? onOpenSettings() : onClose())}
+              title="Ajustes de Notificaciones"
+              className="px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 flex items-center gap-1 text-xs font-bold transition active:scale-95 cursor-pointer border border-indigo-200/60"
+            >
+              <Settings className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="hidden sm:inline">Ajustes</span>
+            </button>
+            <button
+              onClick={onClose}
+              aria-label="Cerrar"
+              className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition active:scale-95 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </header>
 
         <div className="bg-white px-4 sm:px-5 pt-3">

@@ -1,5 +1,5 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase } from '../lib/supabaseClient';
+import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
 
 const TABLES = [
   'clientes',
@@ -28,6 +28,7 @@ function programarNotificacion() {
  */
 export function startSupabaseRealtime(onChange: () => void) {
   currentHandler = onChange;
+  if (!isSupabaseConfigured) return;
   if (channel) return;
 
   channel = supabase.channel('colmado-realtime');
@@ -96,6 +97,7 @@ export function broadcastNotificacionCliente(payload: {
   monto?: number;
   data?: Record<string, any>;
 }) {
+  if (!isSupabaseConfigured) return;
   try {
     const ch = channel || supabase.channel('colmado-realtime');
     ch.send({

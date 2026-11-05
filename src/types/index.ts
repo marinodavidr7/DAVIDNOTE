@@ -30,6 +30,7 @@ export interface IdentificadorCliente {
 
 export interface Cliente {
   id: number;
+  uuid?: string; // UUID en Supabase
   nombre: string;
   apodo?: string; // Sobrenombre / Apodo (ej. "Ñangon")
   telefono: string;
@@ -40,6 +41,7 @@ export interface Cliente {
   bloqueada?: boolean;
   nfcUid?: string; // Identificador / serial de tarjeta o llavero NFC
   codigoQR?: string; // Código QR del cliente
+  foto?: string; // Foto de perfil del cliente (data URL base64 o URL)
   numeroCuenta?: string; // Formato requerido: CU-27001-161001 ... CU-27001-161009, luego CU-27001-171001 ...
   cuentas?: CuentaCliente[]; // Todas las cuentas/tarjetas del cliente (tabla cuentas en Supabase)
   identificadores?: IdentificadorCliente[]; // QR/NFC/códigos de barras (tabla identificadores_cliente)
@@ -70,6 +72,13 @@ export interface Autorizado {
   bloqueado?: boolean;
 }
 
+export interface ItemReciboPOS {
+  producto_id?: number;
+  nombre: string;
+  cantidad: number;
+  precio_unitario: number;
+}
+
 export interface Movimiento {
   idMov: number;
   idCliente: number;
@@ -88,6 +97,202 @@ export interface Movimiento {
   fechaTexto?: string;
   fechaLarga?: string;
   hora?: string;
+  uuid?: string;
+  codigo?: string;
+  // Campos de recibo POS (cuando la venta proviene del Punto de Venta)
+  ticketNumero?: string;
+  metodoPago?: string;
+  subtotal?: number;
+  impuesto?: number;
+  descuento?: number;
+  montoRecibido?: number;
+  cambio?: number;
+  itemsCompra?: ItemReciboPOS[];
+  esCompraContado?: boolean;
+}
+
+export interface ReciboExtraidoPOS {
+  esVentaPos: boolean;
+  ticketNumero?: string;
+  metodoPago?: string;
+  items: ItemReciboPOS[];
+  subtotal: number;
+  impuesto: number;
+  descuento: number;
+  total: number;
+  montoRecibido?: number;
+  cambio?: number;
+  notaLimpia?: string;
+}
+
+/**
+ * Extrae o reconstruye el desglose de productos comprados de un movimiento,
+ * ya sea desde `mov.itemsCompra`, desde el historial local del POS (`mdr_ventas_history_tsx`)
+ * o parseando `mov.observaciones` (compatible con sincronización remota vía Supabase).
+ */
+export function extraerReciboDeMovimiento(mov: Movimiento): ReciboExtraidoPOS {
+  const obs = (mov.observaciones || '').trim();
+
+  // 1. Detectar número de ticket si viene en observaciones: POS [T-0001]
+  const ticketMatch = obs.match(/\[([A-Za-z0-9-]+)\]/);
+  const ticketNum = mov.ticketNumero || (ticketMatch ? ticketMatch[1] : undefined);
+
+  // 2. Detectar método de pago si viene en observaciones: POS [T-0001] (Efectivo) - ...
+  const metodoMatch = obs.match(/\]\s*\(([^)]+)\)\s*-/);
+  const metodoDetectado = mov.metodoPago || (metodoMatch ? metodoMatch[1].trim() : undefined);
+
+  // 3. Si el movimiento ya trae itemsCompra directamente
+  if (mov.itemsCompra && mov.itemsCompra.length > 0) {
+    const calcSub = mov.itemsCompra.reduce((acc, it) => acc + it.cantidad * it.precio_unitario, 0);
+    const sub = mov.subtotal !== undefined ? mov.subtotal : calcSub;
+    const desc = mov.descuento !== undefined ? mov.descuento : 0;
+    const imp = mov.impuesto !== undefined ? mov.impuesto : Math.max(0, mov.monto - (sub - desc));
+    return {
+      esVentaPos: true,
+      ticketNumero: ticketNum,
+      metodoPago: metodoDetectado || (mov.pagado ? 'Contado' : 'Crédito'),
+      items: mov.itemsCompra,
+      subtotal: sub,
+      impuesto: imp,
+      descuento: desc,
+      total: mov.monto,
+      montoRecibido: mov.montoRecibido,
+      cambio: mov.cambio,
+    };
+  }
+
+  // 4. Buscar en mdr_ventas_history_tsx por número de ticket o coincidencia de cliente + fecha/monto
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const rawVentas = localStorage.getItem('mdr_ventas_history_tsx');
+      if (rawVentas) {
+        const ventas = JSON.parse(rawVentas);
+        if (Array.isArray(ventas)) {
+          const found = ventas.find((v: any) => {
+            if (ticketNum && v.numero_ticket === ticketNum) return true;
+            if (
+              Number(v.cliente_id) === Number(mov.idCliente) &&
+              Math.abs(Number(v.total || 0) - Number(mov.monto || 0)) < 0.05 &&
+              Math.abs(new Date(v.fecha).getTime() - new Date(mov.fechaHora).getTime()) < 120000
+            ) {
+              return true;
+            }
+            return false;
+          });
+          if (found && Array.isArray(found.items) && found.items.length > 0) {
+            return {
+              esVentaPos: true,
+              ticketNumero: found.numero_ticket || ticketNum,
+              metodoPago: found.metodo_pago || metodoDetectado || (mov.pagado ? 'Contado' : 'Crédito'),
+              items: found.items.map((it: any) => ({
+                producto_id: it.producto_id,
+                nombre: it.nombre,
+                cantidad: Number(it.cantidad || 1),
+                precio_unitario: Number(it.precio_unitario || 0),
+              })),
+              subtotal: Number(found.subtotal ?? mov.monto),
+              impuesto: Number(found.impuesto ?? 0),
+              descuento: Number(found.descuento ?? 0),
+              total: Number(found.total ?? mov.monto),
+              montoRecibido: found.monto_recibido !== undefined ? Number(found.monto_recibido) : undefined,
+              cambio: found.cambio !== undefined ? Number(found.cambio) : undefined,
+            };
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 5. Parsear desde el texto de observaciones (ej: "POS [T-0001] - 2x Coca Cola 20 Oz (RD$100.00), 1x Hot dog (RD$50.00)")
+  if (obs) {
+    // Quitar prefijo "POS [T-0001] (Método) - " o "POS [T-0001] - "
+    const cuerpo = obs.replace(/^POS\s*\[[^\]]+\]\s*(?:\([^)]+\)\s*)?-\s*/i, '').trim();
+    const partes = cuerpo.split(/\s*,\s*/);
+    const itemsParseados: ItemReciboPOS[] = [];
+
+    for (const parte of partes) {
+      // Formato: "2x Nombre Producto (RD$ 100.00)" o "2x Nombre Producto ($100.00)" o "2x Nombre Producto"
+      const m = parte.match(/^(\d+(?:\.\d+)?)\s*x\s+(.+?)(?:\s*\((?:RD\$|\$)?\s*([\d,]+(?:\.\d+)?)\))?$/i);
+      if (m) {
+        const cant = parseFloat(m[1]) || 1;
+        const nombreProd = m[2].trim();
+        const importeLinea = m[3] ? parseFloat(m[3].replace(/,/g, '')) : 0;
+        const unitario = cant > 0 && importeLinea > 0 ? Math.round((importeLinea / cant) * 100) / 100 : 0;
+        itemsParseados.push({
+          nombre: nombreProd,
+          cantidad: cant,
+          precio_unitario: unitario,
+        });
+      }
+    }
+
+    if (itemsParseados.length > 0) {
+      const sumLineas = itemsParseados.reduce((acc, it) => acc + it.cantidad * it.precio_unitario, 0);
+      const subtotalCalc = sumLineas > 0 ? sumLineas : mov.monto;
+      const impuestoCalc = sumLineas > 0 && mov.monto > sumLineas ? Math.round((mov.monto - sumLineas) * 100) / 100 : 0;
+      return {
+        esVentaPos: true,
+        ticketNumero: ticketNum,
+        metodoPago: metodoDetectado || (mov.pagado ? 'Contado' : 'Crédito'),
+        items: itemsParseados,
+        subtotal: subtotalCalc,
+        impuesto: impuestoCalc,
+        descuento: 0,
+        total: mov.monto,
+      };
+    }
+  }
+
+  return {
+    esVentaPos: false,
+    ticketNumero: ticketNum,
+    metodoPago: metodoDetectado,
+    items: [],
+    subtotal: mov.monto,
+    impuesto: 0,
+    descuento: 0,
+    total: mov.monto,
+    notaLimpia: obs,
+  };
+}
+
+/**
+ * Determina si un movimiento corresponde a una compra de contado pagada en caja/POS
+ * (en efectivo, tarjeta o transferencia), la cual no genera deuda crediticia y por ende
+ * no debe sumarse al "Total Fiado" a crédito del cliente.
+ */
+export function esCompraContado(mov: Movimiento): boolean {
+  if (mov.tipo !== 'Fiado') return false;
+  if (mov.esCompraContado === true) return true;
+
+  // Si tiene método de pago explícito del POS distinto de Crédito
+  const metodo = (mov.metodoPago || '').trim().toLowerCase();
+  if (metodo === 'efectivo' || metodo === 'tarjeta' || metodo === 'transferencia') {
+    return true;
+  }
+
+  // Si las observaciones traen el método de contado del ticket POS: POS [T-0001] (Efectivo) ...
+  const obs = (mov.observaciones || '').trim();
+  const metodoMatch = obs.match(/\]\s*\(([^)]+)\)\s*-/);
+  if (metodoMatch) {
+    const met = metodoMatch[1].trim().toLowerCase();
+    if (met === 'efectivo' || met === 'tarjeta' || met === 'transferencia') {
+      return true;
+    }
+  }
+
+  if (obs.toLowerCase().startsWith('compra de contado')) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Determina si un movimiento es un fiado a crédito real (que generó o formó parte de la deuda).
+ */
+export function esFiadoReal(mov: Movimiento): boolean {
+  return mov.tipo === 'Fiado' && !esCompraContado(mov);
 }
 
 export type RolUsuario = 'Desarrollador' | 'Admin' | 'Supervisor' | 'Cajero';

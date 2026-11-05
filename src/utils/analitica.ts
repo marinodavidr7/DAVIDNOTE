@@ -1,5 +1,6 @@
 import { ClienteCalculado, EstadoPago, Movimiento } from '../types';
 import { formatoMoneda as formatearMonto } from './paymentCycle';
+import { guardarArchivoConDestino } from './fileSaver';
 
 const MS_POR_DIA = 86_400_000;
 
@@ -509,14 +510,7 @@ export function generarCsvAnalitica(analitica: AnaliticaNegocio): string {
   return filas.map(fila => fila.map(csvCampo).join(',')).join('\r\n');
 }
 
-export function descargarCsv(nombreArchivo: string, contenido: string): void {
+export async function descargarCsv(nombreArchivo: string, contenido: string): Promise<void> {
   const blob = new Blob(['\uFEFF' + contenido], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const enlace = document.createElement('a');
-  enlace.href = url;
-  enlace.download = nombreArchivo;
-  document.body.appendChild(enlace);
-  enlace.click();
-  document.body.removeChild(enlace);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await guardarArchivoConDestino(blob, nombreArchivo, 'text/csv;charset=utf-8;');
 }

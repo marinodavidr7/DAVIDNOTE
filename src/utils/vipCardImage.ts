@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import { ClienteCalculado, DatosColmado, generarNumeroCuentaCliente } from '../types';
+import { guardarArchivoConDestino } from './fileSaver';
 
 const SANS = '-apple-system, "Segoe UI", Roboto, Arial, sans-serif';
 const MONO = 'ui-monospace, "Cascadia Code", "Segoe UI Mono", Menlo, Consolas, monospace';
@@ -350,10 +351,17 @@ export async function descargarTarjetaVipImagen(
     .replace(/^_+|_+$/g, '')
     .toLowerCase() || 'cliente';
 
-  const enlace = document.createElement('a');
-  enlace.href = dataUrl;
-  enlace.download = `Tarjeta_VIP_${safeNombre}.png`;
-  document.body.appendChild(enlace);
-  enlace.click();
-  document.body.removeChild(enlace);
+  const filename = `Tarjeta_VIP_${safeNombre}.png`;
+  try {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    await guardarArchivoConDestino(blob, filename, 'image/png');
+  } catch {
+    const enlace = document.createElement('a');
+    enlace.href = dataUrl;
+    enlace.download = filename;
+    document.body.appendChild(enlace);
+    enlace.click();
+    document.body.removeChild(enlace);
+  }
 }

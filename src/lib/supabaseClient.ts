@@ -5,21 +5,73 @@ const env: Record<string, string | undefined> =
   (typeof process !== 'undefined' && process.env) ||
   {};
 
-const SUPABASE_URL =
+const SUPABASE_URL = (
   env.VITE_SUPABASE_URL ||
-  'https://njigifrvmpipsqbljuhx.supabase.co';
-
-const SUPABASE_KEY =
+  'https://njigifrvmpipsqbljuhx.supabase.co'
+).trim();
+const SUPABASE_KEY = (
   env.VITE_SUPABASE_ANON_KEY ||
   env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  'sb_publishable_HlrXOX7iW6mDN_Xa9x4weg_Ot6BgsGE';
+  'sb_publishable_HlrXOX7iW6mDN_Xa9x4weg_Ot6BgsGE'
+).trim();
 
-export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: {
-    persistSession: true,
-    autoRefreshToken: true
+// Indica si las credenciales de Supabase están correctamente provistas en el entorno
+export const isSupabaseConfigured: boolean = Boolean(
+  SUPABASE_URL &&
+  SUPABASE_KEY &&
+  !SUPABASE_URL.includes('placeholder') &&
+  (SUPABASE_URL.startsWith('http://') || SUPABASE_URL.startsWith('https://'))
+);
+
+const FALLBACK_URL = 'https://placeholder-offline.supabase.co';
+const FALLBACK_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.placeholder';
+
+export const supabase = createClient(
+  isSupabaseConfigured ? SUPABASE_URL : FALLBACK_URL,
+  isSupabaseConfigured ? SUPABASE_KEY : FALLBACK_KEY,
+  {
+    auth: {
+      persistSession: isSupabaseConfigured,
+      autoRefreshToken: isSupabaseConfigured
+    }
   }
-});
+);
+
+/**
+ * Cliente dedicado para canales de transmisión Realtime (como la pistola remota).
+ * NO persiste sesiones de usuario ni envía JWTs de autenticación, garantizando que
+ * la transmisión WebSocket funcione siempre de forma instantánea sin verse bloqueada
+ * por tokens de sesión expirados.
+ */
+export const supabaseRealtimeClient = createClient(
+  isSupabaseConfigured ? SUPABASE_URL : FALLBACK_URL,
+  isSupabaseConfigured ? SUPABASE_KEY : FALLBACK_KEY,
+  {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      storageKey: 'colmapp_realtime_isolated_storage',
+    },
+  }
+);
+
+// Auto-recuperación de JWT expirado en cliente principal para evitar errores PGRST303
+if (typeof window !== 'undefined' && isSupabaseConfigured) {
+  void supabase.auth.getSession().then(async ({ data, error }) => {
+    try {
+      const expiresAt = data?.session?.expires_at;
+      const isExpired = expiresAt ? expiresAt < Math.floor(Date.now() / 1000) : false;
+      if (error || isExpired) {
+        const { error: refreshErr } = await supabase.auth.refreshSession();
+        if (refreshErr) {
+          console.warn('[SupabaseClient] Sesión expirada no renovable; purgando token stale:', refreshErr.message);
+          await supabase.auth.signOut({ scope: 'local' });
+        }
+      }
+    } catch {}
+  });
+}
 
 export interface SupabaseConnectionStatus {
   connected: boolean;
@@ -42,7 +94,7 @@ export interface SupabaseConnectionStatus {
 export async function testSupabaseConnection(): Promise<SupabaseConnectionStatus> {
   const result: SupabaseConnectionStatus = {
     connected: false,
-    url: SUPABASE_URL,
+    url: isSupabaseConfigured ? SUPABASE_URL : 'No configurada (Modo Offline)',
     tables: {
       clientes: false,
       movimientos: false,
@@ -52,6 +104,11 @@ export async function testSupabaseConnection(): Promise<SupabaseConnectionStatus
     },
     checkedAt: new Date().toISOString()
   };
+
+  if (!isSupabaseConfigured) {
+    result.error = 'Credenciales de Supabase no configuradas en .env. La aplicación opera con base de datos local y almacenamiento offline.';
+    return result;
+  }
 
   try {
     // 1. Probar consulta a datos_colmado

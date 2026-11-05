@@ -1,0 +1,402 @@
+import React from 'react';
+import { store } from '../services/storeService';
+import { notificationService } from '../services/notificationService';
+import { Cliente, DatosColmado, Movimiento, Autorizado } from '../types';
+
+import { ReceiptModal } from './ReceiptModal';
+import { DeveloperMovementModal } from './DeveloperMovementModal';
+import { LimitExceededModal } from './LimitExceededModal';
+import { ApkGuideModal } from './ApkGuideModal';
+import { GoogleSheetsConfigModal } from './GoogleSheetsConfigModal';
+import { SupabaseConfigModal } from './SupabaseConfigModal';
+import { ColmadoSettingsModal } from './ColmadoSettingsModal';
+import { NotificationCenterModal } from './NotificationCenterModal';
+import { EditLimitModal } from './EditLimitModal';
+import { EditPaymentDaysModal } from './EditPaymentDaysModal';
+import { AuthorizedModal } from './AuthorizedModal';
+import { DeleteAuthorizedModal } from './DeleteAuthorizedModal';
+import { WhatsAppModal } from './WhatsAppModal';
+import { ClientQrModal } from './ClientQrModal';
+import { ClientNfcModal } from './ClientNfcModal';
+import { ProductsModal } from './ProductsModal';
+import { ChangePinModal } from './ChangePinModal';
+import { EditClientModal } from './EditClientModal';
+import { DeleteClientModal } from './DeleteClientModal';
+
+export interface AdminModalsContainerProps {
+  activeReceipt: Movimiento | null;
+  setActiveReceipt: (m: Movimiento | null) => void;
+  devMovementModal: any;
+  setDevMovementModal: any;
+  limitExceededData: any;
+  setLimitExceededData: (d: any) => void;
+  isApkGuideOpen: boolean;
+  setIsApkGuideOpen: (val: boolean) => void;
+  isSheetsConfigOpen: boolean;
+  setIsSheetsConfigOpen: (val: boolean) => void;
+  isSupabaseModalOpen: boolean;
+  setIsSupabaseModalOpen: (val: boolean) => void;
+  isColmadoSettingsOpen: boolean;
+  setIsColmadoSettingsOpen: (val: boolean) => void;
+  vistaTablaMovimientos: boolean;
+  setVistaTablaMovimientos: (val: boolean) => void;
+  datosColmado: DatosColmado;
+  setDatosColmado: (d: DatosColmado) => void;
+  isNotificationModalOpen: boolean;
+  setIsNotificationModalOpen: (val: boolean) => void;
+  currentView: string;
+  setCurrentView: (v: any) => void;
+  currentClient: any;
+  setCurrentClient: any;
+  adminClientes: any[];
+  openClientDetail: (cli: any) => void;
+  setAdminTab: (tab: any) => void;
+  setClientTab: (tab: any) => void;
+  editLimitModal: {
+    isOpen: boolean;
+    targetId: number;
+    nombre: string;
+    saldo: number;
+    limite: number;
+    esCliente: boolean;
+  };
+  setEditLimitModal: React.Dispatch<React.SetStateAction<{
+    isOpen: boolean;
+    targetId: number;
+    nombre: string;
+    saldo: number;
+    limite: number;
+    esCliente: boolean;
+  }>>;
+  editPaymentDaysModal: {
+    isOpen: boolean;
+    targetId: number;
+    nombre: string;
+    dias: string;
+  };
+  setEditPaymentDaysModal: React.Dispatch<React.SetStateAction<{
+    isOpen: boolean;
+    targetId: number;
+    nombre: string;
+    dias: string;
+  }>>;
+  authModal: any;
+  setAuthModal: any;
+  deleteAuthModal: {
+    autorizado: Autorizado | null;
+    targetClienteId: number;
+    esCliente: boolean;
+  };
+  setDeleteAuthModal: React.Dispatch<React.SetStateAction<{
+    autorizado: Autorizado | null;
+    targetClienteId: number;
+    esCliente: boolean;
+  }>>;
+  setClientAutorizados: (auts: Autorizado[]) => void;
+  whatsAppModalCliente: any;
+  setWhatsAppModalCliente: (c: any) => void;
+  activeQrModalCliente: any;
+  setActiveQrModalCliente: (c: any) => void;
+  activeNfcModalCliente: any;
+  setActiveNfcModalCliente: (c: any) => void;
+  selectedClientDetail: any;
+  setSelectedClientDetail: any;
+  isProductsModalOpen: boolean;
+  setIsProductsModalOpen: (val: boolean) => void;
+  isChangePinModalOpen: boolean;
+  setIsChangePinModalOpen: (val: boolean) => void;
+  clientToEdit: any;
+  setClientToEdit: (c: any) => void;
+  handleEditarCliente: any;
+  clientToDelete: any;
+  setClientToDelete: (c: any) => void;
+  handleEliminarCliente: any;
+  showToast: (titulo: string, msj: string, tipo?: 'success' | 'error' | 'info' | 'warning') => void;
+  vibrate: (ms?: number) => void;
+  refreshAdminDashboard: () => Promise<void>;
+  formatoMoneda: (monto: number) => string;
+}
+
+export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
+  activeReceipt,
+  setActiveReceipt,
+  devMovementModal,
+  setDevMovementModal,
+  limitExceededData,
+  setLimitExceededData,
+  isApkGuideOpen,
+  setIsApkGuideOpen,
+  isSheetsConfigOpen,
+  setIsSheetsConfigOpen,
+  isSupabaseModalOpen,
+  setIsSupabaseModalOpen,
+  isColmadoSettingsOpen,
+  setIsColmadoSettingsOpen,
+  vistaTablaMovimientos,
+  setVistaTablaMovimientos,
+  datosColmado,
+  setDatosColmado,
+  isNotificationModalOpen,
+  setIsNotificationModalOpen,
+  currentView,
+  setCurrentView,
+  currentClient,
+  setCurrentClient,
+  adminClientes,
+  openClientDetail,
+  setAdminTab,
+  setClientTab,
+  editLimitModal,
+  setEditLimitModal,
+  editPaymentDaysModal,
+  setEditPaymentDaysModal,
+  authModal,
+  setAuthModal,
+  deleteAuthModal,
+  setDeleteAuthModal,
+  setClientAutorizados,
+  whatsAppModalCliente,
+  setWhatsAppModalCliente,
+  activeQrModalCliente,
+  setActiveQrModalCliente,
+  activeNfcModalCliente,
+  setActiveNfcModalCliente,
+  selectedClientDetail,
+  setSelectedClientDetail,
+  isProductsModalOpen,
+  setIsProductsModalOpen,
+  isChangePinModalOpen,
+  setIsChangePinModalOpen,
+  clientToEdit,
+  setClientToEdit,
+  handleEditarCliente,
+  clientToDelete,
+  setClientToDelete,
+  handleEliminarCliente,
+  showToast,
+  vibrate,
+  refreshAdminDashboard,
+  formatoMoneda
+}) => {
+  return (
+    <>
+      <ReceiptModal
+        movimiento={activeReceipt}
+        onClose={() => setActiveReceipt(null)}
+        onOpenEdit={(m) => {
+          setActiveReceipt(null);
+          setDevMovementModal({
+            isOpen: true,
+            mode: 'editar',
+            movimiento: m,
+            initialClienteId: m.idCliente
+          });
+        }}
+      />
+      {store.isDeveloperSession() && devMovementModal.isOpen && (
+        <DeveloperMovementModal
+          isOpen={devMovementModal.isOpen}
+          mode={devMovementModal.mode}
+          movimientoToEdit={devMovementModal.movimiento}
+          initialClienteId={devMovementModal.initialClienteId}
+          onClose={() => setDevMovementModal((prev: any) => ({ ...prev, isOpen: false }))}
+          onSuccess={(msg) => {
+            showToast('Super Dev', msg, 'success');
+            refreshAdminDashboard();
+          }}
+        />
+      )}
+
+      <LimitExceededModal data={limitExceededData} onClose={() => setLimitExceededData(null)} />
+      <ApkGuideModal isOpen={store.isDeveloperSession() && isApkGuideOpen} onClose={() => setIsApkGuideOpen(false)} />
+      <GoogleSheetsConfigModal
+        isOpen={store.isDeveloperSession() && isSheetsConfigOpen}
+        onClose={() => setIsSheetsConfigOpen(false)}
+        onConfigChanged={refreshAdminDashboard}
+      />
+      <SupabaseConfigModal
+        isOpen={store.isDeveloperSession() && isSupabaseModalOpen}
+        onClose={() => setIsSupabaseModalOpen(false)}
+        onSynced={refreshAdminDashboard}
+      />
+      <ColmadoSettingsModal
+        isOpen={isColmadoSettingsOpen}
+        onClose={() => setIsColmadoSettingsOpen(false)}
+        vistaTablaMovimientos={vistaTablaMovimientos}
+        onToggleVistaTabla={(val) => {
+          setVistaTablaMovimientos(val);
+          showToast('Vista de Movimientos', val ? 'Formato Hoja de Cálculo activado' : 'Formato Tarjetas activado', 'info');
+        }}
+        onSaved={updated => {
+          setDatosColmado(updated);
+          showToast('Datos del Colmado Guardados', updated.nombre, 'success');
+        }}
+      />
+      <NotificationCenterModal
+        isOpen={isNotificationModalOpen}
+        onClose={() => setIsNotificationModalOpen(false)}
+        rol={currentView.startsWith('admin') ? 'admin' : 'cliente'}
+        clienteId={currentClient?.id}
+        onSelectNotification={(notif) => {
+          setIsNotificationModalOpen(false);
+          if (currentView.startsWith('admin')) {
+            if (notif.clienteId) {
+              const target = adminClientes.find(c => c.id === notif.clienteId);
+              if (target) openClientDetail(target);
+            }
+          } else if (notif.tipo === 'consumo' || notif.tipo === 'abono') {
+            setClientTab('movimientos');
+          }
+        }}
+        onOpenSettings={() => {
+          setIsNotificationModalOpen(false);
+          if (currentView.startsWith('admin')) {
+            setIsColmadoSettingsOpen(true);
+          } else {
+            setClientTab('perfil');
+          }
+        }}
+      />
+      <EditLimitModal
+        isOpen={editLimitModal.isOpen}
+        nombreCliente={editLimitModal.nombre}
+        saldoActual={editLimitModal.saldo}
+        limiteActual={editLimitModal.limite}
+        onClose={() => setEditLimitModal(prev => ({ ...prev, isOpen: false }))}
+        onSave={async nuevo => {
+          await store.actualizarLimiteCliente(editLimitModal.targetId, nuevo, editLimitModal.esCliente);
+          showToast('Límite actualizado', `Nuevo límite: ${formatoMoneda(nuevo)}`, 'success');
+          await refreshAdminDashboard();
+          if (editLimitModal.esCliente && currentClient) {
+            const updated = store.getDashboardAdmin();
+            updated.then(d => {
+              const cli = d.clientes.find(c => c.id === currentClient.id);
+              if (cli) setCurrentClient(cli);
+            });
+          }
+        }}
+      />
+      <EditPaymentDaysModal
+        isOpen={editPaymentDaysModal.isOpen}
+        nombreCliente={editPaymentDaysModal.nombre}
+        diasActuales={editPaymentDaysModal.dias}
+        onClose={() => setEditPaymentDaysModal(prev => ({ ...prev, isOpen: false }))}
+        onSave={async dias => {
+          await store.actualizarDiasPagoCliente(editPaymentDaysModal.targetId, dias);
+          showToast('Días de pago guardados', `Días: ${dias}`, 'success');
+          await refreshAdminDashboard();
+        }}
+      />
+      <AuthorizedModal
+        isOpen={authModal.isOpen}
+        modo={authModal.modo}
+        autorizado={authModal.autorizado}
+        onClose={() => setAuthModal((prev: any) => ({ ...prev, isOpen: false }))}
+        onSave={async (nombre, parentesco, telefono) => {
+          if (authModal.modo === 'editar' && authModal.autorizado) {
+            await store.editarAutorizado(authModal.autorizado.id, nombre, parentesco, authModal.esCliente, telefono);
+            showToast('Autorizado actualizado', nombre, 'success');
+          } else {
+            await store.agregarAutorizadoCliente(authModal.targetClienteId, nombre, parentesco, authModal.esCliente, telefono);
+            const cli = adminClientes.find(c => c.id === authModal.targetClienteId);
+            notificationService.notifyNuevoAutorizado(
+              cli?.nombre || 'Cliente',
+              nombre,
+              parentesco,
+              authModal.targetClienteId
+            ).catch(() => {});
+            showToast('Autorizado agregado', nombre, 'success');
+            if (currentView === 'admin-autorizado') {
+              setCurrentView('admin-dashboard');
+              setAdminTab('clientes');
+            }
+          }
+          if (authModal.esCliente) {
+            setClientAutorizados(store.getAutorizadosDeCliente(authModal.targetClienteId));
+          }
+          await refreshAdminDashboard();
+        }}
+      />
+      <DeleteAuthorizedModal
+        autorizado={deleteAuthModal.autorizado}
+        onClose={() => setDeleteAuthModal({ autorizado: null, targetClienteId: 0, esCliente: false })}
+        onConfirm={async () => {
+          if (deleteAuthModal.autorizado) {
+            await store.eliminarAutorizado(
+              deleteAuthModal.autorizado.id,
+              deleteAuthModal.targetClienteId,
+              deleteAuthModal.esCliente
+            );
+            showToast('Eliminado', deleteAuthModal.autorizado.nombre, 'success');
+            if (deleteAuthModal.esCliente) {
+              setClientAutorizados(store.getAutorizadosDeCliente(deleteAuthModal.targetClienteId));
+            }
+            await refreshAdminDashboard();
+          }
+        }}
+      />
+      <WhatsAppModal
+        isOpen={!!whatsAppModalCliente}
+        cliente={whatsAppModalCliente}
+        nombreColmado={datosColmado.nombre}
+        onClose={() => setWhatsAppModalCliente(null)}
+        showToast={showToast}
+        onSent={(c) => {
+          vibrate(20);
+          store.registrarLog('Colmadero', 'Admin', 'Envío Recordatorio WhatsApp', `Cliente: ${c.nombre} - Monto: ${formatoMoneda(c.saldo)}`);
+          showToast('WhatsApp Abierto', `Abriendo recordatorio para ${c.nombre}`, 'success');
+        }}
+      />
+      <ClientQrModal
+        cliente={activeQrModalCliente}
+        onClose={() => setActiveQrModalCliente(null)}
+      />
+      <ClientNfcModal
+        cliente={activeNfcModalCliente}
+        onClose={() => setActiveNfcModalCliente(null)}
+        onSuccess={async (nuevoUid) => {
+          await refreshAdminDashboard();
+          if (selectedClientDetail && activeNfcModalCliente && selectedClientDetail.id === activeNfcModalCliente.id) {
+            setSelectedClientDetail((prev: any) => prev ? { ...prev, nfcUid: nuevoUid || undefined } : null);
+          }
+          showToast(
+            nuevoUid ? 'NFC Vinculado' : 'NFC Desvinculado',
+            nuevoUid ? `Tag UID: ${nuevoUid}` : 'El tag NFC ha sido removido del cliente',
+            'success'
+          );
+        }}
+      />
+      <ProductsModal
+        isOpen={isProductsModalOpen}
+        onClose={() => setIsProductsModalOpen(false)}
+      />
+      <ChangePinModal
+        isOpen={isChangePinModalOpen}
+        cliente={currentClient}
+        onClose={() => setIsChangePinModalOpen(false)}
+        onSuccess={(nuevoPin) => {
+          vibrate(20);
+          showToast('PIN Actualizado', 'Tu nuevo PIN ha sido guardado exitosamente', 'success');
+          if (currentClient) {
+            setCurrentClient((prev: any) => prev ? { ...prev, pin: nuevoPin } : null);
+          }
+          refreshAdminDashboard();
+        }}
+      />
+      <EditClientModal
+        isOpen={!!clientToEdit}
+        cliente={clientToEdit}
+        onClose={() => setClientToEdit(null)}
+        onSave={handleEditarCliente}
+      />
+      <DeleteClientModal
+        isOpen={!!clientToDelete}
+        cliente={clientToDelete}
+        onClose={() => setClientToDelete(null)}
+        onConfirm={handleEliminarCliente}
+      />
+    </>
+  );
+};
+
+export default AdminModalsContainer;

@@ -14,10 +14,23 @@ import {
   Eye,
   ShoppingBag,
   FileSpreadsheet,
-  Loader2
+  Loader2,
+  Bell,
+  Volume2,
+  VolumeX,
+  Vibrate,
+  AlertTriangle,
+  DollarSign,
+  UserPlus,
+  Sparkles
 } from 'lucide-react';
 import { DatosColmado } from '../types';
 import { store } from '../services/storeService';
+import {
+  notificationService,
+  NotificationPreferences,
+  DEFAULT_NOTIFICATION_PREFERENCES
+} from '../services/notificationService';
 
 interface ColmadoSettingsModalProps {
   isOpen: boolean;
@@ -25,6 +38,7 @@ interface ColmadoSettingsModalProps {
   onSaved: (datos: DatosColmado) => void;
   vistaTablaMovimientos?: boolean;
   onToggleVistaTabla?: (val: boolean) => void;
+  initialTab?: 'formulario' | 'notificaciones' | 'preview';
 }
 
 export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
@@ -32,13 +46,21 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
   onClose,
   onSaved,
   vistaTablaMovimientos = false,
-  onToggleVistaTabla
+  onToggleVistaTabla,
+  initialTab = 'formulario'
 }) => {
   const [formData, setFormData] = useState<DatosColmado>(store.getDatosColmado());
-  const [tab, setTab] = useState<'formulario' | 'preview'>('formulario');
+  const [tab, setTab] = useState<'formulario' | 'notificaciones' | 'preview'>(initialTab);
   const [isSaved, setIsSaved] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [tablaView, setTablaView] = useState(vistaTablaMovimientos);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(() =>
+    notificationService.getPreferences()
+  );
+  const [permStatus, setPermStatus] = useState<NotificationPermission>(() =>
+    notificationService.getPermissionStatus()
+  );
+  const [testSuccess, setTestSuccess] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -46,14 +68,57 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
       setIsSaved(false);
       setIsSaving(false);
       setTablaView(vistaTablaMovimientos);
+      setNotifPrefs(notificationService.getPreferences());
+      setPermStatus(notificationService.getPermissionStatus());
+      setTab(initialTab);
     }
-  }, [isOpen, vistaTablaMovimientos]);
+  }, [isOpen, vistaTablaMovimientos, initialTab]);
 
   if (!isOpen) return null;
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
     setFormData(prev => ({ ...prev, [name]: value }));
+  };
+
+  const handleTogglePref = (key: keyof NotificationPreferences) => {
+    const updated = notificationService.updatePreferences({
+      [key]: !notifPrefs[key]
+    });
+    setNotifPrefs(updated);
+  };
+
+  const handleSetAllPrefs = (enabled: boolean) => {
+    const updated = notificationService.updatePreferences({
+      recibirAlertasConsumo: enabled,
+      recibirAlertasAbono: enabled,
+      recibirAlertasLimite: enabled,
+      recibirAlertasClientes: enabled,
+      sonidoAlerta: enabled,
+      vibracionAlerta: enabled,
+    });
+    setNotifPrefs(updated);
+  };
+
+  const handleRequestPermission = async () => {
+    const res = await notificationService.requestPermission();
+    setPermStatus(res);
+  };
+
+  const handleTestAlert = async () => {
+    notificationService.playChime();
+    setTestSuccess(true);
+    await notificationService.sendNotification({
+      tipo: 'consumo',
+      titulo: '🔔 Prueba de Notificación de Consumo',
+      cuerpo: 'Esta es una prueba de alerta en Colmapp. Tus preferencias están funcionando correctamente.',
+      targetRol: 'admin',
+      clienteNombre: 'Cliente de Prueba',
+      monto: 150
+    });
+    setTimeout(() => {
+      setTestSuccess(false);
+    }, 3000);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -88,6 +153,8 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
       nota: '¡Gracias por su preferencia! Servicio a domicilio disponible.'
     };
     setFormData(defaultData);
+    const resetPrefs = notificationService.updatePreferences(DEFAULT_NOTIFICATION_PREFERENCES);
+    setNotifPrefs(resetPrefs);
   };
 
   return (
@@ -101,52 +168,68 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
               <Store className="w-6 h-6 text-yellow-300" />
             </div>
             <div>
-              <h2 className="text-lg font-black tracking-tight">Datos del Colmado</h2>
+              <h2 className="text-lg font-black tracking-tight">Ajustes del Colmado</h2>
               <p className="text-xs text-blue-200">
-                Nombre, dirección, teléfono, horario y datos oficiales
+                Identidad, horarios y control de notificaciones y alertas
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition"
+            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-slate-200 px-5 pt-3 bg-slate-50 gap-4">
+        <div className="flex border-b border-slate-200 px-5 pt-3 bg-slate-50 gap-2 sm:gap-4 overflow-x-auto">
           <button
             type="button"
             onClick={() => setTab('formulario')}
-            className={`pb-3 text-xs font-bold transition border-b-2 flex items-center gap-1.5 ${
+            className={`pb-3 text-xs font-bold transition border-b-2 flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === 'formulario'
                 ? 'border-blue-600 text-blue-700'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <Store className="w-4 h-4" />
-            Editar Información
+            Datos Oficiales
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('notificaciones')}
+            className={`pb-3 text-xs font-bold transition border-b-2 flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              tab === 'notificaciones'
+                ? 'border-blue-600 text-blue-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Bell className="w-4 h-4 text-indigo-600" />
+            Notificaciones y Alertas
+            {!notifPrefs.recibirAlertasConsumo && (
+              <span className="w-2 h-2 rounded-full bg-amber-500 ml-0.5" title="Consumos silenciados" />
+            )}
           </button>
 
           <button
             type="button"
             onClick={() => setTab('preview')}
-            className={`pb-3 text-xs font-bold transition border-b-2 flex items-center gap-1.5 ${
+            className={`pb-3 text-xs font-bold transition border-b-2 flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === 'preview'
                 ? 'border-blue-600 text-blue-700'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <Eye className="w-4 h-4" />
-            Vista Previa de la Ficha
+            Vista Previa Ficha
           </button>
         </div>
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-5">
-          {tab === 'formulario' ? (
+          {tab === 'formulario' && (
             <form id="colmado-settings-form" onSubmit={handleSave} className="space-y-4">
               
               {/* Nombre y Slogan */}
@@ -166,13 +249,13 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
                     value={formData.nombre}
                     onChange={handleChange}
                     placeholder="Ej. Súper Colmado DAVID"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white text-sm font-semibold text-slate-900"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white text-sm text-slate-900 font-medium"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Slogan o Lema Comercial
+                    Slogan o Frase Identificativa
                   </label>
                   <input
                     type="text"
@@ -180,37 +263,34 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
                     value={formData.slogan}
                     onChange={handleChange}
                     placeholder="Ej. Tu colmado de confianza"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white text-sm text-slate-900"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white text-sm text-slate-900 font-medium"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Etiqueta del Cliente (badge)
+                    Etiqueta de Cliente en la App
                   </label>
                   <input
                     type="text"
                     name="etiquetaCliente"
                     value={formData.etiquetaCliente || ''}
                     onChange={handleChange}
-                    placeholder="Ej. Cliente VIP"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white text-sm text-slate-900"
+                    placeholder="Ej. Cliente VIP, Vecino Distinguido"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white text-sm text-slate-900 font-medium"
                   />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Se muestra junto al nombre del cliente en su panel (ej. Cliente VIP, Cliente Oro).
-                  </p>
                 </div>
               </div>
 
-              {/* Ubicación y Dirección */}
+              {/* Ubicación y Teléfonos */}
               <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200/80 space-y-3">
                 <span className="text-[11px] font-black uppercase text-blue-800 tracking-wider flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" /> Ubicación y Dirección
+                  <MapPin className="w-3.5 h-3.5" /> Ubicación y Contacto
                 </span>
                 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Dirección Física *
+                    Dirección Física Completa *
                   </label>
                   <input
                     type="text"
@@ -218,25 +298,15 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
                     required
                     value={formData.direccion}
                     onChange={handleChange}
-                    placeholder="Calle, número, sector, ciudad"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white text-sm text-slate-900"
+                    placeholder="Ej. Calle Principal #45, Ensanche La Fe, Santo Domingo"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white text-sm text-slate-900 font-medium"
                   />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Esta dirección aparecerá en los recibos impresos en PDF y en la ficha de los clientes.
-                  </p>
                 </div>
-              </div>
 
-              {/* Teléfonos y Contacto */}
-              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200/80 space-y-3">
-                <span className="text-[11px] font-black uppercase text-blue-800 tracking-wider flex items-center gap-1">
-                  <Phone className="w-3.5 h-3.5" /> Canales de Contacto
-                </span>
-                
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Teléfono de Llamadas *
+                    <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <Phone className="w-3 h-3 text-blue-600" /> Teléfono Fijo / Móvil *
                     </label>
                     <input
                       type="text"
@@ -375,8 +445,326 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
                 </div>
               </div>
             </form>
-          ) : (
-            /* Vista Previa de la Ficha */
+          )}
+
+          {/* TAB 2: AJUSTES DE NOTIFICACIONES Y ALERTAS */}
+          {tab === 'notificaciones' && (
+            <div className="space-y-5 animate-in fade-in duration-150">
+              <div className="bg-indigo-50 border border-indigo-100 p-4 rounded-2xl">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-indigo-500/20">
+                    <Bell className="w-5 h-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <h3 className="text-sm font-bold text-indigo-950">
+                      Configuración de Notificaciones Push y Alertas
+                    </h3>
+                    <p className="text-xs text-indigo-700/90 mt-0.5 leading-relaxed">
+                      Personaliza las alertas que emite Colmapp. Puedes activar o desactivar avisos individuales de fiados, abonos, límites de crédito y efectos sonoros.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Estado del Permiso Push en el Dispositivo */}
+              <div className={`p-3.5 rounded-2xl border transition-all ${
+                permStatus === 'granted'
+                  ? 'bg-emerald-50/80 border-emerald-200'
+                  : permStatus === 'denied'
+                  ? 'bg-rose-50 border-rose-200'
+                  : 'bg-amber-50/80 border-amber-200'
+              }`}>
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                      permStatus === 'granted'
+                        ? 'bg-emerald-600 text-white'
+                        : permStatus === 'denied'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-amber-600 text-white'
+                    }`}>
+                      <Bell className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                        <span>Permiso del Sistema:</span>
+                        <span className={`px-2 py-0.5 text-[11px] font-bold rounded-full ${
+                          permStatus === 'granted'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : permStatus === 'denied'
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}>
+                          {permStatus === 'granted'
+                            ? '✓ Autorizado'
+                            : permStatus === 'denied'
+                            ? '✕ Bloqueado en Navegador'
+                            : '⏳ Pendiente de Aprobación'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 mt-0.5 leading-tight">
+                        {permStatus === 'granted'
+                          ? 'Las notificaciones push del sistema están listas y activas en este dispositivo.'
+                          : permStatus === 'denied'
+                          ? 'Las alertas están bloqueadas por el navegador. Habilítalas en el icono del candado en la barra de URL.'
+                          : 'Haz clic para permitir que el dispositivo muestre alertas cuando Colmapp esté en segundo plano.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {permStatus !== 'granted' && (
+                    <button
+                      type="button"
+                      onClick={handleRequestPermission}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm transition shrink-0 cursor-pointer text-center"
+                    >
+                      Habilitar Permiso
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Botones de acción rápida */}
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-[11px] font-black uppercase text-slate-500 tracking-wider flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                  Alertas Específicas
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSetAllPrefs(true)}
+                    className="text-[11px] font-bold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer"
+                  >
+                    Activar todas
+                  </button>
+                  <span className="text-slate-300">|</span>
+                  <button
+                    type="button"
+                    onClick={() => handleSetAllPrefs(false)}
+                    className="text-[11px] font-bold text-slate-500 hover:text-slate-700 hover:underline cursor-pointer"
+                  >
+                    Silenciar todas
+                  </button>
+                </div>
+              </div>
+
+              {/* Categorías de Notificaciones */}
+              <div className="space-y-3">
+                {/* 1. Alertas de Consumos y Fiados */}
+                <div className="p-3.5 bg-white border border-slate-200 rounded-2xl flex items-center justify-between gap-3 shadow-2xs hover:border-slate-300 transition">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
+                      <ShoppingBag className="w-5 h-5 text-amber-600" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Alertas de Consumos y Fiados
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                        Avisar en tiempo real cuando se registre una compra o fiado de un cliente.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTogglePref('recibirAlertasConsumo')}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
+                      notifPrefs.recibirAlertasConsumo ? 'bg-amber-500' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notifPrefs.recibirAlertasConsumo ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 2. Alertas de Abonos y Pagos */}
+                <div className="p-3.5 bg-white border border-slate-200 rounded-2xl flex items-center justify-between gap-3 shadow-2xs hover:border-slate-300 transition">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 mt-0.5">
+                      <DollarSign className="w-5 h-5 text-emerald-600" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Alertas de Abonos y Pagos
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                        Notificar cuando se acredite un pago al saldo de un cliente.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTogglePref('recibirAlertasAbono')}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
+                      notifPrefs.recibirAlertasAbono ? 'bg-emerald-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notifPrefs.recibirAlertasAbono ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 3. Alertas de Límite de Crédito */}
+                <div className="p-3.5 bg-white border border-slate-200 rounded-2xl flex items-center justify-between gap-3 shadow-2xs hover:border-slate-300 transition">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-red-100 text-red-800 flex items-center justify-center shrink-0 mt-0.5">
+                      <AlertTriangle className="w-5 h-5 text-red-600" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Alertas de Límite de Crédito
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                        Avisos urgentes si una cuenta supera o alcanza su tope máximo de fiado.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTogglePref('recibirAlertasLimite')}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
+                      notifPrefs.recibirAlertasLimite ? 'bg-red-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notifPrefs.recibirAlertasLimite ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 4. Nuevos Clientes y Autorizados */}
+                <div className="p-3.5 bg-white border border-slate-200 rounded-2xl flex items-center justify-between gap-3 shadow-2xs hover:border-slate-300 transition">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-800 flex items-center justify-center shrink-0 mt-0.5">
+                      <UserPlus className="w-5 h-5 text-indigo-600" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Nuevos Clientes y Autorizados
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                        Avisar cuando se dé de alta una nueva cuenta o un nuevo familiar autorizado.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTogglePref('recibirAlertasClientes')}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
+                      notifPrefs.recibirAlertasClientes ? 'bg-indigo-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notifPrefs.recibirAlertasClientes ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Ajustes de Sonido y Vibración */}
+              <div className="space-y-3 pt-2 border-t border-slate-200">
+                <span className="text-[11px] font-black uppercase text-slate-500 tracking-wider flex items-center gap-1.5 px-1">
+                  <Volume2 className="w-3.5 h-3.5 text-blue-600" />
+                  Efectos Sonoros y Hápticos
+                </span>
+
+                {/* Tono Sonoro */}
+                <div className="p-3.5 bg-white border border-slate-200 rounded-2xl flex items-center justify-between gap-3 shadow-2xs hover:border-slate-300 transition">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-blue-100 text-blue-800 flex items-center justify-center shrink-0 mt-0.5">
+                      {notifPrefs.sonidoAlerta ? (
+                        <Volume2 className="w-5 h-5 text-blue-600" />
+                      ) : (
+                        <VolumeX className="w-5 h-5 text-slate-400" />
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Sonido de Alerta (Chime Suave)
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                        Reproduce un timbre de dos tonos amigable al recibir un aviso.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTogglePref('sonidoAlerta')}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
+                      notifPrefs.sonidoAlerta ? 'bg-blue-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notifPrefs.sonidoAlerta ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Vibración */}
+                <div className="p-3.5 bg-white border border-slate-200 rounded-2xl flex items-center justify-between gap-3 shadow-2xs hover:border-slate-300 transition">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-teal-100 text-teal-800 flex items-center justify-center shrink-0 mt-0.5">
+                      <Vibrate className="w-5 h-5 text-teal-600" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Vibración en Dispositivo Móvil
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                        Vibración háptica suave al recibir notificaciones en teléfonos y tablets.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTogglePref('vibracionAlerta')}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
+                      notifPrefs.vibracionAlerta ? 'bg-teal-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        notifPrefs.vibracionAlerta ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Botón de Prueba */}
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={handleTestAlert}
+                  className="w-full py-2.5 px-4 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
+                >
+                  <Bell className="w-4 h-4 text-indigo-600" />
+                  <span>Probar Notificación y Sonido Ahora</span>
+                  {testSuccess && (
+                    <span className="text-[10px] bg-emerald-600 text-white font-bold px-2 py-0.5 rounded-full ml-1 animate-in zoom-in-75">
+                      ¡Probado con éxito!
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: VISTA PREVIA DE LA FICHA */}
+          {tab === 'preview' && (
             <div className="space-y-4">
               <div className="bg-gradient-to-b from-blue-900 via-blue-800 to-indigo-950 text-white rounded-3xl p-5 shadow-xl relative overflow-hidden">
                 <div className="w-14 h-14 bg-white/20 rounded-2xl flex items-center justify-center mb-3">
@@ -442,7 +830,7 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
           <button
             type="button"
             onClick={handleReset}
-            className="px-3 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 transition rounded-xl hover:bg-slate-200/60"
+            className="px-3 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 transition rounded-xl hover:bg-slate-200/60 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Restablecer
@@ -452,40 +840,51 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-900 transition rounded-xl hover:bg-slate-200/60"
+              className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-900 transition rounded-xl hover:bg-slate-200/60 cursor-pointer"
             >
-              Cancelar
+              Cerrar
             </button>
 
-            <button
-              type="submit"
-              form="colmado-settings-form"
-              disabled={isSaving}
-              className={`px-5 py-2.5 rounded-xl font-bold text-xs text-white flex items-center gap-2 shadow-lg transition active:scale-98 ${
-                isSaved
-                  ? 'bg-emerald-600 hover:bg-emerald-700'
-                  : isSaving
-                  ? 'bg-blue-400 cursor-not-allowed opacity-90'
-                  : 'bg-blue-600 hover:bg-blue-700'
-              }`}
-            >
-              {isSaved ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4" />
-                  ¡Guardado!
-                </>
-              ) : isSaving ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Guardando en la nube...
-                </>
-              ) : (
-                <>
-                  <Save className="w-4 h-4" />
-                  Guardar Datos
-                </>
-              )}
-            </button>
+            {tab === 'formulario' ? (
+              <button
+                type="submit"
+                form="colmado-settings-form"
+                disabled={isSaving}
+                className={`px-5 py-2.5 rounded-xl font-bold text-xs text-white flex items-center gap-2 shadow-lg transition active:scale-98 cursor-pointer ${
+                  isSaved
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : isSaving
+                    ? 'bg-blue-400 cursor-not-allowed opacity-90'
+                    : 'bg-blue-600 hover:bg-blue-700'
+                }`}
+              >
+                {isSaved ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    ¡Guardado!
+                  </>
+                ) : isSaving ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Guardando...
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4" />
+                    Guardar Datos
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-lg transition active:scale-98 cursor-pointer flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                Listo
+              </button>
+            )}
           </div>
         </div>
 

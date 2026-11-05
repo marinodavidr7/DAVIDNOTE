@@ -109,8 +109,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <ShoppingBag className="w-7 h-7 text-white" />
           </div>
           <div className="min-w-0">
-            <h1 className="text-2xl font-black text-slate-900 tracking-tight truncate">{datosColmado.nombre}</h1>
-            <p className="text-xs text-slate-500 font-medium truncate">{datosColmado.slogan}</p>
+            <h1 className="text-2xl font-black text-slate-900 tracking-tight truncate">Colmapp</h1>
+            <p className="text-xs text-slate-500 font-medium truncate">{datosColmado.nombre} · {datosColmado.slogan}</p>
           </div>
         </div>
 
@@ -131,9 +131,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         </div>
 
-        <div className="relative z-10 flex items-center gap-1.5 text-[11px] text-slate-500">
+        <div className="relative z-10 flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-          <span>Acceso seguro y cifrado · v2.2</span>
+          <span>Acceso seguro y Cifrado para Colmapp · v2.2 Colmapp</span>
         </div>
       </div>
 
@@ -164,9 +164,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <Shield className="w-8 h-8 sm:w-10 sm:h-10 text-white" />
               )}
             </div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              {datosColmado.nombre}
+            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+              Colmapp
             </h1>
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200/80 px-3 py-1 rounded-full mt-1.5 mb-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span>{datosColmado.nombre || 'Súper Colmado DAVID'}</span>
+            </div>
             <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1">
               {role === 'client'
                 ? 'Consulta tu balance de fiado e historial'
@@ -387,12 +391,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         {/* Security & Support Footer */}
         <div className="w-full max-w-md mx-auto text-center pt-4 pb-2 text-xs text-slate-400 space-y-1">
-          <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
+          <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500 font-medium">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Acceso seguro y cifrado para {datosColmado.nombre}</span>
+            <span>Acceso seguro y Cifrado para Colmapp</span>
           </div>
-          <div className="text-[10px] text-slate-400">
-            v2.2 · Súper Colmado DAVID
+          <div className="text-[10px] text-slate-400 font-semibold">
+            v2.2 Colmapp
           </div>
         </div>
       </div>

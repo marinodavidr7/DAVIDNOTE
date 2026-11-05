@@ -654,7 +654,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                           </div>
                           {u.ultimoAcceso && (
                             <div className="text-[10px] text-slate-400">
-                              Último acceso: {new Date(u.ultimoAcceso).toLocaleDateString('es-DO', { timeZone: 'America/Santo_Domingo' })} {new Date(u.ultimoAcceso).toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Santo_Domingo' })}
+                              Último acceso: {new Date(u.ultimoAcceso).toLocaleDateString('es-DO', { timeZone: typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Santo_Domingo' : 'America/Santo_Domingo' })} {new Date(u.ultimoAcceso).toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Santo_Domingo' : 'America/Santo_Domingo' })}
                             </div>
                           )}
 

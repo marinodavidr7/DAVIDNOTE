@@ -20,8 +20,8 @@ import {
   Plus,
   UserCheck
 } from 'lucide-react';
-import { ClienteCalculado, DatosColmado, Autorizado, Movimiento } from '../types';
-import { formatoMoneda } from '../utils/paymentCycle';
+import { ClienteCalculado, DatosColmado, Autorizado, Movimiento, esFiadoReal } from '../types';
+import { formatoMoneda, obtenerFechaLocalIso } from '../utils/paymentCycle';
 import { WhatsAppIcon } from './WhatsAppButton';
 import { ClientVipCard } from './ClientVipCard';
 
@@ -84,7 +84,7 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
     let fiados = 0;
     let abonos = 0;
     movimientosOrdenados.forEach(m => {
-      if (m.tipo === 'Fiado') fiados += m.monto;
+      if (esFiadoReal(m)) fiados += m.monto;
       else if (m.tipo === 'Abono') abonos += m.monto;
     });
     return { totalFiados: fiados, totalAbonos: abonos };
@@ -192,7 +192,10 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
             )}
 
             {/* Banner WhatsApp */}
-            <div className="flex justify-between items-center bg-[#e8f5e9] border border-[#c8e6c9] p-3 rounded-xl">
+            <div
+              onClick={onOpenWhatsApp}
+              className="flex justify-between items-center bg-[#e8f5e9] hover:bg-[#dff5e1] border border-[#c8e6c9] p-3 rounded-xl cursor-pointer active:scale-98 transition shadow-2xs"
+            >
               <div className="flex items-center gap-2.5">
                 <div className="bg-[#25d366] text-white w-[35px] h-[35px] rounded-full flex justify-center items-center text-lg shrink-0 shadow-2xs">
                   <WhatsAppIcon className="w-4 h-4" />
@@ -204,7 +207,10 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
               </div>
               <button
                 type="button"
-                onClick={onOpenWhatsApp}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenWhatsApp();
+                }}
                 className="bg-[#e8f5e9] hover:bg-[#d8edd9] text-[#2e7d32] border-none py-1.5 px-3 rounded-full text-xs font-semibold cursor-pointer flex items-center gap-1 shrink-0 transition"
               >
                 <span>Abrir</span>
@@ -366,7 +372,7 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                                 {m.tipo}{m.autorizadoNombre ? ` - ${m.autorizadoNombre}` : ''}
                               </h4>
                               <p className="text-[11px] text-[#999]">
-                                {m.fechaTexto || m.fechaHora?.slice(0, 10)} • {m.hora || ''}
+                                {m.fechaTexto || obtenerFechaLocalIso(m.fechaHora)} • {m.hora || ''}
                               </p>
                             </div>
                           </div>
@@ -416,7 +422,7 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                               className="hover:bg-slate-50 cursor-pointer"
                             >
                               <td className="p-2.5 border-r border-[#e0e0e0] text-[#333] whitespace-nowrap">
-                                {m.fechaTexto || m.fechaHora?.slice(0, 10)}
+                                {m.fechaTexto || obtenerFechaLocalIso(m.fechaHora)}
                               </td>
                               <td className="p-2.5 border-r border-[#e0e0e0] text-[#333] whitespace-nowrap">
                                 {m.hora || '—'}
@@ -476,7 +482,7 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                           </div>
                         </td>
                         <td className="p-3 font-bold text-[#333] text-[11px]">
-                          Registros: {movimientosOrdenados.length}
+                          Registros: <span className="text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded font-extrabold">{movimientosOrdenados.filter(m => m.tipo === 'Fiado' && !m.pagado).length}</span> <span className="text-slate-500 font-medium">pendientes</span>
                         </td>
                         <td className="p-3 font-bold text-[#d32f2f] text-[11px]">
                           Balance: {formatoMoneda(client.saldo)}

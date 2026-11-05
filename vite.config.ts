@@ -4,12 +4,61 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function pistolaLocalBridgePlugin() {
+  const rooms = new Map<string, Array<{ id: string; msg: any; time: number }>>();
+
+  return {
+    name: 'pistola-local-bridge',
+    configureServer(server: any) {
+      server.middlewares.use('/api/pistola/send', (req: any, res: any) => {
+        if (req.method === 'POST') {
+          let body = '';
+          req.on('data', (chunk: any) => (body += chunk));
+          req.on('end', () => {
+            try {
+              const data = JSON.parse(body);
+              const code = data.pairingCode;
+              if (code) {
+                if (!rooms.has(code)) rooms.set(code, []);
+                const q = rooms.get(code)!;
+                q.push({ id: Math.random().toString(36), msg: data, time: Date.now() });
+                if (q.length > 80) q.shift();
+              }
+              res.setHeader('Content-Type', 'application/json');
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              res.end(JSON.stringify({ ok: true }));
+            } catch {
+              res.statusCode = 400;
+              res.end('invalid');
+            }
+          });
+          return;
+        }
+        res.statusCode = 405;
+        res.end();
+      });
+
+      server.middlewares.use('/api/pistola/poll', (req: any, res: any) => {
+        const parsed = new URL(req.url, 'http://localhost');
+        const code = parsed.searchParams.get('code');
+        const since = Number(parsed.searchParams.get('since') || 0);
+        const q = (code && rooms.get(code)) || [];
+        const messages = q.filter((m) => m.time > since).map((m) => m.msg);
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.end(JSON.stringify({ messages, now: Date.now() }));
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   // Build nativa (Capacitor/Android): se desactiva PWA/Service Worker.
   // Usa `npm run build:native` (--mode capacitor) o CAPACITOR=1.
   const isNative = mode === 'capacitor' || process.env.CAPACITOR === '1';
   return {
     plugins: [
+      pistolaLocalBridgePlugin(),
       react(),
       tailwindcss(),
       ...(isNative ? [] : [VitePWA({
@@ -17,9 +66,9 @@ export default defineConfig(({ mode }) => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg', 'og-image.png'],
         manifest: {
           id: '/',
-          name: 'Súper Colmado DAVID',
-          short_name: 'ColmadoDAVID',
-          description: 'Control de fiados, clientes y abonos para Súper Colmado DAVID.',
+          name: 'Colmapp',
+          short_name: 'Colmapp',
+          description: 'Colmapp - Control de fiados, clientes y abonos.',
           theme_color: '#1e40af',
           background_color: '#0f172a',
           display: 'standalone',
@@ -62,7 +111,7 @@ export default defineConfig(({ mode }) => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname || '.', '.'),
       },
       dedupe: ['react', 'react-dom'],
     },

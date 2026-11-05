@@ -1,8 +1,14 @@
 node_modules/
 build/
 dist/
+dist-aistudio/
 coverage/
 .DS_Store
+Thumbs.db
 *.log
+*.crdownload
 .env*
 !.env.example
+.aistudio/
+.vscode/
+.idea/

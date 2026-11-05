@@ -547,32 +547,11 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
               </button>
             </div>
           </div>
-
-          {/* Simulador rápido de QR para pruebas */}
-          <div className="bg-slate-50 p-2.5 rounded-2xl border border-slate-100 space-y-1.5">
-            <div className="text-[10px] font-bold text-slate-600 uppercase tracking-wide flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-amber-500" />
-              <span>Prueba Rápida de Escaneo QR:</span>
-            </div>
-            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-              {clientes.slice(0, 4).map(c => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => processDetectedQr(String(c.id))}
-                  className="px-2.5 py-1 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-2xs transition active:scale-95"
-                >
-                  <QrCode className="w-2.5 h-2.5 text-blue-600" />
-                  <span>{c.nombre} {c.apodo && `(${c.apodo})`}</span>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       )}
 
       {/* ============================================================ */}
-      {/* 3. MODO: LECTOR NFC CON RADAR & SIMULADOR DE CHIP */}
+      {/* 3. MODO: LECTOR NFC CON RADAR */}
       {/* ============================================================ */}
       {activeMode === 'nfc' && (
         <div className="bg-white rounded-3xl p-4 sm:p-5 border-2 border-indigo-200 shadow-sm space-y-4 animate-in fade-in zoom-in-95 duration-200">
@@ -586,7 +565,7 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
                 <p className="text-[10px] text-slate-500">
                   {nfcSupported
                     ? 'Sensor Web NFC activado. Acerca la tarjeta o celular al dispositivo'
-                    : 'Modo NFC activo. Acerca un tag NFC o simula el toque de tarjeta'}
+                    : 'Modo NFC activo. Acerca un tag NFC al dispositivo'}
                 </p>
               </div>
             </div>
@@ -638,42 +617,6 @@ export const ClientSearchScanner: React.FC<ClientSearchScannerProps> = ({
               <Zap className="w-3.5 h-3.5" />
               <span>{nfcSupported ? 'Reiniciar Lector NFC' : 'Escanear Sensor NFC'}</span>
             </button>
-          </div>
-
-          {/* Tarjetas NFC Virtuales para Simulación Táctil */}
-          <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wide flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Simular Toque de Tarjeta NFC:</span>
-              </span>
-              <span className="text-[10px] text-slate-400">Haz clic para probar</span>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1">
-              {clientes.slice(0, 6).map(c => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => {
-                    processDetectedNfc(c.nfcUid || `NFC-${c.id}`, c.nfcUid);
-                  }}
-                  className="p-2.5 bg-white hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-xl text-left transition active:scale-95 shadow-2xs group flex items-center justify-between"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-800 truncate group-hover:text-indigo-700">
-                      {c.nombre}
-                    </div>
-                    <div className="text-[10px] text-slate-400 font-mono">
-                      {c.nfcUid || `NFC-${c.id.toString().padStart(4, '0')}`} {c.apodo && `· ${c.apodo}`}
-                    </div>
-                  </div>
-                  <div className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0 ml-2 group-hover:bg-indigo-600 group-hover:text-white transition">
-                    <Wifi className="w-3 h-3" />
-                  </div>
-                </button>
-              ))}
-            </div>
           </div>
 
           {/* Entrada Manual de UID NFC */}

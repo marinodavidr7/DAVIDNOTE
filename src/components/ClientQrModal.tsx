@@ -3,6 +3,7 @@ import { X, QrCode, Download, Copy, Check, Radio } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ClienteCalculado, generarNumeroCuentaCliente } from '../types';
 import { formatoMoneda } from '../utils/paymentCycle';
+import { guardarArchivoConDestino } from '../utils/fileSaver';
 
 interface ClientQrModalProps {
   cliente: ClienteCalculado | null;
@@ -65,12 +66,19 @@ export const ClientQrModal: React.FC<ClientQrModalProps> = ({ cliente, onClose }
     }
   };
 
-  const handleDescargarQR = () => {
-    if (!qrDataUrl) return;
-    const link = document.createElement('a');
-    link.download = `QR_Cliente_${cliente.nombre.replace(/\s+/g, '_')}.png`;
-    link.href = qrDataUrl;
-    link.click();
+  const handleDescargarQR = async () => {
+    if (!qrDataUrl || !cliente) return;
+    const filename = `QR_Cliente_${cliente.nombre.replace(/\s+/g, '_')}.png`;
+    try {
+      const res = await fetch(qrDataUrl);
+      const blob = await res.blob();
+      await guardarArchivoConDestino(blob, filename, 'image/png');
+    } catch {
+      const link = document.createElement('a');
+      link.download = filename;
+      link.href = qrDataUrl;
+      link.click();
+    }
   };
 
   return (

@@ -121,18 +121,25 @@ export const ClientVipCard: React.FC<ClientVipCardProps> = ({
 
             {/* Fila Inferior: Titular, Código y Marca Débito DAVID */}
             <div className="relative z-10 flex items-end justify-between gap-3 pt-3">
-              <div className="flex-1 min-w-0 pr-1">
-                <div className="text-[9px] font-bold text-orange-100 uppercase tracking-wider">
-                  TITULAR
-                </div>
-                <div
-                  className="text-sm @sm:text-base @md:text-lg font-black text-white tracking-wide uppercase leading-tight truncate"
-                  title={cliente.nombre}
-                >
-                  {cliente.nombre}
-                </div>
-                <div className="text-[10px] @sm:text-[11px] font-mono font-bold text-white tracking-widest mt-0.5">
-                  {numeroCuenta}
+              <div className="flex items-center gap-2.5 flex-1 min-w-0 pr-1">
+                {cliente.foto && (
+                  <div className="w-9 h-9 @sm:w-10 @sm:h-10 rounded-full overflow-hidden ring-2 ring-white/70 shadow-md shrink-0">
+                    <img src={cliente.foto} alt={cliente.nombre} className="w-full h-full object-cover" />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-[9px] font-bold text-orange-100 uppercase tracking-wider">
+                    TITULAR
+                  </div>
+                  <div
+                    className="text-sm @sm:text-base @md:text-lg font-black text-white tracking-wide uppercase leading-tight truncate"
+                    title={cliente.nombre}
+                  >
+                    {cliente.nombre}
+                  </div>
+                  <div className="text-[10px] @sm:text-[11px] font-mono font-bold text-white tracking-widest mt-0.5">
+                    {numeroCuenta}
+                  </div>
                 </div>
               </div>
 

@@ -14,7 +14,7 @@ import {
   Server
 } from 'lucide-react';
 import { supabaseSync } from '../services/supabaseSyncService';
-import { SupabaseConnectionStatus } from '../lib/supabaseClient';
+import { SupabaseConnectionStatus, isSupabaseConfigured } from '../lib/supabaseClient';
 
 interface SupabaseConfigModalProps {
   isOpen: boolean;
@@ -34,8 +34,8 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
   const [copiedScript, setCopiedScript] = useState(false);
   const [showScriptModal, setShowScriptModal] = useState(false);
 
-  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://njigifrvmpipsqbljuhx.supabase.co';
-  const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_HlrXOX7iW6mDN_Xa9x4weg_Ot6BgsGE';
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+  const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
   const checkConnection = async () => {
     setLoading(true);
@@ -181,23 +181,30 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
           <div className="p-4 rounded-xl border border-gray-200 bg-gray-50/70 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-gray-500">Credenciales del Proyecto</span>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                Configurado
-              </span>
+              {isSupabaseConfigured ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                  Configurado
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                  <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+                  Modo Local / Offline
+                </span>
+              )}
             </div>
 
             <div className="space-y-2 text-xs">
               <div>
                 <label className="text-gray-500 font-medium">URL de Supabase:</label>
                 <div className="mt-0.5 font-mono text-gray-800 bg-white px-3 py-2 rounded-lg border border-gray-200 break-all select-all">
-                  {supabaseUrl}
+                  {supabaseUrl || 'No configurada (usando almacenamiento local offline)'}
                 </div>
               </div>
               <div>
                 <label className="text-gray-500 font-medium">Publishable / Anon Key:</label>
                 <div className="mt-0.5 font-mono text-gray-800 bg-white px-3 py-2 rounded-lg border border-gray-200 break-all select-all">
-                  {supabaseKey.slice(0, 24)}...{supabaseKey.slice(-12)}
+                  {supabaseKey ? `${supabaseKey.slice(0, 24)}...${supabaseKey.slice(-12)}` : 'No configurada en .env'}
                 </div>
               </div>
             </div>

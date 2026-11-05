@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { ArrowDownLeft, Calendar, FileText, Search, Download, CheckCircle2, Receipt, ShieldCheck } from 'lucide-react';
 import { Movimiento } from '../types';
-import { formatoMoneda } from '../utils/paymentCycle';
+import { formatoMoneda, obtenerFechaLocalIso } from '../utils/paymentCycle';
 import { generarReporteAbonosClientePDF } from '../utils/pdfGenerator';
 
 interface ClientAbonosTableProps {
@@ -126,7 +126,7 @@ export const ClientAbonosTable: React.FC<ClientAbonosTableProps> = ({
             {ultimoAbono ? formatoMoneda(ultimoAbono.monto) : 'Ninguno'}
           </div>
           <div className="text-[10px] text-slate-500 font-medium mt-0.5 truncate">
-            {ultimoAbono ? `${ultimoAbono.fechaTexto || ultimoAbono.fechaHora.slice(0, 10)}` : 'Sin abonos aún'}
+            {ultimoAbono ? `${ultimoAbono.fechaTexto || obtenerFechaLocalIso(ultimoAbono.fechaHora)}` : 'Sin abonos aún'}
           </div>
         </div>
       </div>
@@ -208,7 +208,7 @@ export const ClientAbonosTable: React.FC<ClientAbonosTableProps> = ({
                     {/* Fecha y Hora */}
                     <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap">
                       <div className="font-bold text-slate-800">
-                        {abono.fechaTexto || abono.fechaHora.slice(0, 10)}
+                        {abono.fechaTexto || obtenerFechaLocalIso(abono.fechaHora)}
                       </div>
                       <div className="text-[10px] text-slate-400 font-medium">
                         {abono.hora || '—'}

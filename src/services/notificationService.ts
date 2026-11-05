@@ -4,6 +4,24 @@ import { Capacitor } from '@capacitor/core';
 
 export type NotificationType = 'nuevo-registro' | 'limite-credito' | 'consumo' | 'abono' | 'sistema';
 
+export interface NotificationPreferences {
+  recibirAlertasConsumo: boolean;   // Alertas y notificaciones de consumos / fiados
+  recibirAlertasAbono: boolean;     // Alertas y notificaciones de abonos / pagos
+  recibirAlertasLimite: boolean;    // Alertas de límite de crédito
+  recibirAlertasClientes: boolean;  // Nuevos clientes y autorizados
+  sonidoAlerta: boolean;            // Tono sonoro (chime)
+  vibracionAlerta: boolean;         // Vibración háptica en móvil
+}
+
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  recibirAlertasConsumo: true,
+  recibirAlertasAbono: true,
+  recibirAlertasLimite: true,
+  recibirAlertasClientes: true,
+  sonidoAlerta: true,
+  vibracionAlerta: true
+};
+
 export interface ColmadoNotification {
   id: string;
   tipo: NotificationType;
@@ -20,22 +38,64 @@ export interface ColmadoNotification {
 }
 
 const STORAGE_KEY = 'colmado_notifications_history';
+const PREFS_STORAGE_KEY = 'colmado_notif_preferences';
 
 class NotificationService {
   private notifications: ColmadoNotification[] = [];
+  private preferences: NotificationPreferences = { ...DEFAULT_NOTIFICATION_PREFERENCES };
   private listeners: Set<() => void> = new Set();
   private audioCtx: AudioContext | null = null;
   private recentNotificationKeys: Map<string, number> = new Map();
 
   constructor() {
+    this.loadPreferences();
     this.loadNotifications();
+  }
+
+  public getPreferences(): NotificationPreferences {
+    return { ...this.preferences };
+  }
+
+  public updatePreferences(newPrefs: Partial<NotificationPreferences>): NotificationPreferences {
+    this.preferences = { ...this.preferences, ...newPrefs };
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(this.preferences));
+      }
+    } catch (e) {
+      console.warn('Error saving notification preferences:', e);
+    }
+    this.notifyListeners();
+    return { ...this.preferences };
+  }
+
+  private loadPreferences() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const saved = localStorage.getItem(PREFS_STORAGE_KEY);
+        if (saved) {
+          this.preferences = { ...DEFAULT_NOTIFICATION_PREFERENCES, ...JSON.parse(saved) };
+          return;
+        }
+      }
+    } catch {
+      // fallback a defaults
+    }
+    this.preferences = { ...DEFAULT_NOTIFICATION_PREFERENCES };
   }
 
   private loadNotifications() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        this.notifications = JSON.parse(saved);
+        const parsed: ColmadoNotification[] = JSON.parse(saved);
+        const ahora = Date.now();
+        // Mantener notificaciones válidas de los últimos 7 días y descartar más antiguas
+        this.notifications = parsed.filter(n => {
+          if (!n.fechaHora) return false;
+          const ts = new Date(n.fechaHora).getTime();
+          return !isNaN(ts) && (ahora - ts <= 7 * 24 * 60 * 60 * 1000);
+        });
       } else {
         // Inicializar con bienvenida si no hay notificaciones
         this.notifications = [
@@ -45,7 +105,7 @@ class NotificationService {
             titulo: '🔔 Sistema de Notificaciones Activo',
             cuerpo: 'Ahora recibirás alertas de nuevos clientes, límites de crédito alcanzados y consumos registrados.',
             fechaHora: new Date().toISOString(),
-            leida: false,
+            leida: true,
             targetRol: 'todos'
           }
         ];
@@ -129,12 +189,33 @@ class NotificationService {
     // 2. Si estamos en Capacitor / APK nativo, solicitar permisos nativos al sistema Android
     try {
       if (Capacitor.isNativePlatform()) {
+        try {
+          const { LocalNotifications } = await import('@capacitor/local-notifications');
+          const localPerm = await LocalNotifications.requestPermissions();
+          if (localPerm.display === 'granted') {
+            result = 'granted';
+            // Crear canal Android con alta prioridad y visibilidad en pantalla de bloqueo
+            await LocalNotifications.createChannel({
+              id: 'colmapp_alertas',
+              name: 'Alertas y Ventas Colmapp',
+              description: 'Notificaciones prioritarias para ventas, fiados, abonos y límites de crédito',
+              importance: 5, // IMPORTANCE_HIGH (muestra banner emergente con sonido)
+              visibility: 1, // VISIBILITY_PUBLIC (visible en pantalla de bloqueo con detalle completo)
+              vibration: true,
+              lights: true,
+              lightColor: '#3B82F6'
+            }).catch(() => {});
+          }
+        } catch (localErr) {
+          console.warn('LocalNotifications permission request:', localErr);
+        }
+
         const { PushNotifications } = await import('@capacitor/push-notifications');
         const perm = await PushNotifications.requestPermissions();
         if (perm.receive === 'granted') {
           await PushNotifications.register().catch(() => {});
           result = 'granted';
-        } else if (perm.receive === 'denied') {
+        } else if (perm.receive === 'denied' && result !== 'granted') {
           result = 'denied';
           try {
             localStorage.removeItem('colmado_notif_user_enabled');
@@ -169,6 +250,7 @@ class NotificationService {
   // Sonido suave y amigable de alerta con Web Audio API
   public playChime() {
     try {
+      if (!this.preferences.sonidoAlerta) return;
       if (typeof window === 'undefined') return;
       const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioContextClass) return;
@@ -218,6 +300,25 @@ class NotificationService {
   }): Promise<boolean> {
     const { tipo, titulo, cuerpo, targetRol, clienteId, clienteNombre, monto, url = '/', tag, data } = params;
 
+    // Verificar si el usuario ha desactivado esta categoría de alertas en Ajustes
+    const prefs = this.preferences;
+    const alertCategoryAllowed = (() => {
+      if (tipo === 'consumo') return prefs.recibirAlertasConsumo;
+      if (tipo === 'abono') return prefs.recibirAlertasAbono;
+      if (tipo === 'limite-credito') return prefs.recibirAlertasLimite;
+      if (tipo === 'nuevo-registro') return prefs.recibirAlertasClientes;
+      return true;
+    })();
+
+    // Si viene fechaHora y el movimiento ocurrió hace más de 5 minutos, es un consumo/abono viejo -> descartar
+    if (data?.fechaHora) {
+      const fechaTs = new Date(data.fechaHora).getTime();
+      const ahora = Date.now();
+      if (!isNaN(fechaTs) && (ahora - fechaTs > 5 * 60 * 1000 || ahora - fechaTs < -60 * 1000)) {
+        return false;
+      }
+    }
+
     // Deduplicación inteligente: descartar notificaciones idénticas dentro de una ventana de 15 segundos
     const dedupMovId = data?.idMov || data?.m_id || (tag && tag.includes('-') ? tag : null);
     const dedupKey = dedupMovId
@@ -239,14 +340,14 @@ class NotificationService {
       }
     }
 
-    // 1. Guardar en historial local siempre para visibilidad en la app
+    // 1. Guardar en historial local siempre para visibilidad en el centro de notificaciones
     const nuevaNotificacion: ColmadoNotification = {
       id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       tipo,
       titulo,
       cuerpo,
       fechaHora: new Date().toISOString(),
-      leida: false,
+      leida: !alertCategoryAllowed, // Si el usuario desactivó esta categoría, marcar como leída
       targetRol,
       clienteId,
       clienteNombre,
@@ -258,9 +359,14 @@ class NotificationService {
     this.notifications.unshift(nuevaNotificacion);
     this.saveNotifications();
 
+    // Si el usuario desactivó esta alerta en ajustes, no emitir sonido, vibración ni push
+    if (!alertCategoryAllowed) {
+      return true;
+    }
+
     // Determinar si este dispositivo debe sonar y mostrar push del navegador
-    // Si la alerta está dirigida a 'cliente', solo debe sonar/mostrar push
-    // en el dispositivo donde el cliente destinatario tenga su sesión activa.
+    // Las alertas de consumo, abono, límites de crédito y nuevo registro deben alertar
+    // inmediatamente al colmadero/administrador, y también al cliente en caso de tener sesión abierta.
     const savedClientId = typeof localStorage !== 'undefined' ? localStorage.getItem('colmado_current_client_id') : null;
     const esParaEsteCliente = !clienteId || (savedClientId && Number(savedClientId) === clienteId);
     const esAdminSession = typeof localStorage !== 'undefined' && !!localStorage.getItem('colmado_current_admin_user');
@@ -268,18 +374,25 @@ class NotificationService {
     const debeAlertarLocalmente = (() => {
       if (targetRol === 'todos') return true;
       if (targetRol === 'admin') return esAdminSession;
+      if (tipo === 'consumo' || tipo === 'abono' || tipo === 'limite-credito') {
+        // Alertas comerciales clave: alertar al administrador y también al cliente destinatario
+        return esAdminSession || esParaEsteCliente;
+      }
       if (targetRol === 'cliente') return !!esParaEsteCliente;
       return true;
     })();
 
     if (!debeAlertarLocalmente) {
-      // No disparar sonido ni push emergente en el dispositivo del colmadero para alertas de clientes
       return true;
     }
 
-    // 2. Reproducir tono suave y vibración en el dispositivo
-    this.playChime();
-    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+    // 2. Reproducir tono suave si está habilitado en ajustes
+    if (prefs.sonidoAlerta) {
+      this.playChime();
+    }
+
+    // 3. Vibración si está habilitada en ajustes
+    if (prefs.vibracionAlerta && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       try {
         navigator.vibrate([150, 75, 150]);
       } catch {
@@ -287,7 +400,42 @@ class NotificationService {
       }
     }
 
-    // 3. Si no hay soporte o permiso para Push del navegador, termina aquí (ya quedó en historial)
+    // 3.5. Si estamos en APK nativo (Capacitor Android), emitir mediante LocalNotifications
+    // para que la alerta suene, vibre y se muestre en la pantalla de bloqueo
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const { LocalNotifications } = await import('@capacitor/local-notifications');
+        await LocalNotifications.createChannel({
+          id: 'colmapp_alertas',
+          name: 'Alertas y Ventas Colmapp',
+          description: 'Notificaciones prioritarias para ventas, fiados, abonos y límites de crédito',
+          importance: 5,
+          visibility: 1, // VISIBILITY_PUBLIC (visible en pantalla de bloqueo)
+          vibration: true,
+          lights: true,
+          lightColor: '#3B82F6'
+        }).catch(() => {});
+
+        await LocalNotifications.schedule({
+          notifications: [
+            {
+              id: Math.floor(Math.random() * 2147483647),
+              title: titulo,
+              body: cuerpo,
+              channelId: 'colmapp_alertas',
+              smallIcon: 'ic_stat_icon_config_sample',
+              iconColor: '#3B82F6',
+              extra: data || {}
+            }
+          ]
+        });
+        return true;
+      } catch (localNotifErr) {
+        console.warn('[NotificationService] Error enviando alerta nativa local:', localNotifErr);
+      }
+    }
+
+    // 4. Si no hay soporte o permiso para Push del navegador, termina aquí (ya quedó en historial)
     if (!this.isPushSupported() || Notification.permission !== 'granted') {
       return false;
     }
@@ -410,7 +558,7 @@ class NotificationService {
     });
   }
 
-  // 3. Alerta al Cliente: Cuando se realiza un consumo (fiado)
+  // 3. Alerta de Consumo (fiado): para el colmadero/admin y el cliente
   public async notifyConsumoCliente(info: {
     clienteId: number;
     clienteNombre: string;
@@ -419,7 +567,18 @@ class NotificationService {
     nuevoSaldo: number;
     limite: number;
     idMov?: number;
+    fechaHora?: string;
+    skipBroadcast?: boolean;
   }) {
+    // Si se proporciona fechaHora y el movimiento ocurrió hace más de 5 minutos, es un consumo viejo -> DESCARTAR
+    if (info.fechaHora) {
+      const fechaTs = new Date(info.fechaHora).getTime();
+      const ahora = Date.now();
+      if (!isNaN(fechaTs) && (ahora - fechaTs > 5 * 60 * 1000 || ahora - fechaTs < -60 * 1000)) {
+        return false;
+      }
+    }
+
     const montoFormateado = `RD$ ${info.monto.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const nuevoSaldoFormateado = `RD$ ${info.nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const disponible = info.limite > 0 ? Math.max(0, info.limite - info.nuevoSaldo) : null;
@@ -427,85 +586,102 @@ class NotificationService {
       ? ` • Cupo disponible: RD$ ${disponible.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
       : '';
 
-    const quien = info.quienCompro && info.quienCompro !== info.clienteNombre
-      ? `por ${info.quienCompro}`
-      : 'en tu cuenta';
+    const quienExtra = info.quienCompro && info.quienCompro !== info.clienteNombre
+      ? ` (por ${info.quienCompro})`
+      : '';
 
     const titulo = '🛍️ Nuevo Consumo Registrado';
-    const cuerpo = `Se anotó una compra de ${montoFormateado} ${quien}. Tu saldo pendiente actual es ${nuevoSaldoFormateado}${disponibleTexto}. ¡Gracias por preferirnos!`;
+    const cuerpo = `Se anotó una compra de ${montoFormateado} a ${info.clienteNombre}${quienExtra}. Saldo actual: ${nuevoSaldoFormateado}${disponibleTexto}.`;
 
-    // Difundir en tiempo real para el dispositivo del cliente conectado
-    import('./supabaseRealtimeService')
-      .then(m => m.broadcastNotificacionCliente({
-        clienteId: info.clienteId,
-        tipo: 'consumo',
-        titulo,
-        cuerpo,
-        clienteNombre: info.clienteNombre,
-        monto: info.monto,
-        data: {
-          idMov: info.idMov,
-          nuevoSaldo: info.nuevoSaldo,
-          limite: info.limite,
-          quienCompro: info.quienCompro
-        }
-      }))
-      .catch(() => {});
+    // Difundir en tiempo real para el dispositivo del cliente conectado solo si no se omite
+    if (!info.skipBroadcast) {
+      import('./supabaseRealtimeService')
+        .then(m => m.broadcastNotificacionCliente({
+          clienteId: info.clienteId,
+          tipo: 'consumo',
+          titulo,
+          cuerpo,
+          clienteNombre: info.clienteNombre,
+          monto: info.monto,
+          data: {
+            idMov: info.idMov,
+            fechaHora: info.fechaHora,
+            nuevoSaldo: info.nuevoSaldo,
+            limite: info.limite,
+            quienCompro: info.quienCompro
+          }
+        }))
+        .catch(() => {});
+    }
 
     return this.sendNotification({
       tipo: 'consumo',
       titulo,
       cuerpo,
-      targetRol: 'cliente',
+      targetRol: 'todos',
       clienteId: info.clienteId,
       clienteNombre: info.clienteNombre,
       monto: info.monto,
       data: {
         idMov: info.idMov,
+        fechaHora: info.fechaHora,
         nuevoSaldo: info.nuevoSaldo,
         limite: info.limite,
         quienCompro: info.quienCompro
       },
       tag: info.idMov ? `consumo-${info.clienteId}-${info.idMov}` : `consumo-${info.clienteId}-${Date.now()}`,
-      url: '/#client-dashboard'
+      url: '/#admin-historial'
     });
   }
 
-  // Alerta al Cliente: Cuando realiza un abono/pago
+  // Alerta de Abono/Pago: para el colmadero/admin y el cliente
   public async notifyAbonoCliente(info: {
     clienteId: number;
     clienteNombre: string;
     monto: number;
     nuevoSaldo: number;
     idMov?: number;
+    fechaHora?: string;
+    skipBroadcast?: boolean;
   }) {
+    // Si el abono tiene más de 5 minutos, es un abono viejo -> DESCARTAR
+    if (info.fechaHora) {
+      const fechaTs = new Date(info.fechaHora).getTime();
+      const ahora = Date.now();
+      if (!isNaN(fechaTs) && (ahora - fechaTs > 5 * 60 * 1000 || ahora - fechaTs < -60 * 1000)) {
+        return false;
+      }
+    }
+
     const montoFormateado = `RD$ ${info.monto.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const nuevoSaldoFormateado = `RD$ ${info.nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
     const titulo = '💵 Abono Recibido';
-    const cuerpo = `Se acreditó tu pago de ${montoFormateado}. Tu saldo pendiente restante es ${nuevoSaldoFormateado}. ¡Muchas gracias!`;
+    const cuerpo = `Se acreditó un pago de ${montoFormateado} de ${info.clienteNombre}. Saldo restante: ${nuevoSaldoFormateado}.`;
 
-    // Difundir en tiempo real para el dispositivo del cliente conectado
-    import('./supabaseRealtimeService')
-      .then(m => m.broadcastNotificacionCliente({
-        clienteId: info.clienteId,
-        tipo: 'abono',
-        titulo,
-        cuerpo,
-        clienteNombre: info.clienteNombre,
-        monto: info.monto,
-        data: {
-          idMov: info.idMov,
-          nuevoSaldo: info.nuevoSaldo
-        }
-      }))
-      .catch(() => {});
+    // Difundir en tiempo real para el dispositivo del cliente conectado solo si no se omite
+    if (!info.skipBroadcast) {
+      import('./supabaseRealtimeService')
+        .then(m => m.broadcastNotificacionCliente({
+          clienteId: info.clienteId,
+          tipo: 'abono',
+          titulo,
+          cuerpo,
+          clienteNombre: info.clienteNombre,
+          monto: info.monto,
+          data: {
+            idMov: info.idMov,
+            nuevoSaldo: info.nuevoSaldo
+          }
+        }))
+        .catch(() => {});
+    }
 
     return this.sendNotification({
       tipo: 'abono',
       titulo,
       cuerpo,
-      targetRol: 'cliente',
+      targetRol: 'todos',
       clienteId: info.clienteId,
       clienteNombre: info.clienteNombre,
       monto: info.monto,
@@ -514,7 +690,7 @@ class NotificationService {
         nuevoSaldo: info.nuevoSaldo
       },
       tag: info.idMov ? `abono-${info.clienteId}-${info.idMov}` : `abono-${info.clienteId}-${Date.now()}`,
-      url: '/#client-dashboard'
+      url: '/#admin-historial'
     });
   }
 
@@ -522,10 +698,12 @@ class NotificationService {
   public async testNotification(rol: 'admin' | 'cliente' = 'admin') {
     if (rol === 'admin') {
       return this.sendNotification({
-        tipo: 'sistema',
-        titulo: '🔔 Prueba de Notificación Push Admin',
-        cuerpo: '¡Las notificaciones del Service Worker están configuradas y funcionando perfectamente en Súper Colmado DAVID!',
-        targetRol: 'admin',
+        tipo: 'consumo',
+        titulo: '🛍️ Prueba de Alerta de Consumo',
+        cuerpo: 'Ejemplo: Se anotó una compra de fiado de RD$ 350.00 para Juan Pérez. Saldo actual: RD$ 1,850.00.',
+        targetRol: 'todos',
+        clienteNombre: 'Juan Pérez',
+        monto: 350,
         tag: `test-admin-${Date.now()}`
       });
     } else {
@@ -544,8 +722,11 @@ class NotificationService {
   public getNotifications(rol?: 'admin' | 'cliente', clienteId?: number): ColmadoNotification[] {
     let list = [...this.notifications];
     if (rol === 'admin') {
-      list = list.filter((n) => n.targetRol === 'admin' || n.targetRol === 'todos');
+      // El administrador tiene visibilidad completa del negocio:
+      // fiados/consumos, abonos, límites de crédito, nuevos clientes y avisos
+      list = list.filter((n) => n.targetRol === 'admin' || n.targetRol === 'todos' || n.tipo === 'consumo' || n.tipo === 'abono');
     } else if (rol === 'cliente') {
+      // El cliente solo debe ver notificaciones dirigidas a él o a todos (filtradas por su ID)
       list = list.filter((n) => {
         if (n.targetRol === 'admin') return false;
         if (clienteId && n.clienteId && n.clienteId !== clienteId) return false;

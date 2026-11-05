@@ -1,6 +1,0 @@
-{
-  "summary":  "Plan y resolución del problema de vinculación de autorizados en fiados: corrección del mapeo de autorizados, persistencia inmutable del snapshot de retirado por en movimientos y sincronización determinista con Supabase.",
-  "updatedAt":  "2026-10-22T19:37:20.324099965Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

@@ -25,6 +25,7 @@
     background-color: #0b1329;
     color: #1e293b;
     overflow-x: hidden;
+    overflow-y: auto;
   }
 
   :root {
@@ -37,14 +38,14 @@
   }
 
   select {
-    color-scheme: light !important;
-    background-color: #ffffff !important;
-    color: #1e293b !important;
+    color-scheme: dark;
+    background-color: #121727;
+    color: #f8fafc;
   }
 
   select option {
-    background-color: #ffffff !important;
-    color: #1e293b !important;
+    background-color: #121727;
+    color: #f8fafc;
   }
 }
 
@@ -84,9 +85,9 @@ button, [data-action], .cliente-card, .hist-item, .historial-item, .nav-item, .t
   width: 100%;
 }
 
-#view-admin-dashboard > main {
+#view-admin-dashboard > main,
+#view-admin-dashboard main {
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior-y: contain;
 }
 
 @media (min-width: 1024px) {
@@ -104,7 +105,8 @@ button, [data-action], .cliente-card, .hist-item, .historial-item, .nav-item, .t
     overflow-y: auto !important;
     overscroll-behavior-y: contain;
   }
-  #view-admin-dashboard > main {
+  #view-admin-dashboard > main,
+  #view-admin-dashboard main {
     height: 100vh !important;
     max-height: 100vh !important;
     overflow-y: auto !important;
@@ -213,7 +215,8 @@ main, .main-content-scroll {
   top: 0;
   left: 0;
   bottom: 0;
-  width: 280px;
+  width: min(320px, 86vw);
+  max-width: 340px;
   background: white;
   z-index: 51;
   transform: translateX(-100%);
