@@ -615,39 +615,54 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       localStorage.removeItem('colmapp_pos_productos');
     } catch {}
 
-    supabaseSync.fetchProductosFromSupabase().then((remotos) => {
-      if (remotos !== null) {
-        if (remotos.length > 0) {
-          const clean = sanitizarImagenesPos(remotos);
-          setProducts(clean);
-          try {
-            localStorage.setItem('mdr_pos_real_products', JSON.stringify(clean));
-          } catch {}
-        } else {
-          // Si Supabase devuelve 0 productos pero en local ya tenemos productos creados,
-          // no los borramos con []; intentamos subirlos a Supabase automáticamente.
-          const rawLocal = localStorage.getItem('mdr_pos_real_products');
-          if (rawLocal) {
+    let activo = true;
+
+    const sincronizarRemotos = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      supabaseSync.fetchProductosFromSupabase().then((remotos) => {
+        if (!activo) return;
+        if (remotos !== null) {
+          if (remotos.length > 0) {
+            const clean = sanitizarImagenesPos(remotos);
+            setProducts(clean);
             try {
-              const parsed = JSON.parse(rawLocal);
-              if (Array.isArray(parsed) && parsed.length > 0) {
-                console.log(`[AdminPosView] Subiendo ${parsed.length} productos locales a Supabase...`);
-                void supabaseSync.syncAllProductsToSupabase(parsed);
-              }
+              localStorage.setItem('mdr_pos_real_products', JSON.stringify(clean));
             } catch {}
+          } else {
+            // Si Supabase devuelve 0 productos pero en local ya tenemos productos creados,
+            // no los borramos con []; intentamos subirlos a Supabase automáticamente.
+            const rawLocal = localStorage.getItem('mdr_pos_real_products');
+            if (rawLocal) {
+              try {
+                const parsed = JSON.parse(rawLocal);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                  console.log(`[AdminPosView] Subiendo ${parsed.length} productos locales a Supabase...`);
+                  void supabaseSync.syncAllProductsToSupabase(parsed);
+                }
+              } catch {}
+            }
           }
         }
-      }
-    }).catch(() => {});
+      }).catch(() => {});
 
-    supabaseSync.fetchVentasFromSupabase().then((remotas) => {
-      if (remotas && remotas.length > 0) {
-        setVentasHistory(remotas);
-        try {
-          localStorage.setItem('mdr_ventas_history_tsx', JSON.stringify(remotas));
-        } catch {}
-      }
-    }).catch(() => {});
+      supabaseSync.fetchVentasFromSupabase().then((remotas) => {
+        if (!activo) return;
+        if (remotas && remotas.length > 0) {
+          setVentasHistory(remotas);
+          try {
+            localStorage.setItem('mdr_ventas_history_tsx', JSON.stringify(remotas));
+          } catch {}
+        }
+      }).catch(() => {});
+    };
+
+    sincronizarRemotos();
+    window.addEventListener('online', sincronizarRemotos);
+    return () => {
+      activo = false;
+      window.removeEventListener('online', sincronizarRemotos);
+    };
   }, []);
 
   const handleUpdateProductStock = (
@@ -791,10 +806,13 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   };
 
   useEffect(() => {
-    try {
-      const storageKey = store.isDemoSession() ? 'mdr_pos_demo_products' : 'mdr_pos_real_products';
-      localStorage.setItem(storageKey, JSON.stringify(products));
-    } catch {}
+    const storageKey = store.isDemoSession() ? 'mdr_pos_demo_products' : 'mdr_pos_real_products';
+    const timerId = setTimeout(() => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(products));
+      } catch {}
+    }, 80);
+    return () => clearTimeout(timerId);
   }, [products]);
 
   // Al iniciar, si hay URL de Google Sheets configurada, descarga el catálogo actualizado
@@ -2865,10 +2883,11 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         prev.map((p) => (p.id === data.id ? actualizado : p))
       );
       if (!store.isDemoSession()) {
-        const ok = await supabaseSync.syncProductToSupabase(actualizado);
-        if (!ok) {
-          triggerPosToast(`⚠️ Guardado localmente, pero Supabase lo rechazó (ejecuta el script SQL de RLS)`, 'error');
-        }
+        void supabaseSync.syncProductToSupabase(actualizado).then((ok) => {
+          if (!ok) {
+            triggerPosToast(`⚠️ Guardado localmente, pero Supabase lo rechazó (ejecuta el script SQL de RLS)`, 'error');
+          }
+        });
       }
       void callPosSheetsApi('saveProducto', { producto: actualizado });
       triggerPosToast(`✅ Producto "${data.nombre}" actualizado`, 'success');
@@ -2920,10 +2939,11 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       });
 
       if (!store.isDemoSession()) {
-        const ok = await supabaseSync.syncProductToSupabase(nuevo);
-        if (!ok) {
-          triggerPosToast(`⚠️ Guardado localmente, pero Supabase lo rechazó (ejecuta el script SQL de RLS)`, 'error');
-        }
+        void supabaseSync.syncProductToSupabase(nuevo).then((ok) => {
+          if (!ok) {
+            triggerPosToast(`⚠️ Guardado localmente, pero Supabase lo rechazó (ejecuta el script SQL de RLS)`, 'error');
+          }
+        });
       }
       void callPosSheetsApi('saveProducto', { producto: nuevo });
       triggerPosToast(`✅ Producto "${nuevo.nombre}" creado`, 'success');

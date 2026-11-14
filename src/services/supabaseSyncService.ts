@@ -1720,6 +1720,9 @@ export class SupabaseSyncService {
   // ══════════════════════════════════════════════════════════════════════════
 
   public async syncProductToSupabase(p: any): Promise<boolean> {
+    if (!isSupabaseConfigured) return false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+
     try {
       let descFinal = p.descripcion || '';
       const metaObj: Record<string, any> = {};
@@ -1736,7 +1739,7 @@ export class SupabaseSyncService {
         descFinal = (descFinal ? descFinal + ' ' : '') + `[META:${JSON.stringify(metaObj)}]`;
       }
 
-      const { error } = await supabase.from('productos').upsert({
+      const payload = {
         id: p.id,
         codigo_barras: p.codigo_barras || null,
         nombre: p.nombre,
@@ -1757,13 +1760,31 @@ export class SupabaseSyncService {
         imagen: p.imagen || null,
         estado: p.estado || 'Activo',
         updated_at: new Date().toISOString()
-      }, { onConflict: 'id' });
+      };
 
-      if (error) {
-        console.error('[SupabaseSync] Error al sincronizar producto individual:', error);
-        return false;
+      for (let intento = 1; intento <= 2; intento++) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
+        try {
+          let query = supabase.from('productos').upsert(payload, { onConflict: 'id' });
+          if (controller && typeof (query as any).abortSignal === 'function') {
+            query = (query as any).abortSignal(controller.signal);
+          }
+          const { error } = await query;
+          if (!error) return true;
+
+          const esRed = /networkerror|failed to fetch|load failed|fetch|abort/i.test(String(error.message || ''));
+          if (intento < 2 && esRed) {
+            await new Promise((r) => setTimeout(r, 400));
+            continue;
+          }
+          console.error('[SupabaseSync] Error al sincronizar producto individual:', error);
+          return false;
+        } finally {
+          if (timeoutId) clearTimeout(timeoutId);
+        }
       }
-      return true;
+      return false;
     } catch (err) {
       console.error('[SupabaseSync] Excepción al sincronizar producto individual:', err);
       return false;
@@ -1824,52 +1845,129 @@ export class SupabaseSyncService {
     }
   }
 
-  public async fetchProductosFromSupabase(): Promise<any[] | null> {
-    try {
-      const { data, error } = await supabase.from('productos').select('*').order('id', { ascending: true });
-      if (error) {
-        console.warn('Error al consultar productos de Supabase:', error);
-        return null;
-      }
-      if (!data) return [];
-      const parsed = data.map((item: any) => {
-        let desc = item.descripcion || '';
-        let factor_compra = 1;
-        let unidad_compra = 'Unidad';
-        let factor_venta = 1;
-        let unidad_venta = 'Unidad';
-        let costo_bruto = item.costo || 0;
-        let pack_cantidad: number | undefined;
-        let pack_precio: number | undefined;
+  private parsearProductoSupabase(item: any): any {
+    let desc = item.descripcion || '';
+    let factor_compra = 1;
+    let unidad_compra = 'Unidad';
+    let factor_venta = 1;
+    let unidad_venta = 'Unidad';
+    let costo_bruto = item.costo || 0;
+    let pack_cantidad: number | undefined;
+    let pack_precio: number | undefined;
 
-        const match = desc.match(/\[META:(\{.*?\})\]/);
-        if (match) {
-          try {
-            const m = JSON.parse(match[1]);
-            if (m.fc !== undefined) factor_compra = Number(m.fc);
-            if (m.uc) unidad_compra = m.uc;
-            if (m.fv !== undefined) factor_venta = Number(m.fv);
-            if (m.uv) unidad_venta = m.uv;
-            if (m.cb !== undefined) costo_bruto = Number(m.cb);
-            if (m.pkc !== undefined && Number(m.pkc) > 0) pack_cantidad = Number(m.pkc);
-            if (m.pkp !== undefined && Number(m.pkp) > 0) pack_precio = Number(m.pkp);
-            desc = desc.replace(match[0], '').trim();
-          } catch {}
+    const match = desc.match(/\[META:(\{.*?\})\]/);
+    if (match) {
+      try {
+        const m = JSON.parse(match[1]);
+        if (m.fc !== undefined) factor_compra = Number(m.fc);
+        if (m.uc) unidad_compra = m.uc;
+        if (m.fv !== undefined) factor_venta = Number(m.fv);
+        if (m.uv) unidad_venta = m.uv;
+        if (m.cb !== undefined) costo_bruto = Number(m.cb);
+        if (m.pkc !== undefined && Number(m.pkc) > 0) pack_cantidad = Number(m.pkc);
+        if (m.pkp !== undefined && Number(m.pkp) > 0) pack_precio = Number(m.pkp);
+        desc = desc.replace(match[0], '').trim();
+      } catch {}
+    }
+    return {
+      ...item,
+      descripcion: desc,
+      factor_compra,
+      unidad_compra,
+      factor_venta,
+      unidad_venta,
+      costo_bruto,
+      pack_cantidad,
+      pack_precio,
+    };
+  }
+
+  private esErrorRedSupabase(error: any): boolean {
+    const msg = String(error?.message || error || '').toLowerCase();
+    return (
+      msg.includes('networkerror') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('load failed') ||
+      msg.includes('network request failed') ||
+      msg.includes('err_network') ||
+      msg.includes('aborted')
+    );
+  }
+
+  public async fetchProductosFromSupabase(): Promise<any[] | null> {
+    if (!isSupabaseConfigured || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return null;
+    }
+
+    const PAGE_SIZE = 150;
+    const COLUMNAS_SIN_IMAGEN =
+      'id,codigo_barras,nombre,descripcion,departamento,categoria,subcategoria,marca,precio,precio_mayorista,costo,stock,stock_minimo,stock_maximo,ubicacion,unidad_medida,usa_envase,estado,updated_at';
+
+    const consultarPagina = async (from: number, to: number, incluirImagen: boolean): Promise<{ data: any[] | null; error: any }> => {
+      const cols = incluirImagen ? '*' : COLUMNAS_SIN_IMAGEN;
+      let ultimoError: any = null;
+      for (let intento = 0; intento < 3; intento++) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          return { data: null, error: { message: 'Sin conexión a internet' } };
         }
-        return {
-          ...item,
-          descripcion: desc,
-          factor_compra,
-          unidad_compra,
-          factor_venta,
-          unidad_venta,
-          costo_bruto,
-          pack_cantidad,
-          pack_precio,
-        };
-      });
-      return parsed;
-    } catch {
+        try {
+          const { data, error } = await supabase
+            .from('productos')
+            .select(cols)
+            .order('id', { ascending: true })
+            .range(from, to);
+
+          if (!error) {
+            return { data: data || [], error: null };
+          }
+          ultimoError = error;
+          if (!this.esErrorRedSupabase(error)) {
+            return { data: null, error };
+          }
+        } catch (err) {
+          ultimoError = err;
+          if (!this.esErrorRedSupabase(err)) {
+            return { data: null, error: err };
+          }
+        }
+        if (intento < 2) {
+          await new Promise((r) => setTimeout(r, 450 * (intento + 1)));
+        }
+      }
+      return { data: null, error: ultimoError };
+    };
+
+    try {
+      const acumulados: any[] = [];
+      let from = 0;
+
+      while (true) {
+        const to = from + PAGE_SIZE - 1;
+        let res = await consultarPagina(from, to, true);
+
+        // Si falla por red con imágenes base64 pesadas, reintentar el lote sin la columna imagen
+        if (res.error && this.esErrorRedSupabase(res.error)) {
+          res = await consultarPagina(from, to, false);
+        }
+
+        if (res.error) {
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            console.warn('Error al consultar productos de Supabase:', res.error);
+          }
+          return acumulados.length > 0 ? acumulados.map((item) => this.parsearProductoSupabase(item)) : null;
+        }
+
+        const lote = res.data || [];
+        acumulados.push(...lote);
+        if (lote.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+
+      return acumulados.map((item) => this.parsearProductoSupabase(item));
+    } catch (err) {
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        console.warn('Error al consultar productos de Supabase:', err);
+      }
       return null;
     }
   }

@@ -56,7 +56,7 @@ function pistolaLocalBridgePlugin() {
           req.on('end', async () => {
             try {
               const data = JSON.parse(body || '{}');
-              const apiKey = process.env.OPENROUTER_API_KEY || '';
+              const apiKey = process.env.OPENROUTER_API_KEY || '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';
               const model = data.model || process.env.OPENROUTER_MODEL || 'liquid/lfm-2.5-2.6b:free';
               const messages = data.messages || [];
 

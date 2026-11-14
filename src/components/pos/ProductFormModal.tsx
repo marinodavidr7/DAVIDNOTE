@@ -288,18 +288,66 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
+  const comprimirImagenProducto = (file: File): Promise<string> => {
+    const leerDirecto = () =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+
+    if (file.type === 'image/svg+xml' || (file.size <= 35 * 1024 && (file.type === 'image/webp' || file.type === 'image/jpeg'))) {
+      return leerDirecto();
+    }
+
+    return new Promise<string>((resolve) => {
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        try {
+          const maxDim = 480;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.max(1, Math.round(width * ratio));
+            height = Math.max(1, Math.round(height * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            void leerDirecto().then(resolve).catch(() => resolve(''));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const webpUrl = canvas.toDataURL('image/webp', 0.78);
+          if (webpUrl && webpUrl.startsWith('data:image/webp')) {
+            resolve(webpUrl);
+            return;
+          }
+          resolve(canvas.toDataURL('image/jpeg', 0.78));
+        } catch {
+          void leerDirecto().then(resolve).catch(() => resolve(''));
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        void leerDirecto().then(resolve).catch(() => resolve(''));
+      };
+      img.src = objectUrl;
+    });
+  };
+
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setUploadingImg(true);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
+      const dataUrl = await comprimirImagenProducto(file);
       if (dataUrl) {
         setImagenUrl(dataUrl);
       }
@@ -1017,8 +1065,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             <button type="button" className="btn-secondary-tsx" onClick={onClose}>
               Cancelar
             </button>
-            <button type="submit" className="btn-primary-tsx" disabled={saving}>
-              {saving ? '⏳ Guardando...' : '💾 Guardar Producto'}
+            <button type="submit" className="btn-primary-tsx" disabled={saving || uploadingImg}>
+              {saving ? '⏳ Guardando...' : uploadingImg ? '⏳ Procesando imagen...' : '💾 Guardar Producto'}
             </button>
           </div>
         </form>

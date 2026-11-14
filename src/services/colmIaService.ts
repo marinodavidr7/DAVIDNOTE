@@ -17,8 +17,6 @@ import {
   formatearFechaHora,
   formatoMoneda,
 } from '../utils/paymentCycle';
-import { COLM_IA_TOOLS } from './colmIaTools';
-import { colmDbQueryEngine } from './colmDbQueryEngine';
 
 export interface ColmIaDecision {
   id: string;
@@ -805,7 +803,6 @@ INSTRUCCIONES CLAVE:
         body: JSON.stringify({
           model: 'liquid/lfm-2.5-2.6b:free',
           messages: mensajesPayload,
-          tools: COLM_IA_TOOLS,
         }),
         signal: controller.signal,
       });
@@ -815,58 +812,6 @@ INSTRUCCIONES CLAVE:
         const data = await resp.json();
         const choice = data?.choices?.[0];
         const msg = choice?.message;
-
-        // MANEJO DE TOOL CALLS (CONSULTAS DINÁMICAS A LA BASE DE DATOS)
-        if (msg && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
-          mensajesPayload.push(msg);
-
-          for (const tc of msg.tool_calls) {
-            const toolName = tc.function?.name;
-            let args = {};
-            try {
-              args = JSON.parse(tc.function?.arguments || '{}');
-            } catch {}
-
-            const toolResult = await colmDbQueryEngine.ejecutarTool(toolName, args);
-            mensajesPayload.push({
-              role: 'tool',
-              tool_call_id: tc.id,
-              name: toolName,
-              content: JSON.stringify(toolResult),
-            });
-          }
-
-          // Segunda llamada: el LLM sintetiza la respuesta con los datos reales obtenidos
-          try {
-            const c2 = new AbortController();
-            const t2 = setTimeout(() => c2.abort(), 12000);
-            const resp2 = await fetch('/api/colm-ia/chat', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                model: 'liquid/lfm-2.5-2.6b:free',
-                messages: mensajesPayload,
-              }),
-              signal: c2.signal,
-            });
-            clearTimeout(t2);
-
-            if (resp2.ok) {
-              const data2 = await resp2.json();
-              const content2 = data2?.choices?.[0]?.message?.content;
-              if (content2 && typeof content2 === 'string' && content2.trim().length > 3) {
-                let textoLimpio = content2.trim()
-                  .replace(/^Soy COLM[,\s\w]*DAVID'S BUSINESS GROUP[.\n]*/i, '')
-                  .replace(/^¡Hola!\s*Soy COLM[.\n]*/i, '¡Hola! ')
-                  .trim();
-                return {
-                  texto: textoLimpio,
-                  tieneRecomendacion: false,
-                };
-              }
-            }
-          } catch {}
-        }
 
         const content = msg?.content;
         if (content && typeof content === 'string' && content.trim().length > 3) {
@@ -1234,22 +1179,44 @@ INSTRUCCIONES CLAVE:
         ? 'efectivo'
         : 'todos';
 
-      const resVentas = colmDbQueryEngine.consultarVentasPos({
-        rangoFecha,
-        metodoPago: metodoPago as any,
-        limite: 10,
+      let ventasRaw: any[] = [];
+      try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('mdr_ventas_history_tsx') : null;
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) ventasRaw = parsed;
+        }
+      } catch {}
+
+      const inicioSemana = new Date();
+      inicioSemana.setDate(inicioSemana.getDate() - 6);
+      const inicioSemanaIso = obtenerFechaLocalIso(inicioSemana);
+
+      const ventasFiltradas = ventasRaw.filter((v) => {
+        const rawFecha = v?.fecha || v?.created_at;
+        if (!rawFecha) return false;
+        const fechaVenta = obtenerFechaLocalIso(rawFecha);
+        if (rangoFecha === 'hoy' && fechaVenta !== hoyIso) return false;
+        if (rangoFecha === 'ayer' && fechaVenta !== ayerIso) return false;
+        if (rangoFecha === 'esta_semana' && fechaVenta < inicioSemanaIso) return false;
+        if (metodoPago !== 'todos') {
+          const mp = String(v?.metodoPago || v?.metodo_pago || '').toLowerCase();
+          if (!mp.includes(metodoPago)) return false;
+        }
+        return true;
       });
 
-      if (resVentas.totalVentas > 0) {
-        const topTickets = resVentas.registros
+      if (ventasFiltradas.length > 0) {
+        const totalFacturado = ventasFiltradas.reduce((acc, v) => acc + Number(v?.total || 0), 0);
+        const topTickets = ventasFiltradas
           .slice(0, 5)
-          .map((r) => `• Ticket **${r.ticket}**: ${r.totalFormateado} (${r.metodoPago})${r.hora ? ` a las ${r.hora}` : ''}`)
+          .map((v) => `• Ticket ${v?.ticket || v?.id || '-'}: ${formatoMoneda(Number(v?.total || 0))} (${v?.metodoPago || v?.metodo_pago || 'Efectivo'})`)
           .join('\n');
 
         return {
           texto:
             `Ventas en el POS (${rangoFecha}):\n` +
-            `• **Total facturado**: ${resVentas.totalFacturadoFormateado} (${resVentas.totalVentas} tickets emitidos).\n\n` +
+            `• Total facturado: ${formatoMoneda(totalFacturado)} (${ventasFiltradas.length} tickets emitidos).\n\n` +
             `${topTickets}\n\n` +
             `Puedes preguntarme por un producto específico o consultar los cobros por abonos.`,
           tieneRecomendacion: false,
