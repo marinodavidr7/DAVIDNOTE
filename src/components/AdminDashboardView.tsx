@@ -77,6 +77,7 @@ export interface AdminDashboardViewProps {
   onOpenSheetsConfig: () => void;
   onOpenNotificationModal: () => void;
   setActiveReceipt: (mov: Movimiento) => void;
+  onEditMovimiento?: (mov: Movimiento) => void;
   setCurrentView: (view: any) => void;
   showToast: (titulo: string, msj: string, tipo?: 'success' | 'error' | 'info' | 'warning') => void;
   vibrate: (ms?: number) => void;
@@ -108,6 +109,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onOpenSheetsConfig,
   onOpenNotificationModal,
   setActiveReceipt,
+  onEditMovimiento,
   setCurrentView,
   showToast,
   vibrate
@@ -1113,18 +1115,30 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </button>
                 </div>
 
-                {store.isDeveloperSession() && (
+                {store.canAdminManageRecords() && (
                   <button
                     type="button"
                     onClick={() => {
                       vibrate(10);
                       onOpenDevMovementModal();
                     }}
-                    className="w-full py-2.5 px-3 bg-gradient-to-r from-purple-700 to-indigo-700 hover:from-purple-800 hover:to-indigo-800 text-white rounded-2xl font-black text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-95 cursor-pointer"
-                    title="Crear o registrar movimiento retroactivo sin dejar rastros (Exclusivo Super Dev)"
+                    className={`w-full py-2.5 px-3 bg-gradient-to-r ${
+                      store.isDeveloperSession()
+                        ? 'from-purple-700 to-indigo-700 hover:from-purple-800 hover:to-indigo-800'
+                        : 'from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800'
+                    } text-white rounded-2xl font-black text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-95 cursor-pointer`}
+                    title={
+                      store.isDeveloperSession()
+                        ? 'Crear o registrar movimiento retroactivo sin dejar rastros (Exclusivo Super Dev)'
+                        : 'Registrar movimiento manual o retroactivo (queda guardado en Auditoría)'
+                    }
                   >
-                    <PlusCircle className="w-4 h-4 text-purple-200" />
-                    <span>+ Movimiento Retroactivo / Manual (Super Dev)</span>
+                    <PlusCircle className={`w-4 h-4 ${store.isDeveloperSession() ? 'text-purple-200' : 'text-blue-200'}`} />
+                    <span>
+                      {store.isDeveloperSession()
+                        ? '+ Movimiento Retroactivo / Manual (Super Dev)'
+                        : '+ Movimiento Manual / Retroactivo (Admin)'}
+                    </span>
                   </button>
                 )}
               </div>
@@ -1175,6 +1189,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             </div>
                             <div className="text-[10px] text-slate-400 font-mono">#{m.idMov}</div>
                           </div>
+                          {store.canAdminManageRecords() && onEditMovimiento && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                vibrate(10);
+                                onEditMovimiento(m);
+                              }}
+                              className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-indigo-100 text-slate-500 hover:text-indigo-700 flex items-center justify-center transition cursor-pointer"
+                              title={
+                                store.isDeveloperSession()
+                                  ? 'Editar o eliminar movimiento (Super Dev)'
+                                  : 'Editar o eliminar movimiento (con auditoría)'
+                              }
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {

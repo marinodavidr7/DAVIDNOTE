@@ -1142,6 +1142,14 @@ export default function App() {
     const iniciarSupabase = async () => {
       try {
         if (!store.isDemoSession()) {
+          // Hidratación instantánea desde IndexedDB si local está vacío
+          if (store.getClientesRaw().length === 0) {
+            const hidratado = await store.hydrateFromCache();
+            if (hidratado && !cancelado) {
+              await refreshAdminDashboard();
+            }
+          }
+          // Refresco en segundo plano desde Supabase
           await store.loadDataFromSupabase();
           if (!cancelado) {
             await refreshAdminDashboard();
@@ -1274,10 +1282,18 @@ export default function App() {
         else localStorage.removeItem('colmado_admin_email');
         showToast('¡Bienvenido!', `${res.usuario.nombre} (${res.usuario.rol || 'Admin'}) • Sesión persistente activa`, 'success');
         if (!store.isDemoSession()) {
-          try {
-            await store.loadDataFromSupabase();
-          } catch {
-            showToast('Sin sincronización', 'No se pudieron descargar los datos de Supabase. Se muestran los locales.', 'error');
+          const tieneDatosInstant = store.getClientesRaw().length > 0 || (await store.hydrateFromCache());
+          if (tieneDatosInstant) {
+            // Mostrar panel inmediatamente y refrescar Supabase en segundo plano
+            void store.loadDataFromSupabase()
+              .then(() => refreshAdminDashboard())
+              .catch(() => {});
+          } else {
+            try {
+              await store.loadDataFromSupabase();
+            } catch {
+              showToast('Sin sincronización', 'No se pudieron descargar los datos de Supabase. Se muestran los locales.', 'error');
+            }
           }
           startSupabaseRealtime(() => {
             void (async () => {
@@ -2587,6 +2603,15 @@ export default function App() {
                   onOpenSheetsConfig={() => setIsSheetsConfigOpen(true)}
                   onOpenNotificationModal={() => setIsNotificationModalOpen(true)}
                   setActiveReceipt={(mov) => setActiveReceipt(mov)}
+                  onEditMovimiento={(mov) => {
+                    vibrate(10);
+                    setDevMovementModal({
+                      isOpen: true,
+                      mode: 'editar',
+                      movimiento: mov,
+                      initialClienteId: mov.idCliente
+                    });
+                  }}
                   setCurrentView={setCurrentView}
                   showToast={showToast}
                   vibrate={vibrate}
@@ -2693,6 +2718,15 @@ export default function App() {
                     }
                   }}
                   onSelectMovimiento={(m) => setActiveReceipt(m)}
+                  onEditMovimiento={(mov) => {
+                    vibrate(10);
+                    setDevMovementModal({
+                      isOpen: true,
+                      mode: 'editar',
+                      movimiento: mov,
+                      initialClienteId: mov.idCliente
+                    });
+                  }}
                   onIrAFiado={(clienteId) => {
                     vibrate(15);
                     handleFiadoClienteChange(String(clienteId));

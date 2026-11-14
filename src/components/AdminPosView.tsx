@@ -31,6 +31,7 @@ import { obtenerFechaLocalIso, formatoMoneda } from '../utils/paymentCycle';
 import { validarTelefonoRD } from '../utils/phoneValidation';
 import { store } from '../services/storeService';
 import { supabaseSync } from '../services/supabaseSyncService';
+import { supabaseCache } from '../services/supabaseCacheService';
 import { notificationService } from '../services/notificationService';
 import { isNfcAvailable, startNfcRead, type NfcReader } from '../services/nfcService';
 import { BarcodeScannerModal } from './pos/BarcodeScannerModal';
@@ -599,7 +600,13 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     };
   }, []);
 
-  // Sincronización automática con Supabase para Almacén, Productos y Ventas
+  // Ref para evitar sobrescrituras o re-renders innecesarios durante refresco en segundo plano
+  const productsRef = useRef<ErpProducto[]>(products);
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
+
+  // Sincronización automática con Supabase para Almacén, Productos y Ventas (Cache-First + SWR)
   useEffect(() => {
     const isDemo = store.isDemoSession();
     if (isDemo) {
@@ -617,6 +624,23 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
 
     let activo = true;
 
+    // 1. Hidratación instantánea desde IndexedDB (útil si localStorage quedó vacío o excedió cuota de imágenes)
+    void supabaseCache.getProductos(false).then((cached) => {
+      if (!activo || !cached || cached.length === 0) return;
+      const clean = sanitizarImagenesPos(cached);
+      const huellaActual = supabaseCache.calcularHuellaProductos(productsRef.current);
+      const huellaCache = supabaseCache.calcularHuellaProductos(clean);
+      if (productsRef.current.length === 0 || huellaCache !== huellaActual) {
+        setProducts(clean);
+      }
+    });
+
+    void supabaseCache.getVentas().then((cachedVentas) => {
+      if (!activo || !cachedVentas || cachedVentas.length === 0) return;
+      setVentasHistory((prev) => (prev.length === 0 ? cachedVentas : prev));
+    });
+
+    // 2. Refresco silencioso en segundo plano desde Supabase
     const sincronizarRemotos = () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
@@ -625,22 +649,18 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         if (remotos !== null) {
           if (remotos.length > 0) {
             const clean = sanitizarImagenesPos(remotos);
-            setProducts(clean);
-            try {
-              localStorage.setItem('mdr_pos_real_products', JSON.stringify(clean));
-            } catch {}
+            const huellaActual = supabaseCache.calcularHuellaProductos(productsRef.current);
+            const huellaRemota = supabaseCache.calcularHuellaProductos(clean);
+            if (huellaRemota !== huellaActual) {
+              setProducts(clean);
+            }
+            void supabaseCache.setProductos(clean, false);
           } else {
             // Si Supabase devuelve 0 productos pero en local ya tenemos productos creados,
             // no los borramos con []; intentamos subirlos a Supabase automáticamente.
-            const rawLocal = localStorage.getItem('mdr_pos_real_products');
-            if (rawLocal) {
-              try {
-                const parsed = JSON.parse(rawLocal);
-                if (Array.isArray(parsed) && parsed.length > 0) {
-                  console.log(`[AdminPosView] Subiendo ${parsed.length} productos locales a Supabase...`);
-                  void supabaseSync.syncAllProductsToSupabase(parsed);
-                }
-              } catch {}
+            if (productsRef.current.length > 0) {
+              console.log(`[AdminPosView] Subiendo ${productsRef.current.length} productos locales a Supabase...`);
+              void supabaseSync.syncAllProductsToSupabase(productsRef.current);
             }
           }
         }
@@ -650,9 +670,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         if (!activo) return;
         if (remotas && remotas.length > 0) {
           setVentasHistory(remotas);
-          try {
-            localStorage.setItem('mdr_ventas_history_tsx', JSON.stringify(remotas));
-          } catch {}
+          void supabaseCache.setVentas(remotas);
         }
       }).catch(() => {});
     };
@@ -806,11 +824,9 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   };
 
   useEffect(() => {
-    const storageKey = store.isDemoSession() ? 'mdr_pos_demo_products' : 'mdr_pos_real_products';
+    const isDemo = store.isDemoSession();
     const timerId = setTimeout(() => {
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(products));
-      } catch {}
+      void supabaseCache.setProductos(products, isDemo);
     }, 80);
     return () => clearTimeout(timerId);
   }, [products]);
@@ -1090,11 +1106,6 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   useEffect(() => {
     activeModuleRef.current = activeModule;
   }, [activeModule]);
-
-  const productsRef = useRef(products);
-  useEffect(() => {
-    productsRef.current = products;
-  }, [products]);
 
   const handleGenerateNewPistolaCode = () => {
     const nuevo = pistolaService.generatePairingCode();
@@ -2860,12 +2871,14 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     autoRegisterClassification(data);
     if (data.id) {
       const existing = products.find((p) => p.id === data.id);
+      let cambioPrecioRegistrado = false;
       if (existing) {
         const precioAnterior = Number(existing.precio || 0);
         const costoAnterior = Number(existing.costo || 0);
         const precioNuevo = data.precio !== undefined ? Number(data.precio) : precioAnterior;
         const costoNuevo = data.costo !== undefined ? Number(data.costo) : costoAnterior;
         if (precioNuevo !== precioAnterior || costoNuevo !== costoAnterior) {
+          cambioPrecioRegistrado = true;
           store.registrarCambioPrecio({
             producto_id: existing.id,
             producto_nombre: data.nombre || existing.nombre,
@@ -2882,6 +2895,24 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       setProducts((prev) =>
         prev.map((p) => (p.id === data.id ? actualizado : p))
       );
+      if (!cambioPrecioRegistrado && !store.isDeveloperSession()) {
+        const cambiosTxt: string[] = [];
+        if (existing && existing.nombre !== actualizado.nombre) {
+          cambiosTxt.push(`Nombre: "${existing.nombre}" -> "${actualizado.nombre}"`);
+        }
+        if (existing && Number(existing.stock || 0) !== Number(actualizado.stock || 0)) {
+          cambiosTxt.push(`Stock: ${Number(existing.stock || 0)} -> ${Number(actualizado.stock || 0)}`);
+        }
+        if (existing && (existing.categoria || '') !== (actualizado.categoria || '')) {
+          cambiosTxt.push(`Categoría: ${existing.categoria || 'General'} -> ${actualizado.categoria || 'General'}`);
+        }
+        store.registrarLog(
+          store.getActiveAdminUser().nombre,
+          'Admin',
+          `Editar Producto #${actualizado.id}`,
+          `${actualizado.nombre} | ${cambiosTxt.length > 0 ? cambiosTxt.join(' | ') : 'Actualizó ficha de producto'}`
+        );
+      }
       if (!store.isDemoSession()) {
         void supabaseSync.syncProductToSupabase(actualizado).then((ok) => {
           if (!ok) {
@@ -2962,6 +2993,15 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     setProducts((prev) =>
       prev.map((p) => (p.id === prod.id ? actualizado : p))
     );
+
+    if (!store.isDeveloperSession()) {
+      store.registrarLog(
+        store.getActiveAdminUser().nombre,
+        'Admin',
+        `Estado Producto #${prod.id}`,
+        `${prod.nombre}: ${prod.estado || 'Activo'} -> ${nuevoEstado}`
+      );
+    }
 
     if (!store.isDemoSession()) {
       void supabaseSync.syncProductToSupabase(actualizado);
@@ -5833,6 +5873,14 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                   onClick={() => {
                     const p = productToDelete;
                     setProducts((prev) => prev.filter((item) => item.id !== p.id));
+                    if (!store.isDeveloperSession()) {
+                      store.registrarLog(
+                        store.getActiveAdminUser().nombre,
+                        'Admin',
+                        `Eliminar Producto #${p.id}`,
+                        `Eliminó "${p.nombre}" | Precio: RD$ ${Number(p.precio || 0).toFixed(2)} | Costo: RD$ ${Number(p.costo || 0).toFixed(2)} | Stock: ${Number(p.stock || 0)}`
+                      );
+                    }
                     void callPosSheetsApi('deleteProducto', { id: p.id });
                     if (!store.isDemoSession()) {
                       void supabaseSync.deleteProductFromSupabase(p.id);

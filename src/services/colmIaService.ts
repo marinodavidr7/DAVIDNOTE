@@ -12,6 +12,8 @@ import { purchaseOrderService, OrdenCompra, ProveedorPrecioItem } from './purcha
 import { ErpProducto } from '../components/pos/ProductFormModal';
 import { store } from './storeService';
 import { DEFAULT_ERP_PRODUCTS } from '../components/AdminPosView';
+import { supabaseCache } from './supabaseCacheService';
+import type { ComandoIaDetectado } from './colmIaActionsService';
 import {
   obtenerFechaLocalIso,
   formatearFechaHora,
@@ -71,6 +73,7 @@ export interface ColmIaRespuesta {
   recomendacionCorta?: string;
   modulo?: string;
   ahorroEstimadoRD?: number;
+  accionPropuesta?: ComandoIaDetectado | null;
 }
 
 export interface ColmIaMessage {
@@ -641,7 +644,7 @@ class ColmIaService {
   }
 
   // =========================================================================
-  // SISTEMA DE CHAT CON INTELIGENCIA ARTIFICIAL (OPENROUTER PROXY)
+  // SISTEMA DE CHAT CON INTELIGENCIA ARTIFICIAL (TOOL CALLING + CONTEXTO)
   // =========================================================================
 
   private normalizarTexto(str: string): string {
@@ -649,6 +652,17 @@ class ColmIaService {
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+  }
+
+  private limpiarFormatoRespuesta(texto: string): string {
+    return (texto || '')
+      .replace(/\*\*/g, '')
+      .replace(/(^|\n)\s*\*\s+/g, '$1• ')
+      .replace(/\*/g, '')
+      .replace(/(^|\n)#{1,6}\s+/g, '$1')
+      .replace(/`/g, '')
+      .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
 
@@ -663,95 +677,461 @@ class ColmIaService {
     return cli?.nombre?.trim() || `Cliente #${m.idCliente}`;
   }
 
+  private parsearNumeroEspanol(raw?: string): number | null {
+    if (!raw) return null;
+    const t = this.normalizarTexto(raw).replace(/[rd$,]/g, '').trim();
+    const numDirecto = parseFloat(t);
+    if (Number.isFinite(numDirecto)) return numDirecto;
+    const mapa: Record<string, number> = {
+      cero: 0,
+      cien: 100,
+      ciento: 100,
+      doscientos: 200,
+      trescientos: 300,
+      cuatrocientos: 400,
+      quinientos: 500,
+      seiscientos: 600,
+      setecientos: 700,
+      ochocientos: 800,
+      novecientos: 900,
+      mil: 1000,
+      'dos mil': 2000,
+      'tres mil': 3000,
+      'cuatro mil': 4000,
+      'cinco mil': 5000,
+      'diez mil': 10000,
+    };
+    return mapa[t] ?? null;
+  }
+
+  private leerVentasSync(): any[] {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('mdr_ventas_history_tsx') : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  }
+
+  private leerGastosSync(): any[] {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('colmapp_gastos_operativos') : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  }
+
+  private obtenerHerramientasChat() {
+    return [
+      {
+        type: 'function',
+        function: {
+          name: 'consultar_clientes',
+          description:
+            'Consulta clientes y sus balances de fiados en tiempo real. Úsala para contar o listar clientes por monto adeudado (menos de X, más de X, al día), buscar un cliente por nombre o ver quién debe más.',
+          parameters: {
+            type: 'object',
+            properties: {
+              nombre: { type: 'string', description: 'Nombre o apodo parcial del cliente a buscar.' },
+              solo_con_deuda: { type: 'boolean', description: 'Si es true, filtra clientes con saldo > 0.' },
+              solo_al_dia: { type: 'boolean', description: 'Si es true, filtra clientes con saldo <= 0.' },
+              min_saldo: { type: 'number', description: 'Saldo mínimo estricto (mayor que o igual según filtro).' },
+              max_saldo: { type: 'number', description: 'Saldo máximo estricto (ej: 1000 para clientes que deben menos de 1000).' },
+              ordenar_por: { type: 'string', enum: ['saldo_desc', 'saldo_asc', 'nombre'] },
+              limite: { type: 'number', description: 'Cantidad máxima de clientes en la lista (por defecto 20).' },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'consultar_movimientos',
+          description:
+            'Consulta el historial de fiados y abonos. Úsala para ver abonos de hoy, de ayer, últimos N abonos/fiados, movimientos de un cliente o calcular totales exactos.',
+          parameters: {
+            type: 'object',
+            properties: {
+              cliente_nombre: { type: 'string', description: 'Filtrar por nombre del cliente.' },
+              tipo: { type: 'string', enum: ['Fiado', 'Abono', 'todos'] },
+              periodo: { type: 'string', enum: ['hoy', 'ayer', 'semana', 'mes', 'todos'] },
+              limite: { type: 'number', description: 'Cantidad máxima de registros a devolver (por defecto 15).' },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'consultar_productos',
+          description:
+            'Consulta el catálogo de productos, precios, costos, márgenes, stock actual o valor total del inventario.',
+          parameters: {
+            type: 'object',
+            properties: {
+              busqueda: { type: 'string', description: 'Texto para buscar un producto por nombre, marca o categoría.' },
+              solo_margen_bajo: { type: 'boolean', description: 'Si es true, devuelve artículos con margen < 16% o pérdida.' },
+              solo_stock_bajo: { type: 'boolean', description: 'Si es true, devuelve artículos agotados o bajo stock mínimo.' },
+              limite: { type: 'number' },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'consultar_ventas_y_gastos',
+          description:
+            'Consulta las ventas de mostrador (POS al contado/tarjeta/transferencia) y los gastos operativos del colmado.',
+          parameters: {
+            type: 'object',
+            properties: {
+              periodo: { type: 'string', enum: ['hoy', 'ayer', 'semana', 'mes', 'todos'] },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'proponer_accion_cliente',
+          description:
+            'Usa esta herramienta cuando el usuario quiera REGISTRAR un fiado/abono o ELIMINAR un movimiento de un cliente con lenguaje natural. NUNCA inventes montos ni ejecutes sin llamar esto para pedir confirmación al usuario.',
+          parameters: {
+            type: 'object',
+            properties: {
+              accion: { type: 'string', enum: ['fiado', 'abono', 'eliminar'] },
+              nombre_cliente: { type: 'string', description: 'Nombre o apodo del cliente.' },
+              montos: {
+                type: 'array',
+                items: { type: 'number' },
+                description: 'Lista de montos para fiados (ej: [65, 25]).',
+              },
+              monto: { type: 'number', description: 'Monto único para abono o movimiento a eliminar.' },
+              tipo_mov: { type: 'string', enum: ['fiado', 'abono', 'movimiento'] },
+              es_ultimo: { type: 'boolean' },
+            },
+            required: ['accion', 'nombre_cliente'],
+          },
+        },
+      },
+    ];
+  }
+
+  private ejecutarHerramienta(
+    nombreTool: string,
+    argsRaw: any,
+    contexto: {
+      productos: ErpProducto[];
+      clientes: ClienteCalculado[];
+      movimientos: Movimiento[];
+      ventas: any[];
+      gastos: any[];
+    },
+    capturaAccion: { propuesta: ComandoIaDetectado | null }
+  ): string {
+    const args = typeof argsRaw === 'string' ? (() => { try { return JSON.parse(argsRaw); } catch { return {}; } })() : (argsRaw || {});
+    const hoyIso = obtenerFechaLocalIso(new Date());
+    const ayerDate = new Date();
+    ayerDate.setDate(ayerDate.getDate() - 1);
+    const ayerIso = obtenerFechaLocalIso(ayerDate);
+
+    if (nombreTool === 'proponer_accion_cliente') {
+      const accion = args.accion as 'fiado' | 'abono' | 'eliminar';
+      const nombre = String(args.nombre_cliente || '').trim();
+      if (accion && nombre) {
+        const montos = Array.isArray(args.montos)
+          ? args.montos.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+          : args.monto && Number(args.monto) > 0
+          ? [Number(args.monto)]
+          : undefined;
+        capturaAccion.propuesta = {
+          accion,
+          nombre,
+          montos: accion === 'fiado' ? montos : undefined,
+          monto: accion !== 'fiado' ? Number(args.monto || (montos && montos[0]) || 0) || undefined : undefined,
+          tipoMov: args.tipo_mov,
+          esUltimo: Boolean(args.es_ultimo),
+        };
+        return JSON.stringify({
+          ok: true,
+          estado: 'pendiente_confirmacion_ui',
+          mensaje: 'La UI iniciará el flujo de selección de cliente (si hay duplicados) y confirmación "¿Estás seguro?".',
+        });
+      }
+      return JSON.stringify({ ok: false, error: 'Faltan parámetros de acción o nombre de cliente.' });
+    }
+
+    if (nombreTool === 'consultar_clientes') {
+      let lista = [...contexto.clientes];
+      if (args.nombre) {
+        const q = this.normalizarTexto(String(args.nombre));
+        lista = lista.filter(
+          (c) =>
+            this.normalizarTexto(c.nombre).includes(q) ||
+            (c.apodo && this.normalizarTexto(c.apodo).includes(q))
+        );
+      }
+      if (args.solo_con_deuda) {
+        lista = lista.filter((c) => Number(c.saldo || 0) > 0);
+      }
+      if (args.solo_al_dia) {
+        lista = lista.filter((c) => Number(c.saldo || 0) <= 0);
+      }
+      if (typeof args.min_saldo === 'number') {
+        lista = lista.filter((c) => Number(c.saldo || 0) > args.min_saldo);
+      }
+      if (typeof args.max_saldo === 'number') {
+        // Por defecto en preguntas como "deben menos de 1000" nos enfocamos en quienes tienen deuda > 0 y < max_saldo si solo_al_dia no es true
+        lista = lista.filter((c) => {
+          const s = Number(c.saldo || 0);
+          return args.solo_al_dia === false || args.solo_con_deuda === true || args.max_saldo > 0
+            ? s > 0 && s < args.max_saldo
+            : s < args.max_saldo;
+        });
+      }
+
+      if (args.ordenar_por === 'saldo_asc') {
+        lista.sort((a, b) => Number(a.saldo || 0) - Number(b.saldo || 0));
+      } else if (args.ordenar_por === 'nombre') {
+        lista.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      } else {
+        lista.sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0));
+      }
+
+      const limite = Math.min(40, Math.max(1, Number(args.limite || 20)));
+      const totalDeuda = lista.reduce((acc, c) => acc + Number(c.saldo || 0), 0);
+
+      return JSON.stringify({
+        total_coincidencias: lista.length,
+        total_clientes_registrados: contexto.clientes.length,
+        suma_saldos_rd: Math.round(totalDeuda * 100) / 100,
+        clientes: lista.slice(0, limite).map((c) => ({
+          nombre: c.nombre,
+          apodo: c.apodo || null,
+          saldo_rd: Math.round(Number(c.saldo || 0) * 100) / 100,
+          limite_rd: Number(c.limite || 0),
+          estado_pago: c.estadoPago,
+          telefono: c.telefono || null,
+        })),
+      });
+    }
+
+    if (nombreTool === 'consultar_movimientos') {
+      let lista = [...contexto.movimientos];
+      if (args.tipo && args.tipo !== 'todos') {
+        lista = lista.filter((m) => m.tipo.toLowerCase() === String(args.tipo).toLowerCase());
+      }
+      if (args.cliente_nombre) {
+        const q = this.normalizarTexto(String(args.cliente_nombre));
+        lista = lista.filter((m) =>
+          this.normalizarTexto(this.resolverNombreCliente(m, contexto.clientes)).includes(q)
+        );
+      }
+      const periodo = args.periodo || 'todos';
+      if (periodo === 'hoy') {
+        lista = lista.filter((m) => obtenerFechaLocalIso(m.fechaHora) === hoyIso);
+      } else if (periodo === 'ayer') {
+        lista = lista.filter((m) => obtenerFechaLocalIso(m.fechaHora) === ayerIso);
+      } else if (periodo === 'semana') {
+        const d = new Date();
+        d.setDate(d.getDate() - 7);
+        const minIso = obtenerFechaLocalIso(d);
+        lista = lista.filter((m) => obtenerFechaLocalIso(m.fechaHora) >= minIso);
+      } else if (periodo === 'mes') {
+        const d = new Date();
+        d.setDate(d.getDate() - 30);
+        const minIso = obtenerFechaLocalIso(d);
+        lista = lista.filter((m) => obtenerFechaLocalIso(m.fechaHora) >= minIso);
+      }
+
+      const limite = Math.min(30, Math.max(1, Number(args.limite || 15)));
+      const sumaTotal = lista.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+
+      return JSON.stringify({
+        total_registros: lista.length,
+        suma_total_rd: Math.round(sumaTotal * 100) / 100,
+        movimientos: lista.slice(0, limite).map((m) => {
+          const fh = formatearFechaHora(m.fechaHora);
+          return {
+            idMov: m.idMov,
+            tipo: m.tipo,
+            cliente: this.resolverNombreCliente(m, contexto.clientes),
+            monto_rd: Math.round(Number(m.monto || 0) * 100) / 100,
+            fecha: fh.fechaTexto,
+            hora: fh.hora,
+            pagado: m.pagado ?? null,
+            observaciones: m.observaciones || null,
+          };
+        }),
+      });
+    }
+
+    if (nombreTool === 'consultar_productos') {
+      const prods = contexto.productos;
+      const valorInventarioCosto = prods.reduce(
+        (acc, p) => acc + Math.max(0, Number(p.stock || 0)) * Math.max(0, Number(p.costo || 0)),
+        0
+      );
+      const valorInventarioVenta = prods.reduce(
+        (acc, p) => acc + Math.max(0, Number(p.stock || 0)) * Math.max(0, Number(p.precio || 0)),
+        0
+      );
+
+      if (args.solo_margen_bajo) {
+        const bajos = this.analizarMargenBajo(prods);
+        const lim = Math.min(25, Number(args.limite || 15));
+        return JSON.stringify({
+          total_productos: prods.length,
+          total_margen_bajo: bajos.length,
+          articulos: bajos.slice(0, lim),
+        });
+      }
+
+      if (args.solo_stock_bajo) {
+        const bajosStock = prods.filter((p) => Number(p.stock || 0) <= Number(p.stock_minimo || 5));
+        const lim = Math.min(25, Number(args.limite || 15));
+        return JSON.stringify({
+          total_productos: prods.length,
+          total_stock_bajo: bajosStock.length,
+          articulos: bajosStock.slice(0, lim).map((p) => ({
+            nombre: p.nombre,
+            stock: Number(p.stock || 0),
+            stock_minimo: Number(p.stock_minimo || 5),
+            precio: Number(p.precio || 0),
+          })),
+        });
+      }
+
+      let filtrados = [...prods];
+      if (args.busqueda) {
+        const q = this.normalizarTexto(String(args.busqueda));
+        filtrados = filtrados.filter(
+          (p) =>
+            this.normalizarTexto(p.nombre).includes(q) ||
+            this.normalizarTexto(p.categoria || '').includes(q) ||
+            this.normalizarTexto(p.marca || '').includes(q)
+        );
+      }
+
+      const lim = Math.min(25, Number(args.limite || 15));
+      return JSON.stringify({
+        total_productos_catalogo: prods.length,
+        coincidencias: filtrados.length,
+        valor_inventario_costo_rd: Math.round(valorInventarioCosto * 100) / 100,
+        valor_inventario_venta_rd: Math.round(valorInventarioVenta * 100) / 100,
+        productos: filtrados.slice(0, lim).map((p) => {
+          const precio = Number(p.precio || 0);
+          const costo = Number(p.costo || 0);
+          const margenPct = precio > 0 ? Math.round(((precio - costo) / precio) * 1000) / 10 : 0;
+          return {
+            nombre: p.nombre,
+            categoria: p.categoria,
+            precio_rd: precio,
+            costo_rd: costo,
+            margen_pct: margenPct,
+            stock: Number(p.stock || 0),
+          };
+        }),
+      });
+    }
+
+    if (nombreTool === 'consultar_ventas_y_gastos') {
+      const periodo = args.periodo || 'hoy';
+      const filtrarFecha = (rawFecha?: string) => {
+        if (!rawFecha || periodo === 'todos') return true;
+        const iso = obtenerFechaLocalIso(rawFecha);
+        if (periodo === 'hoy') return iso === hoyIso;
+        if (periodo === 'ayer') return iso === ayerIso;
+        const d = new Date();
+        d.setDate(d.getDate() - (periodo === 'mes' ? 30 : 7));
+        return iso >= obtenerFechaLocalIso(d);
+      };
+
+      const ventasFilt = contexto.ventas.filter((v) => filtrarFecha(v?.fecha || v?.created_at));
+      const gastosFilt = contexto.gastos.filter((g) => filtrarFecha(g?.fecha));
+      const totalVentas = ventasFilt.reduce((acc, v) => acc + Number(v?.total || 0), 0);
+      const totalGastos = gastosFilt.reduce((acc, g) => acc + Number(g?.monto || 0), 0);
+
+      return JSON.stringify({
+        periodo,
+        ventas_pos_count: ventasFilt.length,
+        ventas_pos_total_rd: Math.round(totalVentas * 100) / 100,
+        gastos_count: gastosFilt.length,
+        gastos_total_rd: Math.round(totalGastos * 100) / 100,
+        ultimas_ventas: ventasFilt.slice(0, 8).map((v) => ({
+          ticket: v?.numero_ticket || v?.ticket || v?.id,
+          total_rd: Number(v?.total || 0),
+          metodo: v?.metodo_pago || v?.metodoPago || 'Efectivo',
+        })),
+        ultimos_gastos: gastosFilt.slice(0, 8).map((g) => ({
+          concepto: g?.concepto,
+          monto_rd: Number(g?.monto || 0),
+          categoria: g?.categoria,
+          fecha: g?.fecha,
+        })),
+      });
+    }
+
+    return JSON.stringify({ error: 'Herramienta no reconocida' });
+  }
+
   /**
-   * Construye un SYSTEM PROMPT ultracompacto (ahorro extremo de tokens)
-   * enfocado en conversación natural, humana y respuestas directas.
+   * Construye un SYSTEM PROMPT compacto, claro y natural.
    */
   public construirPromptSistema(
     productos: ErpProducto[],
     clientes: ClienteCalculado[],
     movimientos: Movimiento[],
-    ordenes: OrdenCompra[]
+    _ordenes: OrdenCompra[],
+    nombreColmado = 'el colmado'
   ): string {
-    const conDeuda = clientes
-      .filter((c) => Number(c.saldo || 0) > 0)
-      .sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0));
+    const conDeuda = clientes.filter((c) => Number(c.saldo || 0) > 0);
     const totalDeuda = conDeuda.reduce((acc, c) => acc + Number(c.saldo || 0), 0);
-    const margenesBajos = this.analizarMargenBajo(productos);
-
-    const fiadosDetalle =
-      conDeuda.length > 0
-        ? conDeuda.map((c) => `${c.nombre}: RD$ ${Math.round(Number(c.saldo || 0))}`).join(', ')
-        : 'Ningún cliente tiene deuda.';
-
-    // Métricas de movimientos de HOY
     const hoyIso = obtenerFechaLocalIso(new Date());
     const abonosHoy = movimientos.filter(
       (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
     );
-    const totalAbonadoHoy = abonosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
-    const detalleAbonosHoy =
-      abonosHoy.length > 0
-        ? abonosHoy
-            .map((m) => `${this.resolverNombreCliente(m, clientes)}: RD$ ${Math.round(Number(m.monto || 0))}`)
-            .join(', ')
-        : 'Ningún cliente ha abonado hoy todavía.';
-
     const fiadosHoy = movimientos.filter(
       (m) => m.tipo === 'Fiado' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
     );
-    const totalFiadoHoy = fiadosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
-    const detalleFiadosHoy =
-      fiadosHoy.length > 0
-        ? fiadosHoy
-            .map((m) => `${this.resolverNombreCliente(m, clientes)}: RD$ ${Math.round(Number(m.monto || 0))}`)
-            .join(', ')
-        : 'Ningún fiado registrado hoy.';
 
-    const ultimosAbonos = movimientos
-      .filter((m) => m.tipo === 'Abono')
-      .slice(0, 5)
-      .map((m) => {
-        const nom = this.resolverNombreCliente(m, clientes);
-        const { fechaTexto } = formatearFechaHora(m.fechaHora);
-        return `${nom} (RD$ ${Math.round(Number(m.monto || 0))}, ${fechaTexto})`;
-      })
-      .join('; ');
+    return `Eres COLM, un colega inteligente y cercano que ayuda a administrar "${nombreColmado}" en República Dominicana.
 
-    return `Eres COLM, un colega y asesor práctico para colmados dominicanos.
-INSTRUCCIONES CLAVE:
-1. HABLA NATURAL Y MUY BREVE (1 a 3 oraciones). Como chateando por WhatsApp.
-2. NUNCA des discursos ni introducciones largas. NUNCA repitas tu cargo, rol ni nombres corporativos como "DAVID'S BUSINESS GROUP".
-3. A un simple saludo ("hola", "como estas"), responde en UNA sola frase corta y amigable.
-4. Datos reales del colmado:
-- Catálogo: ${productos.length} productos. Margen bajo (<15%): ${margenesBajos.length}.
-- Fiados: ${conDeuda.length} clientes deben en total RD$ ${totalDeuda.toLocaleString()}.
-- Balances por cliente: ${fiadosDetalle}.
-- ACTIVIDAD DE HOY (${hoyIso}):
-  * Abonos cobrados hoy: ${abonosHoy.length} abonos (Total RD$ ${totalAbonadoHoy.toLocaleString()}). Clientes: ${detalleAbonosHoy}.
-  * Fiados hoy: ${fiadosHoy.length} fiados (Total RD$ ${totalFiadoHoy.toLocaleString()}). Clientes: ${detalleFiadosHoy}.
-  * Últimos abonos en general: ${ultimosAbonos || 'Ninguno aún'}.
-5. Si te preguntan cuáles clientes abonaron hoy o quién pagó hoy, responde con base en la sección 'Abonos cobrados hoy' listando los clientes y montos exactos. Si no hubo abonos hoy, dilo claramente y menciona los últimos abonos registrados.
-6. Si te preguntan cuántos clientes deben menos o más de cierta cantidad (ej: 1000), o quién debe más, consulta los balances por cliente y da la cifra y nombres exactos.
-7. NUNCA uses asteriscos (**) en tus respuestas; escribe siempre en texto limpio y natural.
-8. Tienes acceso a herramientas (Tools) para consultar la base de datos: 'consultar_movimientos', 'consultar_clientes', 'consultar_ventas_pos', 'consultar_inventario_y_productos' y 'ejecutar_agregacion_financiera'. Siempre que el usuario haga preguntas sobre movimientos, fiados, abonos, clientes, inventario o ventas que requieran datos específicos, INVOCA la herramienta adecuada.
-9. Tienes permisos activos para registrar fiados y abonos y anular movimientos en la base de datos cuando el usuario te lo solicite.`;
+REGLAS DE COMUNICACIÓN:
+1. Conversa de forma natural, humana, inteligente y directa (español claro, sin parecer robot ni dar discursos largos).
+2. NUNCA uses asteriscos (** o *), almohadillas (#) ni Markdown raro. Escribe en texto limpio; si listas algo, usa viñetas con "•" o números.
+3. Si el usuario hace referencia al mensaje anterior (por ejemplo: "cuál es el total de esos 6 abonos", "y cuánto suman", "dame sus nombres"), calcula usando exactamente el contexto previo del chat y las herramientas si hace falta.
+4. Si el usuario hace una pregunta abierta o general ("cuál es el mejor colmado", consejos de negocio, conversación casual), respóndele con naturalidad e inteligencia como buen colega dominicano, sin responder con mensajes de error robóticos.
+5. SIEMPRE que necesites cifras exactas de clientes, deudas, fiados, abonos, productos, precios, márgenes, ventas o gastos, usa tus herramientas (consultar_clientes, consultar_movimientos, consultar_productos, consultar_ventas_y_gastos). Nunca inventes números.
+6. Si el usuario pide registrar un fiado/abono o eliminar un movimiento de un cliente en lenguaje coloquial, invoca proponer_accion_cliente para que el sistema confirme primero ("¿Cuál cliente?" / "¿Estás seguro?").
+
+RESUMEN RÁPIDO EN VIVO (${hoyIso}):
+- Clientes totales: ${clientes.length} (${conDeuda.length} con balance pendiente por RD$ ${Math.round(totalDeuda).toLocaleString('es-DO')}).
+- Catálogo actual: ${productos.length} productos.
+- Hoy: ${abonosHoy.length} abonos (RD$ ${Math.round(abonosHoy.reduce((a, m) => a + Number(m.monto || 0), 0)).toLocaleString('es-DO')}) y ${fiadosHoy.length} fiados (RD$ ${Math.round(fiadosHoy.reduce((a, m) => a + Number(m.monto || 0), 0)).toLocaleString('es-DO')}).`;
   }
 
   /**
-   * Envía un mensaje a COLM IA con soporte de Tool Calling (consultas autónomas a la BD),
-   * ahorro extremo de tokens, respuesta instantánea a saludos y fallback local.
+   * Envía un mensaje a COLM IA con Tool Calling real multi-turno y fallback algorítmico inteligente.
    */
   public async enviarMensajeChat(
     mensajeUsuario: string,
     productos: ErpProducto[],
     clientes: ClienteCalculado[],
     movimientos: Movimiento[],
-    ordenes: OrdenCompra[]
+    ordenes: OrdenCompra[],
+    historialLive?: ColmIaMessage[],
+    nombreColmado?: string
   ): Promise<ColmIaRespuesta> {
     const limpio = mensajeUsuario.trim().toLowerCase();
 
-    // 1. Manejo instantáneo de saludos simples (0 tokens consumidos de API)
+    // 1. Respuesta instantánea para saludos y cortesías simples (0 tokens)
     if (
       /^(hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches|que tal|qué tal|como estas|cómo estás|saludos|klk|dime|hey|oye)[!?. ]*$/i.test(
         limpio
@@ -764,85 +1144,167 @@ INSTRUCCIONES CLAVE:
         limpio.includes('qué tal')
       ) {
         return {
-          texto: '¡Todo bien por aquí, gracias! ¿Qué deseas consultar hoy sobre tus productos, fiados o compras?',
+          texto: '¡Todo bien por aquí! ¿En qué te ayudo hoy en el colmado?',
           tieneRecomendacion: false,
         };
       }
       return {
-        texto: '¡Hola! ¿En qué te doy una mano hoy en el colmado?',
+        texto: '¡Hola! ¿En qué te doy una mano hoy?',
         tieneRecomendacion: false,
       };
     }
 
-    // 2. Manejo de agradecimientos o confirmaciones cotidianas
     if (/^(gracias|muchas gracias|ok|dale|perfecto|chevere|chulo|entendido|de acuerdo)[!?. ]*$/i.test(limpio)) {
       return {
-        texto: '¡A la orden! Aquí estoy para lo que necesites en el colmado.',
+        texto: '¡Siempre a la orden!',
         tieneRecomendacion: false,
       };
     }
 
-    const historial = this.obtenerHistorialChat();
-    const systemPrompt = this.construirPromptSistema(productos, clientes, movimientos, ordenes);
+    // Asegurar contexto completo desde IndexedDB si productos/ventas/gastos están vacíos
+    const isDemo = store.isDemoSession();
+    let prodsCompletos = productos;
+    if (prodsCompletos.length === 0) {
+      const cachedProds = await supabaseCache.getProductos(isDemo).catch(() => null);
+      if (cachedProds && cachedProds.length > 0) prodsCompletos = cachedProds;
+      else prodsCompletos = this.leerProductos();
+    }
+
+    const ventasCache = await supabaseCache.getVentas().catch(() => null);
+    const gastosCache = await supabaseCache.getGastos().catch(() => null);
+    const ventasCompletas = ventasCache && ventasCache.length > 0 ? ventasCache : this.leerVentasSync();
+    const gastosCompletos = gastosCache && gastosCache.length > 0 ? gastosCache : this.leerGastosSync();
+
+    const contextoTools = {
+      productos: prodsCompletos,
+      clientes,
+      movimientos,
+      ventas: ventasCompletas,
+      gastos: gastosCompletos,
+    };
+
+    const historialBase = historialLive && historialLive.length > 0 ? historialLive : this.obtenerHistorialChat();
+    const historialConversacion = historialBase
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .slice(-8)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const systemPrompt = this.construirPromptSistema(
+      prodsCompletos,
+      clientes,
+      movimientos,
+      ordenes,
+      nombreColmado || store.getDatosColmado()?.nombre || 'el colmado'
+    );
 
     const mensajesPayload: any[] = [
       { role: 'system', content: systemPrompt },
-      ...historial.slice(-2).map((m) => ({ role: m.role, content: m.content })),
+      ...historialConversacion,
       { role: 'user', content: mensajeUsuario },
     ];
 
+    const tools = this.obtenerHerramientasChat();
+    const capturaAccion: { propuesta: ComandoIaDetectado | null } = { propuesta: null };
+
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      for (let ronda = 0; ronda < 3; ronda++) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 16000);
 
-      const resp = await fetch('/api/colm-ia/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'liquid/lfm-2.5-2.6b:free',
-          messages: mensajesPayload,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+        const resp = await fetch('/api/colm-ia/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: 'baidu/ernie-5.5-flash-preview:free',
+            messages: mensajesPayload,
+            tools,
+            temperature: 0.35,
+            max_tokens: 900,
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
 
-      if (resp.ok) {
+        if (!resp.ok) break;
+
         const data = await resp.json();
-        const choice = data?.choices?.[0];
-        const msg = choice?.message;
+        const msg = data?.choices?.[0]?.message;
+        if (!msg) break;
+
+        const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+        if (toolCalls.length > 0) {
+          mensajesPayload.push({
+            role: 'assistant',
+            content: msg.content || '',
+            tool_calls: toolCalls,
+          });
+
+          for (const tc of toolCalls) {
+            const nombreTool = tc?.function?.name || '';
+            const resultadoTool = this.ejecutarHerramienta(
+              nombreTool,
+              tc?.function?.arguments,
+              contextoTools,
+              capturaAccion
+            );
+
+            // Si es una propuesta de acción (fiado/abono/eliminar), delegamos inmediatamente al flujo seguro de la UI
+            if (capturaAccion.propuesta) {
+              return {
+                texto: '',
+                tieneRecomendacion: false,
+                accionPropuesta: capturaAccion.propuesta,
+              };
+            }
+
+            mensajesPayload.push({
+              role: 'tool',
+              tool_call_id: tc.id || `call_${ronda}`,
+              name: nombreTool,
+              content: resultadoTool,
+            });
+          }
+          continue;
+        }
 
         const content = msg?.content;
-        if (content && typeof content === 'string' && content.trim().length > 3) {
-          let textoLimpio = content.trim();
-          textoLimpio = textoLimpio
-            .replace(/^Soy COLM[,\s\w]*DAVID'S BUSINESS GROUP[.\n]*/i, '')
-            .replace(/^¡Hola!\s*Soy COLM[.\n]*/i, '¡Hola! ')
-            .trim();
-
+        if (content && typeof content === 'string' && content.trim().length > 1) {
+          const textoLimpio = this.limpiarFormatoRespuesta(content);
           return {
             texto: textoLimpio,
             tieneRecomendacion: false,
           };
         }
+        break;
       }
     } catch {
-      // Fallback a análisis local algorítmico conciso
+      // Fallback al motor analítico local si no hay conexión o el proxy no está disponible
     }
 
-    return this.generarRespuestaAlgoritmicaLocal(mensajeUsuario, productos, clientes, movimientos, ordenes);
+    return this.generarRespuestaAlgoritmicaLocal(
+      mensajeUsuario,
+      prodsCompletos,
+      clientes,
+      movimientos,
+      ordenes,
+      historialBase,
+      ventasCompletas,
+      gastosCompletos
+    );
   }
 
   /**
-   * Generador analítico local conciso, natural y directo al grano.
+   * Generador analítico local conciso, natural, sin asteriscos y consciente del historial reciente.
    */
   public generarRespuestaAlgoritmicaLocal(
     query: string,
     productos: ErpProducto[],
     clientes: ClienteCalculado[],
     movimientos: Movimiento[],
-    ordenes: OrdenCompra[]
+    ordenes: OrdenCompra[],
+    historialPrevio: ColmIaMessage[] = [],
+    ventasData?: any[],
+    gastosData?: any[]
   ): ColmIaRespuesta {
     const q = query.toLowerCase();
     const qNorm = this.normalizarTexto(query);
@@ -852,13 +1314,39 @@ INSTRUCCIONES CLAVE:
     const ayerIso = obtenerFechaLocalIso(ayerDate);
 
     const compProv = this.analizarComparacionProveedores(productos, ordenes);
-    const fugaG = this.analizarFugaGranel(productos, movimientos);
     const clientesR = this.analizarRiesgoClientes(clientes, movimientos);
     const clientesConDeuda = clientes.filter((c) => Number(c.saldo || 0) > 0);
+    const clientesAlDia = clientes.filter((c) => Number(c.saldo || 0) <= 0);
     const clientesCriticos = clientesR.filter((c) => c.esMoraCritica);
     const deudaTotal = clientesR.reduce((acc, c) => acc + c.deudaRD, 0);
 
-    // Flags para análisis de lenguaje natural
+    // 0. SEGUIMIENTO DE CONVERSACIÓN ANTERIOR ("total de esos 6 abonos", "cuanto suman esos", etc.)
+    const esReferenciaAnterior =
+      /\b(esos?|esas?|los mismos|las mismas|anteriores|arriba|lista)\b/.test(qNorm) ||
+      (/^(?:y\s+)?(?:cual es el total|cuanto suman?|suma(?:los)?|total de eso)\b/.test(qNorm));
+
+    if (esReferenciaAnterior && historialPrevio.length > 0) {
+      const ultimoAsistente = [...historialPrevio].reverse().find((m) => m.role === 'assistant');
+      if (ultimoAsistente?.content) {
+        const montosEnMensaje = Array.from(
+          ultimoAsistente.content.matchAll(/(?:rd\$|\$)\s*([\d,]+(?:\.\d+)?)/gi)
+        )
+          .map((m) => parseFloat(m[1].replace(/,/g, '')))
+          .filter((n) => Number.isFinite(n) && n > 0);
+
+        if (
+          montosEnMensaje.length > 1 &&
+          (qNorm.includes('total') || qNorm.includes('suma') || qNorm.includes('cuanto'))
+        ) {
+          const suma = montosEnMensaje.reduce((a, b) => a + b, 0);
+          return {
+            texto: `El total de esos ${montosEnMensaje.length} montos es RD$ ${suma.toLocaleString('es-DO', { minimumFractionDigits: 2 })}.`,
+            tieneRecomendacion: false,
+          };
+        }
+      }
+    }
+
     const tienePalabraAbono =
       qNorm.includes('abono') ||
       qNorm.includes('abonar') ||
@@ -886,36 +1374,16 @@ INSTRUCCIONES CLAVE:
       qNorm.includes('del dia') ||
       qNorm.includes('en el dia') ||
       qNorm.includes('de hoy') ||
-      qNorm.includes('ahora') ||
-      qNorm.includes('esta fecha');
+      qNorm.includes('ahora');
 
     const tieneTemporalAyer = qNorm.includes('ayer');
-
     const tieneTemporalReciente =
-      qNorm.includes('esta semana') ||
-      qNorm.includes('este mes') ||
-      qNorm.includes('ultim') ||
-      qNorm.includes('reciente');
-
-    const tienePreguntaQuien =
-      qNorm.includes('quien') ||
-      qNorm.includes('quienes') ||
-      qNorm.includes('cuales') ||
-      qNorm.includes('que clientes') ||
-      qNorm.includes('lista') ||
-      qNorm.includes('dime');
-
-    const tienePreguntaCuanto =
-      qNorm.includes('cuanto') ||
-      qNorm.includes('total') ||
-      qNorm.includes('suma') ||
-      qNorm.includes('monto');
+      qNorm.includes('esta semana') || qNorm.includes('este mes') || qNorm.includes('ultim') || qNorm.includes('reciente');
 
     const tieneEntradaDinero =
       (qNorm.includes('dinero') || qNorm.includes('caja')) &&
       (qNorm.includes('entro') || qNorm.includes('ingreso') || qNorm.includes('cobro') || qNorm.includes('recaudo'));
 
-    // Búsqueda de cliente específico mencionado en la consulta
     const clienteMencionado = clientes.find((c) => {
       const nomNorm = this.normalizarTexto(c.nombre);
       if (nomNorm.length < 3) return false;
@@ -925,15 +1393,108 @@ INSTRUCCIONES CLAVE:
     });
 
     // =========================================================================
-    // 0. ABONOS / PAGOS / COBROS / INGRESOS (ALTA PRIORIDAD)
+    // 1. CONSULTA ESPECÍFICA DE UN CLIENTE ("cuanto debe Anairis", "fiados de Pedro")
+    // =========================================================================
+    if (
+      clienteMencionado &&
+      !tienePalabraAbono &&
+      (qNorm.includes('debe') ||
+        qNorm.includes('saldo') ||
+        qNorm.includes('balance') ||
+        qNorm.includes('limite') ||
+        qNorm.includes('fiado') ||
+        qNorm.includes('cuenta') ||
+        qNorm.includes('estado'))
+    ) {
+      const saldoCli = Number(clienteMencionado.saldo || 0);
+      const movsCli = movimientos.filter((m) => Number(m.idCliente) === Number(clienteMencionado.id));
+      const fiadosPend = movsCli.filter((m) => m.tipo === 'Fiado' && !m.pagado);
+      const limiteTxt = Number(clienteMencionado.limite || 0) > 0
+        ? ` (Límite: ${formatoMoneda(clienteMencionado.limite)})`
+        : '';
+
+      if (saldoCli <= 0) {
+        return {
+          texto: `${clienteMencionado.nombre} está al día, no tiene deuda pendiente${limiteTxt}.`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      const listaPend = fiadosPend
+        .slice(0, 5)
+        .map((m) => {
+          const { fechaTexto, hora } = formatearFechaHora(m.fechaHora);
+          return `• ${formatoMoneda(m.monto)} (${fechaTexto}${hora && hora !== '—' ? `, ${hora}` : ''})`;
+        })
+        .join('\n');
+
+      return {
+        texto: `${clienteMencionado.nombre} debe actualmente ${formatoMoneda(saldoCli)}${limiteTxt}.${
+          listaPend ? `\n\nÚltimos fiados pendientes:\n${listaPend}` : ''
+        }`,
+        tieneRecomendacion: false,
+      };
+    }
+
+    // =========================================================================
+    // 2. ABONOS / COBROS / PAGOS
     // =========================================================================
     if (tienePalabraAbono || tieneEntradaDinero) {
-      // 0.1 Consulta de abonos de HOY
-      if (tieneTemporalHoy || (!tieneTemporalAyer && !tieneTemporalReciente && !clienteMencionado)) {
+      if (tieneTemporalAyer) {
+        const abonosAyer = movimientos.filter(
+          (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === ayerIso
+        );
+        if (abonosAyer.length > 0) {
+          const porCliente = new Map<number | string, { nombre: string; total: number }>();
+          abonosAyer.forEach((m) => {
+            const nom = this.resolverNombreCliente(m, clientes);
+            const cid = m.idCliente || nom;
+            const prev = porCliente.get(cid) || { nombre: nom, total: 0 };
+            prev.total += Number(m.monto || 0);
+            porCliente.set(cid, prev);
+          });
+          const totalAbonado = abonosAyer.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+          const lista = Array.from(porCliente.values())
+            .sort((a, b) => b.total - a.total)
+            .map((item) => `• ${item.nombre}: ${formatoMoneda(item.total)}`)
+            .join('\n');
+          return {
+            texto: `Ayer abonaron ${porCliente.size} cliente(s) por un total de ${formatoMoneda(totalAbonado)}:\n\n${lista}`,
+            tieneRecomendacion: false,
+          };
+        }
+        return { texto: 'Ayer no se registró ningún abono en el colmado.', tieneRecomendacion: false };
+      }
+
+      if (clienteMencionado) {
+        const abonosCli = movimientos.filter(
+          (m) => m.tipo === 'Abono' && Number(m.idCliente) === Number(clienteMencionado.id)
+        );
+        const saldoActual = Number(clienteMencionado.saldo || 0);
+        if (abonosCli.length > 0) {
+          const totalAbonado = abonosCli.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+          const ultimo = abonosCli[0];
+          const { fechaTexto, hora } = formatearFechaHora(ultimo.fechaHora);
+          const horaTxt = hora && hora !== '—' ? ` a las ${hora}` : '';
+          return {
+            texto:
+              `Pagos de ${clienteMencionado.nombre}:\n` +
+              `• Total abonado: ${formatoMoneda(totalAbonado)} en ${abonosCli.length} abono(s)\n` +
+              `• Último abono: ${formatoMoneda(ultimo.monto)} el ${fechaTexto}${horaTxt}\n` +
+              `• Balance pendiente actual: ${saldoActual > 0 ? formatoMoneda(saldoActual) : 'Al día'}`,
+            tieneRecomendacion: false,
+          };
+        }
+        return {
+          texto: `${clienteMencionado.nombre} no tiene abonos registrados todavía. Su saldo actual es ${formatoMoneda(saldoActual)}.`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      if (tieneTemporalHoy || (!tieneTemporalReciente && !qNorm.includes('ultimo'))) {
         const abonosHoy = movimientos.filter(
           (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
         );
-
         if (abonosHoy.length > 0) {
           const porCliente = new Map<number | string, { nombre: string; total: number; horas: string[] }>();
           abonosHoy.forEach((m) => {
@@ -945,249 +1506,136 @@ INSTRUCCIONES CLAVE:
             if (hora && hora !== '—') prev.horas.push(hora);
             porCliente.set(cid, prev);
           });
-
           const totalAbonado = abonosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
           const lista = Array.from(porCliente.values())
             .sort((a, b) => b.total - a.total)
             .map((item) => {
               const horaTxt = item.horas.length > 0 ? ` (${item.horas.join(', ')})` : '';
-              return `• **${item.nombre}**: ${formatoMoneda(item.total)}${horaTxt}`;
+              return `• ${item.nombre}: ${formatoMoneda(item.total)}${horaTxt}`;
             })
             .join('\n');
-
           return {
-            texto: `Hoy han abonado **${porCliente.size} cliente(s)** en el colmado, sumando **${formatoMoneda(totalAbonado)}** cobrados a caja:\n\n${lista}\n\nLos balances de sus cuentas ya fueron rebajados con estos pagos.`,
+            texto: `Hoy han abonado ${porCliente.size} cliente(s), sumando ${formatoMoneda(totalAbonado)}:\n\n${lista}`,
             tieneRecomendacion: false,
           };
         }
 
-        // Caso 0 abonos hoy: respuesta clara e informativa mostrando últimos pagos registrados
-        const ultimosAbonos = movimientos
-          .filter((m) => m.tipo === 'Abono')
-          .slice(0, 4);
-
-        let detalleUltimos = '';
-        if (ultimosAbonos.length > 0) {
-          detalleUltimos =
-            `\n\nLos abonos más recientes registrados son:\n` +
+        const ultimosAbonos = movimientos.filter((m) => m.tipo === 'Abono').slice(0, 5);
+        const totalUltimos = ultimosAbonos.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+        const detalleUltimos = ultimosAbonos.length > 0
+          ? `\n\nÚltimos ${ultimosAbonos.length} abonos (suman ${formatoMoneda(totalUltimos)}):\n` +
             ultimosAbonos
               .map((m) => {
                 const nom = this.resolverNombreCliente(m, clientes);
                 const { fechaTexto, hora } = formatearFechaHora(m.fechaHora);
-                const horaTxt = hora && hora !== '—' ? ` a las ${hora}` : '';
-                return `• **${nom}**: ${formatoMoneda(m.monto)} (${fechaTexto}${horaTxt})`;
+                return `• ${nom}: ${formatoMoneda(m.monto)} (${fechaTexto}${hora && hora !== '—' ? `, ${hora}` : ''})`;
               })
-              .join('\n');
-        }
-
+              .join('\n')
+          : '';
         return {
-          texto: `Hoy **ningún cliente ha abonado todavía** en el colmado (0 abonos registrados hoy).${detalleUltimos}\n\nSi un cliente te acaba de pagar, puedes registrarlo en su perfil o decirme aquí *"Abona [monto] a [Nombre]"*.`,
+          texto: `Hoy todavía no se ha registrado ningún abono.${detalleUltimos}`,
           tieneRecomendacion: false,
         };
       }
 
-      // 0.2 Consulta de abonos de AYER
-      if (tieneTemporalAyer) {
-        const abonosAyer = movimientos.filter(
-          (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === ayerIso
-        );
-
-        if (abonosAyer.length > 0) {
-          const porCliente = new Map<number | string, { nombre: string; total: number }>();
-          abonosAyer.forEach((m) => {
-            const nom = this.resolverNombreCliente(m, clientes);
-            const cid = m.idCliente || nom;
-            const prev = porCliente.get(cid) || { nombre: nom, total: 0 };
-            prev.total += Number(m.monto || 0);
-            porCliente.set(cid, prev);
-          });
-
-          const totalAbonado = abonosAyer.reduce((acc, m) => acc + Number(m.monto || 0), 0);
-          const lista = Array.from(porCliente.values())
-            .sort((a, b) => b.total - a.total)
-            .map((item) => `• **${item.nombre}**: ${formatoMoneda(item.total)}`)
-            .join('\n');
-
-          return {
-            texto: `Ayer abonaron **${porCliente.size} cliente(s)** para un total de **${formatoMoneda(totalAbonado)}** cobrados a caja:\n\n${lista}`,
-            tieneRecomendacion: false,
-          };
-        }
-
-        return {
-          texto: `Ayer no se registró ningún abono en el colmado.`,
-          tieneRecomendacion: false,
-        };
-      }
-
-      // 0.3 Historial de abonos de un cliente específico
-      if (clienteMencionado) {
-        const abonosCli = movimientos.filter(
-          (m) => m.tipo === 'Abono' && Number(m.idCliente) === Number(clienteMencionado.id)
-        );
-
-        const saldoActual = Number(clienteMencionado.saldo || 0);
-
-        if (abonosCli.length > 0) {
-          const totalAbonado = abonosCli.reduce((acc, m) => acc + Number(m.monto || 0), 0);
-          const ultimo = abonosCli[0];
-          const { fechaTexto, hora } = formatearFechaHora(ultimo.fechaHora);
-          const horaTxt = hora && hora !== '—' ? ` a las ${hora}` : '';
-
-          return {
-            texto: `Historial de pagos de **${clienteMencionado.nombre}**:\n` +
-              `• **Total abonado históricamente**: ${formatoMoneda(totalAbonado)} (en ${abonosCli.length} pago${abonosCli.length === 1 ? '' : 's'}).\n` +
-              `• **Último abono**: ${formatoMoneda(ultimo.monto)} el ${fechaTexto}${horaTxt}.\n` +
-              `• **Balance actual pendiente**: ${saldoActual > 0 ? formatoMoneda(saldoActual) : '¡Al día! No tiene deuda pendiente'}.`,
-            tieneRecomendacion: false,
-          };
-        }
-
-        return {
-          texto: `**${clienteMencionado.nombre}** no tiene ningún abono registrado todavía en el sistema. Su saldo pendiente actual es de **${formatoMoneda(saldoActual)}**.`,
-          tieneRecomendacion: false,
-        };
-      }
-
-      // 0.4 Últimos abonos generales
-      const ultimos = movimientos
-        .filter((m) => m.tipo === 'Abono')
-        .slice(0, 6);
-
+      const matchCant = qNorm.match(/\b(\d+)\b/);
+      const cant = matchCant ? Math.min(20, Math.max(1, parseInt(matchCant[1], 10))) : 6;
+      const ultimos = movimientos.filter((m) => m.tipo === 'Abono').slice(0, cant);
       if (ultimos.length > 0) {
+        const suma = ultimos.reduce((acc, m) => acc + Number(m.monto || 0), 0);
         const lista = ultimos
           .map((m) => {
             const nom = this.resolverNombreCliente(m, clientes);
             const { fechaTexto, hora } = formatearFechaHora(m.fechaHora);
-            const horaTxt = hora && hora !== '—' ? ` a las ${hora}` : '';
-            return `• **${nom}**: ${formatoMoneda(m.monto)} (${fechaTexto}${horaTxt})`;
+            return `• ${nom}: ${formatoMoneda(m.monto)} (${fechaTexto}${hora && hora !== '—' ? `, ${hora}` : ''})`;
           })
           .join('\n');
-
         return {
-          texto: `Últimos **${ultimos.length} abonos** registrados en el colmado:\n\n${lista}`,
+          texto: `Últimos ${ultimos.length} abonos (Total: ${formatoMoneda(suma)}):\n\n${lista}`,
           tieneRecomendacion: false,
         };
       }
-
-      return {
-        texto: `Aún no hay abonos registrados en el historial del colmado.`,
-        tieneRecomendacion: false,
-      };
+      return { texto: 'Aún no hay abonos registrados.', tieneRecomendacion: false };
     }
 
     // =========================================================================
-    // 0.5 FIADOS DEL DÍA (HOY O AYER)
+    // 3. FIADOS DEL DÍA (HOY / AYER)
     // =========================================================================
     if (tienePalabraFiado && (tieneTemporalHoy || tieneTemporalAyer)) {
       const fechaFiltroIso = tieneTemporalAyer ? ayerIso : hoyIso;
       const etiquetaTiempo = tieneTemporalAyer ? 'ayer' : 'hoy';
-
       const fiadosFiltrados = movimientos.filter(
         (m) => m.tipo === 'Fiado' && obtenerFechaLocalIso(m.fechaHora) === fechaFiltroIso
       );
-
       if (fiadosFiltrados.length > 0) {
-        const porCliente = new Map<number | string, { nombre: string; total: number; detalles: string[] }>();
+        const porCliente = new Map<number | string, { nombre: string; total: number }>();
         fiadosFiltrados.forEach((m) => {
           const nom = this.resolverNombreCliente(m, clientes);
           const cid = m.idCliente || nom;
-          const prev = porCliente.get(cid) || { nombre: nom, total: 0, detalles: [] };
+          const prev = porCliente.get(cid) || { nombre: nom, total: 0 };
           prev.total += Number(m.monto || 0);
-          if (m.observaciones && m.observaciones.trim() && !m.observaciones.includes('Ticket')) {
-            prev.detalles.push(m.observaciones.trim());
-          }
           porCliente.set(cid, prev);
         });
-
         const totalFiado = fiadosFiltrados.reduce((acc, m) => acc + Number(m.monto || 0), 0);
         const lista = Array.from(porCliente.values())
           .sort((a, b) => b.total - a.total)
-          .map((item) => {
-            const obsTxt = item.detalles.length > 0 ? ` (${item.detalles.slice(0, 2).join(', ')})` : '';
-            return `• **${item.nombre}**: ${formatoMoneda(item.total)}${obsTxt}`;
-          })
+          .map((item) => `• ${item.nombre}: ${formatoMoneda(item.total)}`)
           .join('\n');
-
         return {
-          texto: `Han fiado **${porCliente.size} cliente(s)** ${etiquetaTiempo}, totalizando **${formatoMoneda(totalFiado)}** a crédito:\n\n${lista}`,
+          texto: `Fiados de ${etiquetaTiempo}: ${porCliente.size} cliente(s) por un total de ${formatoMoneda(totalFiado)}:\n\n${lista}`,
           tieneRecomendacion: false,
         };
       }
-
-      return {
-        texto: `No se registraron fiados ${etiquetaTiempo} en el colmado (0 fiados).`,
-        tieneRecomendacion: false,
-      };
+      return { texto: `No se registraron fiados ${etiquetaTiempo}.`, tieneRecomendacion: false };
     }
 
     // =========================================================================
-    // 0.6 RESUMEN DIARIO DE MOVIMIENTOS / ACTIVIDAD DE HOY
+    // 4. RESUMEN DEL DÍA
     // =========================================================================
     if (
       (tieneTemporalHoy || qNorm.includes('del dia')) &&
-      (qNorm.includes('movimiento') ||
-        qNorm.includes('resumen') ||
-        qNorm.includes('como va') ||
-        qNorm.includes('cierre') ||
-        qNorm.includes('actividad') ||
-        qNorm.includes('que paso'))
+      (qNorm.includes('movimiento') || qNorm.includes('resumen') || qNorm.includes('como va') || qNorm.includes('cierre'))
     ) {
-      const abonosHoy = movimientos.filter(
-        (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
-      );
-      const fiadosHoy = movimientos.filter(
-        (m) => m.tipo === 'Fiado' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
-      );
-
+      const abonosHoy = movimientos.filter((m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === hoyIso);
+      const fiadosHoy = movimientos.filter((m) => m.tipo === 'Fiado' && obtenerFechaLocalIso(m.fechaHora) === hoyIso);
       const totalAbonado = abonosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
       const totalFiado = fiadosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
-
-      const balanceNeto = totalAbonado - totalFiado;
-      const balanceTexto =
-        balanceNeto >= 0
-          ? `+${formatoMoneda(balanceNeto)} (favorable a caja, cobraste más de lo que fiaste)`
-          : `-${formatoMoneda(Math.abs(balanceNeto))} (se entregó más crédito de lo cobrado)`;
-
+      const neto = totalAbonado - totalFiado;
       return {
         texto:
-          `Resumen de movimientos de **hoy**:\n` +
-          `• 💵 **Abonos cobrados (Caja)**: ${formatoMoneda(totalAbonado)} (${abonosHoy.length} pago${abonosHoy.length === 1 ? '' : 's'}).\n` +
-          `• 📝 **Fiados otorgados (Crédito)**: ${formatoMoneda(totalFiado)} (${fiadosHoy.length} despacho${fiadosHoy.length === 1 ? '' : 's'}).\n` +
-          `• ⚖️ **Balance neto**: ${balanceTexto}.\n\n` +
-          `Puedes preguntarme *"¿cuáles clientes abonaron hoy?"* o *"¿quiénes fiaron hoy?"* para ver el detalle de cada persona.`,
+          `Resumen de hoy:\n` +
+          `• Abonos cobrados: ${formatoMoneda(totalAbonado)} (${abonosHoy.length} pago${abonosHoy.length === 1 ? '' : 's'})\n` +
+          `• Fiados otorgados: ${formatoMoneda(totalFiado)} (${fiadosHoy.length} fiado${fiadosHoy.length === 1 ? '' : 's'})\n` +
+          `• Balance neto: ${neto >= 0 ? '+' : '-'}${formatoMoneda(Math.abs(neto))}`,
         tieneRecomendacion: false,
       };
     }
 
     // =========================================================================
-    // 0.7 CONSULTA DE VENTAS POS / MOSTRADOR / CONTADO
+    // 5. VENTAS POS Y GASTOS OPERATIVOS
     // =========================================================================
     if (
       qNorm.includes('venta') ||
       qNorm.includes('ticket') ||
       qNorm.includes('contado') ||
       qNorm.includes('facturado') ||
-      qNorm.includes('factura')
+      qNorm.includes('gasto')
     ) {
-      const rangoFecha = tieneTemporalAyer ? 'ayer' : tieneTemporalHoy ? 'hoy' : tieneTemporalReciente ? 'esta_semana' : 'hoy';
-      const metodoPago = qNorm.includes('tarjeta')
-        ? 'tarjeta'
-        : qNorm.includes('transferencia')
-        ? 'transferencia'
-        : qNorm.includes('contado') || qNorm.includes('efectivo')
-        ? 'efectivo'
-        : 'todos';
-
-      let ventasRaw: any[] = [];
-      try {
-        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('mdr_ventas_history_tsx') : null;
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) ventasRaw = parsed;
+      if (qNorm.includes('gasto')) {
+        const gastosRaw = gastosData || this.leerGastosSync();
+        if (gastosRaw.length === 0) {
+          return { texto: 'No hay gastos operativos registrados aún.', tieneRecomendacion: false };
         }
-      } catch {}
+        const totalG = gastosRaw.reduce((acc, g) => acc + Number(g?.monto || 0), 0);
+        const lista = gastosRaw.slice(0, 6).map((g) => `• ${g.concepto}: ${formatoMoneda(Number(g.monto || 0))}`).join('\n');
+        return {
+          texto: `Gastos registrados (${gastosRaw.length}, suman ${formatoMoneda(totalG)}):\n\n${lista}`,
+          tieneRecomendacion: false,
+        };
+      }
 
+      const rangoFecha = tieneTemporalAyer ? 'ayer' : tieneTemporalHoy ? 'hoy' : tieneTemporalReciente ? 'esta_semana' : 'hoy';
+      const ventasRaw = ventasData || this.leerVentasSync();
       const inicioSemana = new Date();
       inicioSemana.setDate(inicioSemana.getDate() - 6);
       const inicioSemanaIso = obtenerFechaLocalIso(inicioSemana);
@@ -1196,13 +1644,9 @@ INSTRUCCIONES CLAVE:
         const rawFecha = v?.fecha || v?.created_at;
         if (!rawFecha) return false;
         const fechaVenta = obtenerFechaLocalIso(rawFecha);
-        if (rangoFecha === 'hoy' && fechaVenta !== hoyIso) return false;
-        if (rangoFecha === 'ayer' && fechaVenta !== ayerIso) return false;
-        if (rangoFecha === 'esta_semana' && fechaVenta < inicioSemanaIso) return false;
-        if (metodoPago !== 'todos') {
-          const mp = String(v?.metodoPago || v?.metodo_pago || '').toLowerCase();
-          if (!mp.includes(metodoPago)) return false;
-        }
+        if (rangoFecha === 'hoy') return fechaVenta === hoyIso;
+        if (rangoFecha === 'ayer') return fechaVenta === ayerIso;
+        if (rangoFecha === 'esta_semana') return fechaVenta >= inicioSemanaIso;
         return true;
       });
 
@@ -1210,305 +1654,250 @@ INSTRUCCIONES CLAVE:
         const totalFacturado = ventasFiltradas.reduce((acc, v) => acc + Number(v?.total || 0), 0);
         const topTickets = ventasFiltradas
           .slice(0, 5)
-          .map((v) => `• Ticket ${v?.ticket || v?.id || '-'}: ${formatoMoneda(Number(v?.total || 0))} (${v?.metodoPago || v?.metodo_pago || 'Efectivo'})`)
+          .map((v) => `• Ticket ${v?.numero_ticket || v?.ticket || v?.id || '-'}: ${formatoMoneda(Number(v?.total || 0))}`)
           .join('\n');
-
         return {
-          texto:
-            `Ventas en el POS (${rangoFecha}):\n` +
-            `• Total facturado: ${formatoMoneda(totalFacturado)} (${ventasFiltradas.length} tickets emitidos).\n\n` +
-            `${topTickets}\n\n` +
-            `Puedes preguntarme por un producto específico o consultar los cobros por abonos.`,
+          texto: `Ventas POS (${rangoFecha}): ${formatoMoneda(totalFacturado)} en ${ventasFiltradas.length} ticket(s).\n\n${topTickets}`,
           tieneRecomendacion: false,
         };
       }
-
-      return {
-        texto: `No se encontraron ventas de mostrador registradas para el período ${rangoFecha}.`,
-        tieneRecomendacion: false,
-      };
+      return { texto: `No hay ventas de mostrador registradas para ${rangoFecha}.`, tieneRecomendacion: false };
     }
 
-    // 1. MÁRGENES / GANANCIAS / PRECIOS / ARTÍCULOS A PÉRDIDA
+    // =========================================================================
+    // 6. PRODUCTOS, MÁRGENES, STOCK Y BÚSQUEDA DE ARTÍCULO
+    // =========================================================================
     if (
-      q.includes('margen') ||
-      q.includes('ganancia') ||
-      q.includes('perdiendo') ||
-      q.includes('precio') ||
-      q.includes('costo') ||
-      q.includes('rentabilidad') ||
-      q.includes('negativo') ||
-      q.includes('15%')
+      qNorm.includes('margen') ||
+      qNorm.includes('ganancia') ||
+      qNorm.includes('perdiendo') ||
+      qNorm.includes('rentabilidad') ||
+      qNorm.includes('negativo') ||
+      qNorm.includes('15%')
     ) {
       if (productos.length === 0) {
-        return {
-          texto:
-            `Tienes **0 productos registrados** en catálogo.\n\n` +
-            `Cuando agregues tus productos con precio y costo en el POS o Inventario, podré revisarte los márgenes de inmediato.`,
-          tieneRecomendacion: false,
-        };
+        return { texto: 'No tienes productos cargados en el catálogo todavía.', tieneRecomendacion: false };
       }
-
       const margenesBajos = this.analizarMargenBajo(productos);
-      const articulosNegativos = margenesBajos.filter((m) => m.esNegativo);
-      const articulosBajos = margenesBajos.filter((m) => !m.esNegativo);
-
       if (margenesBajos.length > 0) {
-        let detalleTexto = '';
-        if (articulosNegativos.length > 0) {
-          detalleTexto += `🚨 **Con pérdida directa (${articulosNegativos.length}):**\n` +
-            articulosNegativos
-              .map((p) => `• **${p.nombre}**: Costo RD$ ${p.costo.toFixed(2)} | Venta RD$ ${p.precio.toFixed(2)} (pierdes RD$ ${Math.abs(p.margenRD).toFixed(2)}/u). Sugiero subir a RD$ ${p.precioSugeridoRD.toFixed(2)}.`)
-              .join('\n');
-        }
-
-        if (articulosBajos.length > 0) {
-          if (detalleTexto.length > 0) detalleTexto += '\n\n';
-          detalleTexto += `⚠️ **Margen menor al 15% (${articulosBajos.length}):**\n` +
-            articulosBajos
-              .map((p) => `• **${p.nombre}**: Venta RD$ ${p.precio.toFixed(2)} | Costo RD$ ${p.costo.toFixed(2)} (margen ${p.margenPct.toFixed(1)}%). Sugiero RD$ ${p.precioSugeridoRD.toFixed(2)}.`)
-              .join('\n');
-        }
-
+        const lista = margenesBajos
+          .slice(0, 10)
+          .map((p) => `• ${p.nombre}: Venta RD$ ${p.precio.toFixed(2)} | Costo RD$ ${p.costo.toFixed(2)} (${p.margenPct.toFixed(1)}%) — Sugiero RD$ ${p.precioSugeridoRD.toFixed(2)}`)
+          .join('\n');
         return {
-          texto:
-            `Revisé tus **${productos.length} productos** y encontré ${margenesBajos.length} con margen ajustado o pérdida:\n\n` +
-            `${detalleTexto}\n\n` +
-            `Te conviene ajustar esos precios en el POS para no perder dinero.`,
+          texto: `Encontré ${margenesBajos.length} de tus ${productos.length} productos con margen bajo o pérdida:\n\n${lista}`,
           tieneRecomendacion: false,
         };
       }
-
-      const margenesValidos = productos
-        .filter((p) => Number(p.precio || 0) > 0)
-        .map((p) => {
-          const precio = Number(p.precio || 0);
-          const costo = Number(p.costo || 0);
-          return ((precio - costo) / precio) * 100;
-        });
-
-      const prom = margenesValidos.length > 0 ? margenesValidos.reduce((a, b) => a + b, 0) / margenesValidos.length : 0;
-
       return {
-        texto: `Revisé tus **${productos.length} productos**: todos tienen margen saludable por encima del 15% (promedio de ${prom.toFixed(1)}%). No se detectan pérdidas en precios.`,
+        texto: `Revisé tus ${productos.length} productos y todos mantienen margen saludable por encima del 15%.`,
         tieneRecomendacion: false,
       };
     }
 
-    // 2. STOCK / INVENTARIO / AGOTADOS / EN CERO
-    if (
-      q.includes('stock') ||
-      q.includes('inventario') ||
-      q.includes('agotado') ||
-      q.includes('cero') ||
-      q.includes('existencia') ||
-      q.includes('reponer')
-    ) {
+    if (qNorm.includes('stock') || qNorm.includes('inventario') || qNorm.includes('agotado') || qNorm.includes('cuantos productos') || qNorm.includes('productos tengo')) {
       if (productos.length === 0) {
-        return {
-          texto: `Actualmente no tienes productos registrados en catálogo.`,
-          tieneRecomendacion: false,
-        };
+        return { texto: 'No tienes productos registrados aún.', tieneRecomendacion: false };
       }
-
+      const valorInv = productos.reduce((acc, p) => acc + Math.max(0, Number(p.stock || 0)) * Math.max(0, Number(p.costo || 0)), 0);
       const agotados = productos.filter((p) => Number(p.stock || 0) <= 0);
-      const porAgotar = productos.filter(
-        (p) => Number(p.stock || 0) > 0 && Number(p.stock || 0) <= Number(p.stock_minimo || 5)
-      );
-
-      if (agotados.length > 0 || porAgotar.length > 0) {
-        let txt = `Estado de stock de tus **${productos.length} productos**:\n`;
-        if (agotados.length > 0) {
-          txt += `\n🔴 **Agotados (stock 0)**: ${agotados.slice(0, 5).map((p) => p.nombre).join(', ')}${agotados.length > 5 ? ` (+${agotados.length - 5} más)` : ''}.`;
-        }
-        if (porAgotar.length > 0) {
-          txt += `\n🟡 **Bajos (por debajo del mínimo)**: ${porAgotar.slice(0, 5).map((p) => `${p.nombre} (${p.stock})`).join(', ')}.`;
-        }
-        txt += `\n\nTe conviene generar una orden de reposición para no perder ventas.`;
-        return { texto: txt, tieneRecomendacion: false };
-      }
-
+      const bajos = productos.filter((p) => Number(p.stock || 0) > 0 && Number(p.stock || 0) <= Number(p.stock_minimo || 5));
       return {
-        texto: `Todos tus productos tienen existencias adecuadas por encima del stock mínimo.`,
+        texto:
+          `Tienes ${productos.length} productos en catálogo (valor al costo: ${formatoMoneda(valorInv)}).\n` +
+          `• Agotados: ${agotados.length}\n` +
+          `• Por debajo del mínimo: ${bajos.length}` +
+          (agotados.length > 0 ? `\n\nAlgunos agotados: ${agotados.slice(0, 5).map((p) => p.nombre).join(', ')}` : ''),
         tieneRecomendacion: false,
       };
     }
 
-    // 3. PROVEEDORES / SUPLIDORES
-    if (q.includes('proveedor') || q.includes('suplidor') || q.includes('caro') || q.includes('barato')) {
+    if (qNorm.includes('precio') || qNorm.includes('cuesta') || qNorm.includes('vale') || qNorm.includes('producto')) {
+      const palabras = qNorm
+        .replace(/[^\w\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3 && !['que', 'cual', 'cuanto', 'precio', 'cuesta', 'vale', 'tiene', 'producto', 'productos', 'del', 'los', 'las', 'una'].includes(w));
+      if (palabras.length > 0 && productos.length > 0) {
+        const encontrados = productos.filter((p) => {
+          const nom = this.normalizarTexto(p.nombre);
+          return palabras.some((w) => nom.includes(w));
+        });
+        if (encontrados.length > 0) {
+          const lista = encontrados
+            .slice(0, 6)
+            .map((p) => `• ${p.nombre}: Precio ${formatoMoneda(Number(p.precio || 0))} | Costo ${formatoMoneda(Number(p.costo || 0))} | Stock ${Number(p.stock || 0)}`)
+            .join('\n');
+          return { texto: `Esto encontré en tu catálogo:\n\n${lista}`, tieneRecomendacion: false };
+        }
+      }
+    }
+
+    // =========================================================================
+    // 7. PROVEEDORES
+    // =========================================================================
+    if (qNorm.includes('proveedor') || qNorm.includes('suplidor')) {
       if (compProv.length > 0) {
         const p = compProv[0];
         return {
-          texto: `Comprando **${p.productoNombre}** con **${p.proveedorBarato}** (RD$ ${p.costoBarato}) te ahorras RD$ ${p.diferenciaRD.toFixed(2)} por unidad frente a **${p.proveedorCaro}** (RD$ ${p.costoCaro}).`,
+          texto: `Con ${p.proveedorBarato} pagas RD$ ${p.costoBarato} por ${p.productoNombre}, ahorrándote RD$ ${p.diferenciaRD.toFixed(2)} frente a ${p.proveedorCaro} (RD$ ${p.costoCaro}).`,
           tieneRecomendacion: false,
         };
       }
-
       return {
         texto: ordenes.length === 0
-          ? `No tienes órdenes de compra registradas aún para comparar suplidores.`
-          : `Tienes ${ordenes.length} órdenes registradas, pero aún no hay compras del mismo artículo con proveedores distintos.`,
+          ? 'No tienes órdenes de compra registradas aún para comparar suplidores.'
+          : `Tienes ${ordenes.length} órdenes registradas, pero aún no coinciden artículos entre proveedores distintos.`,
         tieneRecomendacion: false,
       };
     }
 
-    // 4. FIADOS / DEUDAS / COBROS / CLIENTES / SALDOS
+    // =========================================================================
+    // 8. FIADOS / DEUDAS / CLIENTES / UMBRALES
+    // =========================================================================
     if (
-      q.includes('fiado') ||
-      q.includes('deuda') ||
-      q.includes('deben') ||
-      q.includes('debe') ||
-      q.includes('cobrar') ||
-      q.includes('cobro') ||
-      q.includes('mora') ||
-      q.includes('cartera') ||
-      q.includes('cliente') ||
-      q.includes('credito') ||
-      q.includes('crédito')
+      qNorm.includes('fiado') ||
+      qNorm.includes('deuda') ||
+      qNorm.includes('deben') ||
+      qNorm.includes('debe') ||
+      qNorm.includes('cobrar') ||
+      qNorm.includes('mora') ||
+      qNorm.includes('cartera') ||
+      qNorm.includes('cliente') ||
+      qNorm.includes('credito') ||
+      qNorm.includes('al dia')
     ) {
       if (clientes.length === 0) {
-        return { texto: `No tienes clientes registrados en la base de datos de créditos.`, tieneRecomendacion: false };
+        return { texto: 'No tienes clientes registrados todavía.', tieneRecomendacion: false };
       }
 
-      // 4.1 Consulta de umbrales numéricos: "menos de 1000", "debajo de 500", "menores a 1000"
-      const matchMenos = q.match(/(?:menos|menor(?:es)?|debajo|inferi(?:or|ores))\s*(?:de|a)?\s*(?:rd\$?|\$)?\s*(\d+(?:[.,]\d+)?)/i);
-      const matchMas = q.match(/(?:mas|más|mayor(?:es)?|encima|superi(?:or|ores))\s*(?:de|a)?\s*(?:rd\$?|\$)?\s*(\d+(?:[.,]\d+)?)/i);
+      if (qNorm.includes('al dia') || qNorm.includes('no deben') || qNorm.includes('sin deuda') || qNorm.includes('limpio')) {
+        return {
+          texto: `Tienes ${clientesAlDia.length} cliente(s) al día (sin balance pendiente), de un total de ${clientes.length} clientes registrados.`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      const matchMenos = qNorm.match(/(?:menos|menor(?:es)?|debajo|inferi(?:or|ores))\s*(?:de|a)?\s*(?:rd\$?|\$)?\s*([\d.,]+|cien|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos|(?:dos |tres |cuatro |cinco |diez )?mil)/i);
+      const matchMas = qNorm.match(/(?:mas|mayor(?:es)?|encima|superi(?:or|ores))\s*(?:de|a)?\s*(?:rd\$?|\$)?\s*([\d.,]+|cien|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos|(?:dos |tres |cuatro |cinco |diez )?mil)/i);
 
       if (matchMenos) {
-        const limite = parseFloat(matchMenos[1].replace(',', '.'));
-        const coincidentes = clientesConDeuda
-          .filter((c) => Number(c.saldo || 0) < limite)
-          .sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0));
-        const subtotal = coincidentes.reduce((acc, c) => acc + Number(c.saldo || 0), 0);
-
-        if (coincidentes.length === 0) {
+        const limite = this.parsearNumeroEspanol(matchMenos[1]);
+        if (limite !== null) {
+          const coincidentes = clientesConDeuda
+            .filter((c) => Number(c.saldo || 0) < limite)
+            .sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0));
+          const subtotal = coincidentes.reduce((acc, c) => acc + Number(c.saldo || 0), 0);
+          if (coincidentes.length === 0) {
+            return { texto: `No hay ningún cliente con deuda pendiente menor a RD$ ${limite.toLocaleString('es-DO')}.`, tieneRecomendacion: false };
+          }
+          const lista = coincidentes
+            .slice(0, 8)
+            .map((c) => `• ${c.nombre}: RD$ ${Math.round(Number(c.saldo || 0)).toLocaleString('es-DO')}`)
+            .join('\n');
+          const extra = coincidentes.length > 8 ? `\n... y ${coincidentes.length - 8} cliente(s) más.` : '';
           return {
-            texto: `No tienes ningún cliente con fiado pendiente menor a RD$ ${limite.toLocaleString()}. Todos los que deben están por encima de ese monto.`,
+            texto: `Hay ${coincidentes.length} cliente(s) que deben menos de RD$ ${limite.toLocaleString('es-DO')} (totalizan RD$ ${Math.round(subtotal).toLocaleString('es-DO')}):\n\n${lista}${extra}`,
             tieneRecomendacion: false,
           };
         }
-
-        const ejemplos = coincidentes
-          .slice(0, 6)
-          .map((c) => `• **${c.nombre}**: RD$ ${Math.round(Number(c.saldo || 0)).toLocaleString()}`)
-          .join('\n');
-        const extra = coincidentes.length > 6 ? `\n... y ${coincidentes.length - 6} cliente(s) más.` : '';
-
-        return {
-          texto: `Hay **${coincidentes.length} cliente(s)** que deben menos de RD$ ${limite.toLocaleString()} (totalizan RD$ ${Math.round(subtotal).toLocaleString()}):\n\n${ejemplos}${extra}`,
-          tieneRecomendacion: false,
-        };
       }
 
       if (matchMas) {
-        const limite = parseFloat(matchMas[1].replace(',', '.'));
-        const coincidentes = clientesConDeuda
-          .filter((c) => Number(c.saldo || 0) > limite)
-          .sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0));
-        const subtotal = coincidentes.reduce((acc, c) => acc + Number(c.saldo || 0), 0);
-
-        if (coincidentes.length === 0) {
+        const limite = this.parsearNumeroEspanol(matchMas[1]);
+        if (limite !== null) {
+          const coincidentes = clientesConDeuda
+            .filter((c) => Number(c.saldo || 0) > limite)
+            .sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0));
+          const subtotal = coincidentes.reduce((acc, c) => acc + Number(c.saldo || 0), 0);
+          if (coincidentes.length === 0) {
+            return { texto: `Ningún cliente debe más de RD$ ${limite.toLocaleString('es-DO')}.`, tieneRecomendacion: false };
+          }
+          const lista = coincidentes
+            .slice(0, 8)
+            .map((c) => `• ${c.nombre}: RD$ ${Math.round(Number(c.saldo || 0)).toLocaleString('es-DO')}`)
+            .join('\n');
+          const extra = coincidentes.length > 8 ? `\n... y ${coincidentes.length - 8} cliente(s) más.` : '';
           return {
-            texto: `Ningún cliente debe más de RD$ ${limite.toLocaleString()}. Todos están por debajo de esa cifra.`,
+            texto: `Hay ${coincidentes.length} cliente(s) que deben más de RD$ ${limite.toLocaleString('es-DO')} (totalizan RD$ ${Math.round(subtotal).toLocaleString('es-DO')}):\n\n${lista}${extra}`,
             tieneRecomendacion: false,
           };
         }
-
-        const ejemplos = coincidentes
-          .slice(0, 6)
-          .map((c) => `• **${c.nombre}**: RD$ ${Math.round(Number(c.saldo || 0)).toLocaleString()}`)
-          .join('\n');
-        const extra = coincidentes.length > 6 ? `\n... y ${coincidentes.length - 6} cliente(s) más.` : '';
-
-        return {
-          texto: `Hay **${coincidentes.length} cliente(s)** que deben más de RD$ ${limite.toLocaleString()} (totalizan RD$ ${Math.round(subtotal).toLocaleString()}):\n\n${ejemplos}${extra}`,
-          tieneRecomendacion: false,
-        };
       }
 
-      // 4.2 Quién debe más / mayor deudor
-      if (q.includes('mas debe') || q.includes('más debe') || q.includes('mayor deuda') || q.includes('principal deudor')) {
+      if (qNorm.includes('mas debe') || qNorm.includes('mayor deuda') || qNorm.includes('principal deudor')) {
         if (clientesConDeuda.length === 0) {
-          return { texto: `Tu cartera está limpia: ningún cliente tiene fiados pendientes en este momento.`, tieneRecomendacion: false };
+          return { texto: 'Ningún cliente tiene fiados pendientes ahora mismo.', tieneRecomendacion: false };
         }
         const top = [...clientesConDeuda].sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0))[0];
         return {
-          texto: `El cliente con mayor balance pendiente es **${top.nombre}** con **RD$ ${Number(top.saldo || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}**.`,
+          texto: `El cliente con mayor balance pendiente es ${top.nombre} con ${formatoMoneda(Number(top.saldo || 0))}.`,
           tieneRecomendacion: false,
         };
       }
 
-      // 4.3 Clientes críticos en mora
-      if (q.includes('mora') || q.includes('critico') || q.includes('crítico') || q.includes('atraso') || q.includes('riesgo')) {
+      if (qNorm.includes('mora') || qNorm.includes('critico') || qNorm.includes('atraso') || qNorm.includes('riesgo')) {
         if (clientesCriticos.length > 0) {
           const lista = clientesCriticos
-            .slice(0, 5)
-            .map((c) => `• **${c.nombre}**: RD$ ${c.deudaRD.toLocaleString()} (${c.diasAtraso} días de atraso)`)
+            .slice(0, 6)
+            .map((c) => `• ${c.nombre}: RD$ ${c.deudaRD.toLocaleString('es-DO')} (${c.diasAtraso} días de atraso)`)
             .join('\n');
           return {
-            texto: `Tienes **${clientesCriticos.length} cliente(s) en mora crítica (+30 días)**:\n\n${lista}\n\nTe recomiendo exigirles un abono antes de autorizarles nuevo crédito.`,
+            texto: `Tienes ${clientesCriticos.length} cliente(s) con mora crítica (+30 días):\n\n${lista}`,
             tieneRecomendacion: false,
           };
         }
         return {
-          texto: `No tienes clientes en mora crítica (>30 días). Todos tus ${clientesConDeuda.length} clientes con fiado están al día con sus plazos habituales.`,
+          texto: `No tienes clientes en mora crítica (>30 días). Tus ${clientesConDeuda.length} clientes con balance están dentro de plazo.`,
           tieneRecomendacion: false,
         };
       }
 
-      // 4.4 Listado general de clientes con deuda
       if (clientesConDeuda.length > 0) {
         const top = [...clientesConDeuda]
           .sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0))
-          .slice(0, 5)
-          .map((c) => `• **${c.nombre}**: RD$ ${Math.round(Number(c.saldo || 0)).toLocaleString()}`)
+          .slice(0, 6)
+          .map((c) => `• ${c.nombre}: RD$ ${Math.round(Number(c.saldo || 0)).toLocaleString('es-DO')}`)
           .join('\n');
-        const resto = clientesConDeuda.length > 5 ? `\n... y ${clientesConDeuda.length - 5} cliente(s) más.` : '';
-
+        const resto = clientesConDeuda.length > 6 ? `\n... y ${clientesConDeuda.length - 6} más.` : '';
         return {
-          texto: `Tienes **${clientesConDeuda.length} cliente(s)** con balance pendiente, totalizando **RD$ ${deudaTotal.toLocaleString('es-DO', { minimumFractionDigits: 2 })}**:\n\n${top}${resto}`,
+          texto: `Tienes ${clientesConDeuda.length} cliente(s) con deuda (de ${clientes.length} registrados), totalizando ${formatoMoneda(deudaTotal)}:\n\n${top}${resto}`,
           tieneRecomendacion: false,
         };
       }
 
+      return { texto: `Todos tus ${clientes.length} clientes están al día, sin deuda pendiente.`, tieneRecomendacion: false };
+    }
+
+    // 9. GRANEL / REDONDEO / PLAN
+    if (qNorm.includes('granel') || qNorm.includes('balanza') || qNorm.includes('peso') || qNorm.includes('merma')) {
       return {
-        texto: `Tu cartera está 100% al día: ningún cliente tiene balance pendiente en este momento.`,
+        texto: 'En ventas al peso, calibra la balanza en 0 y pre-empaqueta libras en horas bajas para evitar regalar onzas de más.',
         tieneRecomendacion: false,
       };
     }
 
-    // 5. GRANEL Y MERMAS
-    if (q.includes('granel') || q.includes('balanza') || q.includes('peso') || q.includes('libra') || q.includes('merma')) {
+    if (qNorm.includes('redondeo')) {
       return {
-        texto: `En ventas al peso (arroz, azúcar, embutidos), asegúrate de calibrar la balanza con tara en 0 y pre-empaquetar libras en horas muertas. Eso evita regalar onzas por error humano en mostrador.`,
+        texto: 'Si una venta fraccionada da RD$ 27, cóbrala a RD$ 30 o complétala con un dulce en vez de bajarla a RD$ 25.',
         tieneRecomendacion: false,
       };
     }
 
-    // 6. REGLA DE REDONDEO
-    if (q.includes('redondeo') || q.includes('25') || q.includes('27') || q.includes('30')) {
-      return {
-        texto: `La regla de redondeo es simple: si una venta fraccionada da RD$ 27, cóbralo a RD$ 30 (o completa con una menta/chicle) en vez de bajarlo a RD$ 25. En el mes, eso te recupera entre RD$ 2,500 y RD$ 3,000 en caja.`,
-        tieneRecomendacion: false,
-      };
-    }
-
-    // 7. PLAN SEMANAL / DIAGNÓSTICO
-    if (q.includes('plan') || q.includes('semanal') || q.includes('diagnostico') || q.includes('donde pierdo')) {
+    if (qNorm.includes('plan') || qNorm.includes('semanal') || qNorm.includes('diagnostico') || qNorm.includes('donde pierdo')) {
       const margenesBajos = this.analizarMargenBajo(productos);
       return {
         texto:
-          `Resumen rápido del colmado:\n` +
-          `• **Catálogo**: ${productos.length} productos (${margenesBajos.length} con margen bajo).\n` +
-          `• **Fiados**: ${clientesConDeuda.length} clientes deben RD$ ${deudaTotal.toLocaleString()} (${clientesCriticos.length} con mora >30d).\n` +
-          `• **Prioridad**: ${clientesCriticos.length > 0 ? 'Cobrar a clientes con más de 30 días de mora.' : margenesBajos.length > 0 ? 'Ajustar precios de margen bajo en el POS.' : 'Mantener control de mermas y caja.'}`,
+          `Resumen rápido:\n` +
+          `• Catálogo: ${productos.length} productos (${margenesBajos.length} con margen bajo).\n` +
+          `• Fiados: ${clientesConDeuda.length} clientes deben ${formatoMoneda(deudaTotal)} (${clientesCriticos.length} en mora >30d).\n` +
+          `• Prioridad: ${clientesCriticos.length > 0 ? 'Cobrar a los clientes con más de 30 días de atraso.' : margenesBajos.length > 0 ? 'Revisar precios de margen bajo.' : 'Mantener caja y mermas bajo control.'}`,
         tieneRecomendacion: false,
       };
     }
 
-    // 8. RESPUESTA INTELIGENTE POR DEFECTO
+    // 10. RESPUESTA NATURAL SIN MENSAJE ROBÓTICO
     return {
-      texto: `No encontré datos exactos para esa consulta. Puedes preguntarme sobre tus **${productos.length} productos**, márgenes de ganancia o los **${clientesConDeuda.length} clientes con fiado** (ej: "¿quién debe más?" o "¿cuántos clientes deben menos de 1000?").`,
+      texto: `Ahora mismo no tengo conexión con el servidor de IA para esa pregunta abierta, pero estoy conectado a tus datos locales: tienes ${productos.length} productos y ${clientesConDeuda.length} clientes con fiado (${formatoMoneda(deudaTotal)} por cobrar). Pregúntame por cualquier cliente, fiado, abono, producto o dime qué movimiento quieres registrar.`,
       tieneRecomendacion: false,
     };
   }

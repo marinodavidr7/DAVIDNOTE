@@ -3,6 +3,7 @@ import { store, DEMO_CLIENT_PHONES } from './storeService';
 import { Cliente, CuentaCliente, IdentificadorCliente, Movimiento, Autorizado, DatosColmado, Usuario, RolUsuario, generarNumeroCuentaCliente } from '../types';
 import { timeSyncService } from './timeSyncService';
 import { inventoryService, EntradaInventarioInput, EntradaInventarioResult } from './inventoryService';
+import { supabaseCache } from './supabaseCacheService';
 
 const normalizarComparacion = (valor?: string | null) =>
   (valor || '')
@@ -33,6 +34,10 @@ export interface SyncResult {
 export class SupabaseSyncService {
   private lastCheckStatus: SupabaseConnectionStatus | null = null;
   private isSyncing = false;
+  private inFlightPullPromise: Promise<SyncResult> | null = null;
+  private inFlightProductosPromise: Promise<any[] | null> | null = null;
+  private inFlightVentasPromise: Promise<any[] | null> | null = null;
+  private inFlightGastosPromise: Promise<any[] | null> | null = null;
   private offlineMovQueue: Array<{
     mov: Movimiento;
     telefono?: string;
@@ -1070,7 +1075,36 @@ export class SupabaseSyncService {
   }
 
   /**
+   * Hidrata instantáneamente los datos principales desde IndexedDB si el store local está vacío.
+   */
+  public async hydrateCoreFromCache(): Promise<boolean> {
+    if (store.isDemoSession()) return false;
+    try {
+      const snap = await supabaseCache.getCorePullSnapshot();
+      if (!snap || !Array.isArray(snap.clientes) || snap.clientes.length === 0) {
+        return false;
+      }
+      if (store.getClientesRaw().length === 0) {
+        if (snap.datosColmado) {
+          store.setDatosColmadoFromSupabase(snap.datosColmado);
+        }
+        store.setRealDataFromSupabase(
+          snap.clientes,
+          snap.autorizados || [],
+          snap.movimientos || [],
+          snap.usuarios || []
+        );
+        store.marcarBaseSincronizada();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Descarga los datos remotos de Supabase e inicializa/actualiza la tienda local.
+   * Deduplica llamadas concurrentes y guarda snapshot en IndexedDB para carga instantánea.
    */
   public async pullDataFromSupabase(): Promise<SyncResult> {
     if (!isSupabaseConfigured) {
@@ -1079,6 +1113,17 @@ export class SupabaseSyncService {
     if (store.isDemoSession()) {
       return { success: false, message: 'La sincronización no está disponible en modo demo.' };
     }
+    if (this.inFlightPullPromise) {
+      return this.inFlightPullPromise;
+    }
+
+    this.inFlightPullPromise = this._executePullDataFromSupabase().finally(() => {
+      this.inFlightPullPromise = null;
+    });
+    return this.inFlightPullPromise;
+  }
+
+  private async _executePullDataFromSupabase(): Promise<SyncResult> {
     try {
       // 1. Clientes
       const { data: dbClientes, error: cliErr } = await supabase
@@ -1419,6 +1464,28 @@ export class SupabaseSyncService {
         mappedUsuarios
       );
       store.marcarBaseSincronizada();
+
+      void supabaseCache.setCorePullSnapshot({
+        clientes: mappedClientes,
+        autorizados: mappedAutorizados,
+        movimientos: mappedMovimientos,
+        usuarios: mappedUsuarios,
+        datosColmado: dbDatosColmado
+          ? {
+              nombre: dbDatosColmado.nombre || store.getDatosColmado().nombre || 'Súper Colmado DAVID',
+              slogan: dbDatosColmado.slogan || '',
+              direccion: dbDatosColmado.direccion || '',
+              telefono: dbDatosColmado.telefono || '',
+              whatsapp: dbDatosColmado.whatsapp || '',
+              horario: dbDatosColmado.horario || '',
+              diasAtencion: dbDatosColmado.dias_atencion || 'Lunes a Domingo',
+              rnc: dbDatosColmado.rnc || undefined,
+              nota: dbDatosColmado.nota || '',
+              etiquetaCliente: dbDatosColmado.etiqueta_cliente || 'Cliente VIP'
+            }
+          : undefined,
+        updatedAt: Date.now()
+      });
 
       return {
         success: true,
@@ -1771,7 +1838,10 @@ export class SupabaseSyncService {
             query = (query as any).abortSignal(controller.signal);
           }
           const { error } = await query;
-          if (!error) return true;
+          if (!error) {
+            void supabaseCache.upsertProducto(p, false);
+            return true;
+          }
 
           const esRed = /networkerror|failed to fetch|load failed|fetch|abort/i.test(String(error.message || ''));
           if (intento < 2 && esRed) {
@@ -1838,6 +1908,7 @@ export class SupabaseSyncService {
         console.error('[SupabaseSync] Error al sincronizar catálogo completo de productos:', error);
         return { success: false, count: 0, error: error.message };
       }
+      void supabaseCache.setProductos(products, false);
       return { success: true, count: rows.length };
     } catch (err: any) {
       console.error('[SupabaseSync] Excepción al sincronizar catálogo completo de productos:', err);
@@ -1894,11 +1965,33 @@ export class SupabaseSyncService {
     );
   }
 
+  public async getCachedProductosInstant(): Promise<any[] | null> {
+    return supabaseCache.getProductos(store.isDemoSession());
+  }
+
+  public async getCachedVentasInstant(): Promise<any[] | null> {
+    return supabaseCache.getVentas();
+  }
+
+  public async getCachedGastosInstant(): Promise<any[] | null> {
+    return supabaseCache.getGastos();
+  }
+
   public async fetchProductosFromSupabase(): Promise<any[] | null> {
     if (!isSupabaseConfigured || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       return null;
     }
+    if (this.inFlightProductosPromise) {
+      return this.inFlightProductosPromise;
+    }
 
+    this.inFlightProductosPromise = this._executeFetchProductosFromSupabase().finally(() => {
+      this.inFlightProductosPromise = null;
+    });
+    return this.inFlightProductosPromise;
+  }
+
+  private async _executeFetchProductosFromSupabase(): Promise<any[] | null> {
     const PAGE_SIZE = 150;
     const COLUMNAS_SIN_IMAGEN =
       'id,codigo_barras,nombre,descripcion,departamento,categoria,subcategoria,marca,precio,precio_mayorista,costo,stock,stock_minimo,stock_maximo,ubicacion,unidad_medida,usa_envase,estado,updated_at';
@@ -1939,6 +2032,7 @@ export class SupabaseSyncService {
 
     try {
       const acumulados: any[] = [];
+      let huboLoteSinImagen = false;
       let from = 0;
 
       while (true) {
@@ -1948,13 +2042,18 @@ export class SupabaseSyncService {
         // Si falla por red con imágenes base64 pesadas, reintentar el lote sin la columna imagen
         if (res.error && this.esErrorRedSupabase(res.error)) {
           res = await consultarPagina(from, to, false);
+          if (!res.error) huboLoteSinImagen = true;
         }
 
         if (res.error) {
           if (typeof navigator === 'undefined' || navigator.onLine) {
             console.warn('Error al consultar productos de Supabase:', res.error);
           }
-          return acumulados.length > 0 ? acumulados.map((item) => this.parsearProductoSupabase(item)) : null;
+          if (acumulados.length > 0) {
+            const parciales = acumulados.map((item) => this.parsearProductoSupabase(item));
+            return parciales;
+          }
+          return null;
         }
 
         const lote = res.data || [];
@@ -1963,7 +2062,25 @@ export class SupabaseSyncService {
         from += PAGE_SIZE;
       }
 
-      return acumulados.map((item) => this.parsearProductoSupabase(item));
+      let parsed = acumulados.map((item) => this.parsearProductoSupabase(item));
+
+      // Preservar imágenes cacheadas localmente si algún lote cayó en modo sin imagen
+      if (huboLoteSinImagen && parsed.length > 0) {
+        const cached = await supabaseCache.getProductos(false);
+        if (cached && cached.length > 0) {
+          const imgMap = new Map<number, string>();
+          for (const cp of cached) {
+            if (cp?.id && cp?.imagen) imgMap.set(Number(cp.id), cp.imagen);
+          }
+          parsed = parsed.map((p) => (!p.imagen && imgMap.has(Number(p.id)) ? { ...p, imagen: imgMap.get(Number(p.id)) } : p));
+        }
+      }
+
+      if (parsed.length > 0) {
+        void supabaseCache.setProductos(parsed, false);
+      }
+
+      return parsed;
     } catch (err) {
       if (typeof navigator === 'undefined' || navigator.onLine) {
         console.warn('Error al consultar productos de Supabase:', err);
@@ -1973,6 +2090,7 @@ export class SupabaseSyncService {
   }
 
   public async deleteProductFromSupabase(id: number): Promise<boolean> {
+    void supabaseCache.removeProducto(id, false);
     try {
       const { error } = await supabase.from('productos').delete().eq('id', id);
       return !error;
@@ -2005,13 +2123,25 @@ export class SupabaseSyncService {
   }
 
   public async fetchVentasFromSupabase(): Promise<any[] | null> {
-    try {
-      const { data, error } = await supabase.from('ventas').select('*').order('fecha', { ascending: false });
-      if (error || !data || data.length === 0) return null;
-      return data;
-    } catch {
+    if (!isSupabaseConfigured || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       return null;
     }
+    if (this.inFlightVentasPromise) {
+      return this.inFlightVentasPromise;
+    }
+    this.inFlightVentasPromise = (async () => {
+      try {
+        const { data, error } = await supabase.from('ventas').select('*').order('fecha', { ascending: false });
+        if (error || !data || data.length === 0) return null;
+        void supabaseCache.setVentas(data);
+        return data;
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      this.inFlightVentasPromise = null;
+    });
+    return this.inFlightVentasPromise;
   }
 
   public async syncGastoOperativoToSupabase(gasto: any): Promise<boolean> {
@@ -2041,6 +2171,7 @@ export class SupabaseSyncService {
 
   public async syncAllGastosOperativosToSupabase(gastos: any[]): Promise<boolean> {
     try {
+      void supabaseCache.setGastos(gastos);
       if (!gastos || gastos.length === 0) return true;
       const rows = gastos.map((g) => ({
         id: g.id,
@@ -2058,20 +2189,33 @@ export class SupabaseSyncService {
   }
 
   public async fetchGastosOperativosFromSupabase(): Promise<any[] | null> {
-    try {
-      const { data, error } = await supabase.from('gastos_operativos').select('*').order('fecha', { ascending: false });
-      if (error || !data || data.length === 0) return null;
-      return data.map((g: any) => ({
-        id: g.id,
-        fecha: g.fecha,
-        categoria: g.categoria,
-        concepto: g.concepto,
-        monto: Number(g.monto) || 0,
-        metodoPago: g.metodo_pago || 'Efectivo',
-      }));
-    } catch {
+    if (!isSupabaseConfigured || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       return null;
     }
+    if (this.inFlightGastosPromise) {
+      return this.inFlightGastosPromise;
+    }
+    this.inFlightGastosPromise = (async () => {
+      try {
+        const { data, error } = await supabase.from('gastos_operativos').select('*').order('fecha', { ascending: false });
+        if (error || !data || data.length === 0) return null;
+        const mapped = data.map((g: any) => ({
+          id: g.id,
+          fecha: g.fecha,
+          categoria: g.categoria,
+          concepto: g.concepto,
+          monto: Number(g.monto) || 0,
+          metodoPago: g.metodo_pago || 'Efectivo',
+        }));
+        void supabaseCache.setGastos(mapped);
+        return mapped;
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      this.inFlightGastosPromise = null;
+    });
+    return this.inFlightGastosPromise;
   }
 
   /**

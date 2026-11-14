@@ -193,7 +193,7 @@ export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
           });
         }}
       />
-      {store.isDeveloperSession() && devMovementModal.isOpen && (
+      {store.canAdminManageRecords() && devMovementModal.isOpen && (
         <DeveloperMovementModal
           isOpen={devMovementModal.isOpen}
           mode={devMovementModal.mode}
@@ -201,7 +201,7 @@ export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
           initialClienteId={devMovementModal.initialClienteId}
           onClose={() => setDevMovementModal((prev: any) => ({ ...prev, isOpen: false }))}
           onSuccess={(msg) => {
-            showToast('Super Dev', msg, 'success');
+            showToast(store.isDeveloperSession() ? 'Super Dev' : 'Gestión Administrativa', msg, 'success');
             refreshAdminDashboard();
           }}
         />

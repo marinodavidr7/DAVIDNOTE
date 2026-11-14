@@ -181,7 +181,11 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
         });
 
         if (res.success) {
-          onSuccess(`Movimiento creado con éxito (#${res.idMov}) sin dejar auditoría.`);
+          onSuccess(
+            store.isDeveloperSession()
+              ? `Movimiento creado con éxito (#${res.idMov}) sin dejar auditoría.`
+              : `Movimiento #${res.idMov} creado y registrado en Auditoría.`
+          );
           onClose();
         } else {
           setErrorMsg(res.message || 'Error al crear movimiento');
@@ -198,7 +202,11 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
         });
 
         if (res.success) {
-          onSuccess(`Movimiento #${movimientoToEdit.idMov} actualizado con éxito sin dejar auditoría.`);
+          onSuccess(
+            store.isDeveloperSession()
+              ? `Movimiento #${movimientoToEdit.idMov} actualizado con éxito sin dejar auditoría.`
+              : `Movimiento #${movimientoToEdit.idMov} actualizado y registrado en Auditoría.`
+          );
           onClose();
         } else {
           setErrorMsg(res.message || 'Error al actualizar movimiento');
@@ -218,7 +226,11 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
     try {
       const res = await store.developerEliminarMovimiento(movimientoToEdit.idMov);
       if (res.success) {
-        onSuccess(`Movimiento #${movimientoToEdit.idMov} eliminado y saldo revertido sin dejar rastros.`);
+        onSuccess(
+          store.isDeveloperSession()
+            ? `Movimiento #${movimientoToEdit.idMov} eliminado y saldo revertido sin dejar rastros.`
+            : `Movimiento #${movimientoToEdit.idMov} eliminado, saldo revertido y registrado en Auditoría.`
+        );
         onClose();
       } else {
         setErrorMsg(res.message || 'Error al eliminar movimiento');
@@ -230,11 +242,17 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
     }
   };
 
+  const isDev = store.isDeveloperSession();
+
   return (
     <div className="fixed inset-0 z-50 flex items-end lg:items-center justify-center bg-black/60 backdrop-blur-xs p-0 lg:p-4">
       <div className="w-full max-w-lg bg-white rounded-t-3xl lg:rounded-3xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom lg:zoom-in-95 duration-200 max-h-[92vh] flex flex-col">
-        {/* Header estilo Desarrollador (púrpura / índigo) */}
-        <div className="p-4 sm:p-5 bg-gradient-to-r from-purple-800 via-indigo-900 to-slate-900 text-white relative">
+        {/* Header dinámico: Super Dev vs Administrador con Auditoría */}
+        <div
+          className={`p-4 sm:p-5 bg-gradient-to-r ${
+            isDev ? 'from-purple-800 via-indigo-900 to-slate-900' : 'from-blue-700 via-indigo-800 to-slate-900'
+          } text-white relative`}
+        >
           <button
             onClick={onClose}
             className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition cursor-pointer"
@@ -242,19 +260,29 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
             <X className="w-4 h-4" />
           </button>
           <div className="flex items-center gap-2 mb-1">
-            <span className="px-2 py-0.5 rounded-full bg-purple-500/30 border border-purple-400/40 text-[10px] font-mono font-bold tracking-wider uppercase text-purple-200 flex items-center gap-1">
-              <ShieldAlert className="w-3 h-3 text-purple-300" />
-              Desarrollador Silencioso
+            <span
+              className={`px-2 py-0.5 rounded-full border text-[10px] font-mono font-bold tracking-wider uppercase flex items-center gap-1 ${
+                isDev
+                  ? 'bg-purple-500/30 border-purple-400/40 text-purple-200'
+                  : 'bg-blue-500/30 border-blue-300/40 text-blue-100'
+              }`}
+            >
+              <ShieldAlert className={`w-3 h-3 ${isDev ? 'text-purple-300' : 'text-blue-200'}`} />
+              {isDev ? 'Desarrollador Silencioso' : 'Administrador · Con Auditoría'}
             </span>
-            <span className="text-[10px] text-purple-200/70">Sin auditoría visible</span>
+            <span className="text-[10px] text-white/75">
+              {isDev ? 'Sin auditoría visible' : 'Cada cambio deja registro'}
+            </span>
           </div>
           <h3 className="text-lg font-black tracking-tight text-white">
             {mode === 'crear' ? 'Crear Movimiento Manual / Retroactivo' : `Editar Movimiento #${movimientoToEdit?.idMov}`}
           </h3>
-          <p className="text-xs text-purple-200/80 mt-0.5">
+          <p className="text-xs text-white/80 mt-0.5">
             {mode === 'crear'
               ? 'Inserta un fiado o abono con cualquier fecha y estado deseado.'
-              : 'Modifica montos, fechas o estados directamente sin pasar por el SQL de Supabase.'}
+              : isDev
+              ? 'Modifica montos, fechas o estados directamente.'
+              : 'Edita montos, fechas o estados. Toda modificación o eliminación queda registrada en Auditoría.'}
           </p>
         </div>
 
@@ -530,7 +558,9 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
                 ) : (
                   <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl space-y-2 animate-in fade-in duration-150">
                     <p className="text-[11px] font-bold text-rose-800 leading-tight">
-                      ¿Confirmar eliminación? Se revertirá el saldo del cliente automáticamente y se purgará de Supabase sin dejar auditoría.
+                      {isDev
+                        ? '¿Confirmar eliminación? Se revertirá el saldo del cliente automáticamente y se purgará de Supabase sin dejar auditoría.'
+                        : '¿Confirmar eliminación? Se revertirá el saldo del cliente automáticamente y quedará registro permanente en Auditoría.'}
                     </p>
                     <div className="flex gap-2">
                       <button

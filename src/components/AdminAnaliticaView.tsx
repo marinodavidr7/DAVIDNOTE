@@ -37,6 +37,8 @@ import { AnaliticaDistribucionCredito } from './analitica/AnaliticaDistribucionC
 import { AnaliticaHorariosPico } from './analitica/AnaliticaHorariosPico';
 import { ReporteDeudaModal } from './ReporteDeudaModal';
 import { colmIaService } from '../services/colmIaService';
+import { supabaseCache } from '../services/supabaseCacheService';
+import { supabaseSync } from '../services/supabaseSyncService';
 import { ColmIaChatView } from './analitica/ColmIaChatView';
 import { ColmIaDiagnosticoView } from './analitica/ColmIaDiagnosticoView';
 import { ErpProducto } from './pos/ProductFormModal';
@@ -79,8 +81,28 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
   vibrate
 }) => {
   const [pestanaPrincipal, setPestanaPrincipal] = useState<'colm-ia' | 'diagnostico' | 'graficos'>('colm-ia');
-  const [productos] = useState<ErpProducto[]>(() => colmIaService.leerProductos());
+  const [productos, setProductos] = useState<ErpProducto[]>(() => colmIaService.leerProductos());
   const [ordenes] = useState<OrdenCompra[]>(() => colmIaService.leerOrdenesCompra());
+
+  useEffect(() => {
+    let activo = true;
+    const isDemo = store.isDemoSession();
+    void supabaseCache.getProductos(isDemo).then((cached) => {
+      if (activo && cached && cached.length > 0) {
+        setProductos(cached);
+      }
+    });
+    if (!isDemo) {
+      void supabaseSync.fetchProductosFromSupabase().then((remotos) => {
+        if (activo && remotos && remotos.length > 0) {
+          setProductos(remotos);
+        }
+      });
+    }
+    return () => {
+      activo = false;
+    };
+  }, []);
   const [exportado, setExportado] = useState(false);
   const [isReporteModalOpen, setIsReporteModalOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<{ id: string; title: string; message: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);

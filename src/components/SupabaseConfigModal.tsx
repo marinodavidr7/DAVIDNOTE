@@ -14,7 +14,7 @@ import {
   Server
 } from 'lucide-react';
 import { supabaseSync } from '../services/supabaseSyncService';
-import { SupabaseConnectionStatus, isSupabaseConfigured } from '../lib/supabaseClient';
+import { SupabaseConnectionStatus, isSupabaseConfigured, SUPABASE_URL, SUPABASE_KEY } from '../lib/supabaseClient';
 
 interface SupabaseConfigModalProps {
   isOpen: boolean;
@@ -34,8 +34,8 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
   const [copiedScript, setCopiedScript] = useState(false);
   const [showScriptModal, setShowScriptModal] = useState(false);
 
-  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
-  const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+  const supabaseUrl = SUPABASE_URL;
+  const supabaseKey = SUPABASE_KEY;
 
   const checkConnection = async () => {
     setLoading(true);

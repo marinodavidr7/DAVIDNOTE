@@ -1,19 +1,25 @@
 import { createClient } from '@supabase/supabase-js';
 
+const sanitizeEnvValue = (val?: string): string => {
+  if (!val) return '';
+  const cleaned = String(val).trim().replace(/^["']+|["']+$/g, '').trim();
+  if (!cleaned || cleaned === 'undefined' || cleaned === 'null') return '';
+  return cleaned;
+};
+
 const env: Record<string, string | undefined> =
   (typeof import.meta !== 'undefined' && (import.meta as any).env) ||
   (typeof process !== 'undefined' && process.env) ||
   {};
 
-const SUPABASE_URL = (
-  env.VITE_SUPABASE_URL ||
-  'https://njigifrvmpipsqbljuhx.supabase.co'
-).trim();
-const SUPABASE_KEY = (
-  env.VITE_SUPABASE_ANON_KEY ||
-  env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  'sb_publishable_HlrXOX7iW6mDN_Xa9x4weg_Ot6BgsGE'
-).trim();
+export const SUPABASE_URL =
+  sanitizeEnvValue(env.VITE_SUPABASE_URL) ||
+  'https://njigifrvmpipsqbljuhx.supabase.co';
+
+export const SUPABASE_KEY =
+  sanitizeEnvValue(env.VITE_SUPABASE_ANON_KEY) ||
+  sanitizeEnvValue(env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+  'sb_publishable_HlrXOX7iW6mDN_Xa9x4weg_Ot6BgsGE';
 
 // Indica si las credenciales de Supabase están correctamente provistas en el entorno
 export const isSupabaseConfigured: boolean = Boolean(

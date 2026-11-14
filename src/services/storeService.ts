@@ -535,6 +535,12 @@ class StoreService {
     } catch {}
   }
 
+  public canAdminManageRecords(): boolean {
+    if (this.developerMode) return true;
+    const active = this.getActiveAdminUser();
+    return active.rol === 'Admin' || active.rol === 'Desarrollador';
+  }
+
   public isClientDeleted(
     id?: number | string | null,
     telefono?: string | null,
@@ -699,10 +705,23 @@ class StoreService {
     }
   }
 
+  public async hydrateFromCache(): Promise<boolean> {
+    if (this.demoMode) return false;
+    try {
+      const syncMod = await import('./supabaseSyncService');
+      return await syncMod.supabaseSync.hydrateCoreFromCache();
+    } catch {
+      return false;
+    }
+  }
+
   public async loadDataFromSupabase(): Promise<void> {
     if (this.demoMode) return;
     try {
       const syncMod = await import('./supabaseSyncService');
+      if (this.realClientes.length === 0) {
+        await syncMod.supabaseSync.hydrateCoreFromCache();
+      }
       await syncMod.supabaseSync.pullDataFromSupabase();
     } catch (e) {
       console.warn('Error cargando datos desde Supabase:', e);
@@ -1655,7 +1674,8 @@ class StoreService {
         permisos: [
           'Gestión de Usuarios y Roles del negocio (Admin, Supervisor, Cajero)',
           'Configurar datos comerciales del colmado',
-          'Eliminar y editar clientes y autorizados',
+          'Crear, editar y eliminar clientes, autorizados y productos (con registro en Auditoría)',
+          'Editar y eliminar fiados/abonos con recálculo de saldo y registro obligatorio en Auditoría',
           'Modificar límites de crédito y días de pago',
           'Registrar fiados y registrar abonos',
           'Acceso a auditoría y métricas financieras'
@@ -2861,6 +2881,17 @@ class StoreService {
     };
 
     this.movimientos.push(nuevoMov);
+
+    if (!this.developerMode) {
+      const actor = this.getActiveAdminUser().nombre;
+      this.registrarLog(
+        actor,
+        'Admin',
+        `Crear ${datos.tipo} Manual #${nextMovId}`,
+        `Cliente: ${c.nombre} | Tipo: ${datos.tipo} | Monto: RD$ ${montoNum.toFixed(2)} | Fecha: ${new Date(nuevoMov.fechaHora).toLocaleString('es-DO')} | Estado: ${pagado ? 'Pagado' : 'Pendiente'} | Saldo cliente: RD$ ${c.saldo.toFixed(2)}${datos.observaciones ? ` | Obs: ${datos.observaciones}` : ''}`
+      );
+    }
+
     this.save();
 
     if (typeof window !== 'undefined') {
@@ -2976,6 +3007,9 @@ class StoreService {
 
     const c = this.clientes.find(cli => Number(cli.id) === Number(mov.idCliente));
     const saldoAntes = c ? c.saldo : 0;
+    const montoAntes = mov.monto;
+    const fechaAntes = mov.fechaHora;
+    const estadoAntes = mov.pagado ? 'Pagado' : (mov.montoPagado || 0) > 0 ? 'Parcial' : 'Pendiente';
 
     const nuevoMonto = cambios.monto !== undefined ? parseFloat(String(cambios.monto)) : mov.monto;
     const nuevoPagado = cambios.pagado !== undefined ? !!cambios.pagado : !!mov.pagado;
@@ -3017,6 +3051,27 @@ class StoreService {
       this.recalcularSaldoCliente(cli.id);
     }
     const deltaSaldo = Math.round((clienteSaldoFinal - saldoAntes) * 100) / 100;
+
+    if (!this.developerMode) {
+      const actor = this.getActiveAdminUser().nombre;
+      const estadoDespues = mov.pagado ? 'Pagado' : (mov.montoPagado || 0) > 0 ? 'Parcial' : 'Pendiente';
+      const partesCambio: string[] = [
+        `Cliente: ${c?.nombre || mov.nombreCliente || 'Cliente'}`,
+        `Tipo: ${mov.tipo}`,
+        `Monto: RD$ ${montoAntes.toFixed(2)} -> RD$ ${mov.monto.toFixed(2)}`,
+        `Estado: ${estadoAntes} -> ${estadoDespues}`,
+        `Saldo cliente: RD$ ${saldoAntes.toFixed(2)} -> RD$ ${clienteSaldoFinal.toFixed(2)}`,
+      ];
+      if (fechaAntes !== mov.fechaHora) {
+        partesCambio.push(
+          `Fecha: ${new Date(fechaAntes).toLocaleString('es-DO')} -> ${new Date(mov.fechaHora).toLocaleString('es-DO')}`
+        );
+      }
+      if (cambios.observaciones !== undefined) {
+        partesCambio.push(`Obs: ${mov.observaciones || 'Sin nota'}`);
+      }
+      this.registrarLog(actor, 'Admin', `Editar Movimiento #${mov.idMov}`, partesCambio.join(' | '));
+    }
 
     this.save();
     if (typeof window !== 'undefined') {
@@ -3089,6 +3144,16 @@ class StoreService {
 
     const deltaSaldo = Math.round((clienteSaldoFinal - saldoAntes) * 100) / 100;
 
+    if (!this.developerMode) {
+      const actor = this.getActiveAdminUser().nombre;
+      this.registrarLog(
+        actor,
+        'Admin',
+        `Eliminar Movimiento #${mov.idMov}`,
+        `Eliminó ${mov.tipo} de ${c?.nombre || mov.nombreCliente || 'Cliente'} por RD$ ${Number(mov.monto || 0).toFixed(2)} (Fecha: ${new Date(mov.fechaHora).toLocaleString('es-DO')}) | Saldo cliente: RD$ ${saldoAntes.toFixed(2)} -> RD$ ${clienteSaldoFinal.toFixed(2)}${mov.observaciones ? ` | Obs: ${mov.observaciones}` : ''}`
+      );
+    }
+
     this.save();
 
     if (typeof window !== 'undefined') {
@@ -3119,7 +3184,7 @@ class StoreService {
     if (!c) return { success: false, message: 'Cliente no encontrado' };
 
     c.bloqueada = bloqueada;
-    this.registrarLog('Colmadero', 'Admin', bloqueada ? 'Bloquear Cuenta' : 'Desbloquear Cuenta', `Cliente: ${c.nombre}`);
+    this.registrarLog(this.getActiveAdminUser().nombre, 'Admin', bloqueada ? 'Bloquear Cuenta' : 'Desbloquear Cuenta', `Cliente: ${c.nombre}`);
     this.save();
 
     this.callRemoteApi('bloquearCliente', { idCliente, bloqueada }).catch(() => {});
@@ -3499,7 +3564,7 @@ class StoreService {
     }
 
     this.registrarLog(
-      'Colmadero',
+      this.getActiveAdminUser().nombre,
       'Admin',
       'Editar Cliente',
       `Actualizado cliente #${c.id}: ${c.nombre} (antes: ${anteriorNombre}), Apodo: ${c.apodo || 'Sin apodo'}, Tel: ${c.telefono} (antes: ${anteriorTelefono}), Límite: $${c.limite}`
@@ -3581,7 +3646,7 @@ class StoreService {
     }
 
     this.registrarLog(
-      'Colmadero',
+      this.getActiveAdminUser().nombre,
       'Admin',
       'Eliminar Cliente',
       `Cliente #${idCliente} (${nombreEliminado}) eliminado. Saldo pendiente al eliminar: $${saldoEliminado}`
@@ -3684,7 +3749,7 @@ class StoreService {
     if (!c) return { success: false, message: 'Cliente no encontrado' };
 
     c.diasPago = parsed.join(',');
-    this.registrarLog('Colmadero', 'Admin', 'Actualizar Dias Pago', `Cliente: ${c.nombre}, Dias: ${c.diasPago}`);
+    this.registrarLog(this.getActiveAdminUser().nombre, 'Admin', 'Actualizar Dias Pago', `Cliente: ${c.nombre}, Dias: ${c.diasPago}`);
     this.save();
 
     this.callRemoteApi('actualizarDiasPagoCliente', { idCliente, diasPago }).catch(() => {});
@@ -3710,7 +3775,7 @@ class StoreService {
     }
 
     c.limite = limiteNum;
-    const quien = esCliente ? `${c.nombre} (Cliente)` : 'Colmadero';
+    const quien = esCliente ? `${c.nombre} (Cliente)` : this.getActiveAdminUser().nombre;
     this.registrarLog(quien, esCliente ? 'Cliente' : 'Admin', 'Actualizar Límite', `Cliente: ${c.nombre}, Nuevo límite: $${limiteNum}`);
     this.save();
 
@@ -3934,7 +3999,7 @@ class StoreService {
       a.telefono = telefono.trim() || undefined;
     }
 
-    this.registrarLog(esCliente ? 'Cliente' : 'Colmadero', esCliente ? 'Cliente' : 'Admin', 'Editar Autorizado', `ID: ${idAutorizado}, ${nombre}`);
+    this.registrarLog(esCliente ? 'Cliente' : this.getActiveAdminUser().nombre, esCliente ? 'Cliente' : 'Admin', 'Editar Autorizado', `ID: ${idAutorizado}, ${nombre}`);
     this.save();
 
     this.callRemoteApi('editarAutorizado', { idAutorizado, nombre, parentesco, esCliente, telefono }).catch(() => {});
@@ -3969,7 +4034,7 @@ class StoreService {
 
     a.bloqueado = bloqueado;
     this.registrarLog(
-      esCliente ? 'Cliente' : 'Colmadero',
+      esCliente ? 'Cliente' : this.getActiveAdminUser().nombre,
       esCliente ? 'Cliente' : 'Admin',
       bloqueado ? 'Bloquear Autorizado' : 'Desbloquear Autorizado',
       `ID: ${idAutorizado}, Nombre: ${a.nombre}`
@@ -4007,7 +4072,12 @@ class StoreService {
 
     const autorizadoEliminado = this.autorizados[idx];
     this.autorizados.splice(idx, 1);
-    this.registrarLog(esCliente ? 'Cliente' : 'Colmadero', esCliente ? 'Cliente' : 'Admin', 'Eliminar Autorizado', `ID: ${idAutorizado}`);
+    this.registrarLog(
+      esCliente ? 'Cliente' : this.getActiveAdminUser().nombre,
+      esCliente ? 'Cliente' : 'Admin',
+      'Eliminar Autorizado',
+      `Autorizado eliminado: ${autorizadoEliminado.nombre} (${autorizadoEliminado.parentesco}) - ID: ${idAutorizado}`
+    );
     this.save();
 
     this.callRemoteApi('eliminarAutorizado', { idAutorizado, idCliente, esCliente }).catch(() => {});

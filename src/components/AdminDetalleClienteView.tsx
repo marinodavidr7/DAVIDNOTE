@@ -67,6 +67,7 @@ export interface AdminDetalleClienteViewProps {
   onResetPin: (cliente: ClienteCalculado) => void;
   onToggleBlock: (cliente: ClienteCalculado) => Promise<void>;
   onSelectMovimiento: (mov: Movimiento) => void;
+  onEditMovimiento?: (mov: Movimiento) => void;
   onIrAFiado: (clienteId: number) => void;
   onIrAAbono: (clienteId: number) => void;
   onIrAPosConCliente?: (clienteId: number) => void;
@@ -96,6 +97,7 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
   onResetPin,
   onToggleBlock,
   onSelectMovimiento,
+  onEditMovimiento,
   onIrAFiado,
   onIrAAbono,
   onIrAPosConCliente,
@@ -706,18 +708,26 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
             <span>WhatsApp</span>
           </button>
 
-          {store.isDeveloperSession() && (
+          {store.canAdminManageRecords() && (
             <button
               type="button"
               onClick={() => {
                 vibrate(10);
                 onOpenDevMovementModal(selectedClientDetail.id);
               }}
-              className="py-2 px-3 bg-gradient-to-r from-purple-700 to-indigo-700 hover:from-purple-800 hover:to-indigo-800 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 active:scale-95 cursor-pointer shadow-sm shadow-purple-900/25"
-              title="Crear movimiento retroactivo (Super Dev)"
+              className={`py-2 px-3 bg-gradient-to-r ${
+                store.isDeveloperSession()
+                  ? 'from-purple-700 to-indigo-700 hover:from-purple-800 hover:to-indigo-800 shadow-purple-900/25'
+                  : 'from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 shadow-blue-900/20'
+              } text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 active:scale-95 cursor-pointer shadow-sm`}
+              title={
+                store.isDeveloperSession()
+                  ? 'Crear movimiento retroactivo (Super Dev)'
+                  : 'Crear movimiento manual (queda registrado en Auditoría)'
+              }
             >
-              <PlusCircle className="w-3.5 h-3.5 text-purple-200" />
-              <span>+ Mov (Dev)</span>
+              <PlusCircle className={`w-3.5 h-3.5 ${store.isDeveloperSession() ? 'text-purple-200' : 'text-blue-200'}`} />
+              <span>{store.isDeveloperSession() ? '+ Mov (Dev)' : '+ Mov (Admin)'}</span>
             </button>
           )}
 
@@ -1127,21 +1137,41 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
                                 </div>
                               </div>
                             </div>
-                            <div className="text-right shrink-0">
-                              <div
-                                className={`font-black text-sm sm:text-base ${
-                                  isAnterior ? 'text-slate-400 line-through' : esPagado ? 'text-emerald-600' : esFiado ? 'text-red-600' : 'text-emerald-600'
-                                }`}
-                              >
-                                {esFiado ? '-' : '+'}
-                                {formatoMoneda(m.monto)}
-                                {esPagado && <div className="text-[10px] text-emerald-600 font-bold not-italic">Pagado</div>}
-                                {esFiado && !esPagado && (m.montoPagado || 0) > 0 && (
-                                  <div className="text-[10px] text-amber-700 font-black not-italic">
-                                    Resta {formatoMoneda(m.saldoPendiente || 0)}
-                                  </div>
-                                )}
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right">
+                                <div
+                                  className={`font-black text-sm sm:text-base ${
+                                    isAnterior ? 'text-slate-400 line-through' : esPagado ? 'text-emerald-600' : esFiado ? 'text-red-600' : 'text-emerald-600'
+                                  }`}
+                                >
+                                  {esFiado ? '-' : '+'}
+                                  {formatoMoneda(m.monto)}
+                                  {esPagado && <div className="text-[10px] text-emerald-600 font-bold not-italic">Pagado</div>}
+                                  {esFiado && !esPagado && (m.montoPagado || 0) > 0 && (
+                                    <div className="text-[10px] text-amber-700 font-black not-italic">
+                                      Resta {formatoMoneda(m.saldoPendiente || 0)}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
+                              {store.canAdminManageRecords() && onEditMovimiento && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    vibrate(10);
+                                    onEditMovimiento(m);
+                                  }}
+                                  className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-indigo-100 text-slate-500 hover:text-indigo-700 flex items-center justify-center transition cursor-pointer"
+                                  title={
+                                    store.isDeveloperSession()
+                                      ? 'Editar o eliminar movimiento (Super Dev)'
+                                      : 'Editar o eliminar movimiento (queda registro en Auditoría)'
+                                  }
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </div>
                         );

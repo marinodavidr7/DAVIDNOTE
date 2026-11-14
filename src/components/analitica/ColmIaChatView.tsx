@@ -21,15 +21,15 @@ import {
 import {
   colmIaService,
   ColmIaMessage,
-  ColmIaDecision,
-  PlanAccionSemanal
 } from '../../services/colmIaService';
 import {
   colmIaActionsService,
   AccionPendienteIa,
-  CandidatoCliente
+  CandidatoCliente,
+  ComandoIaDetectado,
 } from '../../services/colmIaActionsService';
 import { store } from '../../services/storeService';
+import { supabaseCache } from '../../services/supabaseCacheService';
 import { ClienteCalculado, Movimiento } from '../../types';
 import { ErpProducto } from '../pos/ProductFormModal';
 import { OrdenCompra } from '../../services/purchaseOrderService';
@@ -45,47 +45,34 @@ interface ColmIaChatViewProps {
 }
 
 export const generarPresentacionOficial = (nombreColmado = 'tu colmado'): string => {
-  return `¡Hola! Soy COLM. Estoy listo para ayudarte a revisar tus productos, fiados o compras del negocio. ¿Qué deseas consultar hoy?`;
+  return `¡Hola! Soy COLM, tu asistente en ${nombreColmado}. Puedes preguntarme lo que necesites o pedirme registrar fiados, abonos o anular movimientos.`;
 };
 
 /**
- * Renderiza el texto de los mensajes eliminando los asteriscos de Markdown
- * y convirtiendo las secciones destacadas en texto en negrita limpio y legible.
+ * Renderiza el texto de los mensajes completamente limpio, sin asteriscos ni Markdown crudo.
  */
 const renderTextoFormateado = (texto: string) => {
   if (!texto) return null;
 
-  const lineas = texto.split('\n');
+  const textoSinMarkdown = texto
+    .replace(/\*\*/g, '')
+    .replace(/\*/g, '')
+    .replace(/(^|\n)#{1,6}\s+/g, '$1');
+
+  const lineas = textoSinMarkdown.split('\n');
 
   return lineas.map((linea, idxLinea) => {
     if (!linea.trim()) {
       return <div key={idxLinea} className="h-1.5" />;
     }
 
-    const partes = linea.split(/(\*\*[^*]+?\*\*)/g);
-
+    const esLista = linea.trim().startsWith('•') || linea.trim().startsWith('-');
     return (
       <div
         key={idxLinea}
-        className={
-          linea.trim().startsWith('•') || linea.trim().startsWith('-')
-            ? 'pl-2 my-0.5'
-            : 'my-0.5'
-        }
+        className={esLista ? 'pl-2 my-0.5' : 'my-0.5'}
       >
-        {partes.map((parte, idxParte) => {
-          if (parte.startsWith('**') && parte.endsWith('**')) {
-            const contenido = parte.slice(2, -2).trim();
-            return (
-              <strong key={idxParte} className="font-semibold text-white">
-                {contenido}
-              </strong>
-            );
-          }
-          // Limpiar cualquier asterisco suelto restante para que no se muestre en pantalla
-          const textoLimpio = parte.replace(/\*/g, '');
-          return <span key={idxParte}>{textoLimpio}</span>;
-        })}
+        {linea}
       </div>
     );
   });
@@ -148,6 +135,211 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
     setMemoria(colmIaService.obtenerMemoria(nombreColmado));
   };
 
+  const esCambioDeTema = (textoLimpio: string): boolean => {
+    const t = textoLimpio
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+    if (t.includes('?')) return true;
+    if (
+      /^(cuanto|cuantos|cuantas|quien|quienes|cual|cuales|como|que\s+|hola|buenas|dime|muestrame|lista|ponle|pon|fiale|abona|elimina|borra|quita)\b/i.test(
+        t
+      )
+    ) {
+      return true;
+    }
+    return t.length > 30;
+  };
+
+  const formatearMovFechaHora = (fechaIso: string): string => {
+    return new Date(fechaIso).toLocaleDateString('es-DO', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const iniciarConfirmacionConCliente = (
+    cmd: Pick<ComandoIaDetectado, 'accion' | 'nombre' | 'montos' | 'monto' | 'tipoMov' | 'esUltimo'>,
+    cliente: CandidatoCliente,
+    candidatos: CandidatoCliente[]
+  ) => {
+    if (cmd.accion === 'eliminar') {
+      const movsCandidatos = colmIaActionsService.buscarMovimientosParaEliminar(
+        cliente.id,
+        cmd.tipoMov,
+        cmd.monto,
+        Boolean(cmd.esUltimo)
+      );
+
+      if (movsCandidatos.length === 0) {
+        setAccionPendiente(null);
+        setMensajes((prev) => [
+          ...prev,
+          {
+            id: `asst-${Date.now()}`,
+            role: 'assistant',
+            content: `No encontré ningún ${cmd.tipoMov || 'movimiento'} registrado para ${cliente.nombre}.`,
+            timestamp: Date.now(),
+            tieneRecomendacion: false,
+          },
+        ]);
+        return;
+      }
+
+      if (movsCandidatos.length > 1) {
+        setAccionPendiente({
+          estado: 'elegir_movimiento',
+          tipo: 'eliminar',
+          nombreBuscado: cmd.nombre,
+          monto: cmd.monto,
+          tipoMov: cmd.tipoMov,
+          esUltimo: cmd.esUltimo,
+          candidatos,
+          clienteSeleccionado: cliente,
+          movimientosCandidatos: movsCandidatos,
+        });
+
+        const listaMovs = movsCandidatos
+          .slice(0, 8)
+          .map((m, i) => {
+            const fecha = formatearMovFechaHora(m.fechaHora);
+            const obs = m.observaciones ? ` (${m.observaciones})` : '';
+            return `${i + 1}. ${m.tipo} de RD$ ${Number(m.monto || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })} — ${fecha}${obs}`;
+          })
+          .join('\n');
+
+        setMensajes((prev) => [
+          ...prev,
+          {
+            id: `asst-${Date.now()}`,
+            role: 'assistant',
+            content: `Encontré ${movsCandidatos.length} movimientos que coinciden para ${cliente.nombre}:\n\n${listaMovs}\n\n¿Cuál de ellos deseas eliminar? (Dime el número 1, 2, etc.)`,
+            timestamp: Date.now(),
+            tieneRecomendacion: false,
+          },
+        ]);
+        return;
+      }
+
+      const movUnico = movsCandidatos[0];
+      setAccionPendiente({
+        estado: 'confirmar',
+        tipo: 'eliminar',
+        nombreBuscado: cmd.nombre,
+        monto: cmd.monto,
+        tipoMov: cmd.tipoMov,
+        esUltimo: cmd.esUltimo,
+        candidatos,
+        clienteSeleccionado: cliente,
+        movimientoAEliminar: movUnico,
+      });
+
+      setMensajes((prev) => [
+        ...prev,
+        {
+          id: `asst-${Date.now()}`,
+          role: 'assistant',
+          content: generarTextoConfirmacion('eliminar', cliente, cmd.montos, cmd.monto, movUnico),
+          timestamp: Date.now(),
+          tieneRecomendacion: false,
+        },
+      ]);
+      return;
+    }
+
+    setAccionPendiente({
+      estado: 'confirmar',
+      tipo: cmd.accion,
+      nombreBuscado: cmd.nombre,
+      montos: cmd.montos,
+      monto: cmd.monto,
+      tipoMov: cmd.tipoMov,
+      esUltimo: cmd.esUltimo,
+      candidatos,
+      clienteSeleccionado: cliente,
+    });
+
+    setMensajes((prev) => [
+      ...prev,
+      {
+        id: `asst-${Date.now()}`,
+        role: 'assistant',
+        content: generarTextoConfirmacion(cmd.accion, cliente, cmd.montos, cmd.monto),
+        timestamp: Date.now(),
+        tieneRecomendacion: false,
+      },
+    ]);
+  };
+
+  const iniciarFlujoAccion = (
+    cmd: ComandoIaDetectado,
+    clisActuales: ClienteCalculado[]
+  ) => {
+    const candidatos = colmIaActionsService.buscarCandidatos(cmd.nombre, clisActuales);
+
+    if (candidatos.length === 0) {
+      setMensajes((prev) => [
+        ...prev,
+        {
+          id: `asst-${Date.now()}`,
+          role: 'assistant',
+          content: `No encontré ningún cliente registrado como ${cmd.nombre}. Verifica el nombre o regístralo primero en la sección de Clientes.`,
+          timestamp: Date.now(),
+          tieneRecomendacion: false,
+        },
+      ]);
+      return;
+    }
+
+    if (candidatos.length > 1) {
+      setAccionPendiente({
+        estado: 'desambiguar',
+        tipo: cmd.accion,
+        nombreBuscado: cmd.nombre,
+        montos: cmd.montos,
+        monto: cmd.monto,
+        tipoMov: cmd.tipoMov,
+        esUltimo: cmd.esUltimo,
+        candidatos,
+      });
+
+      const listaCandidatos = candidatos
+        .map((c, i) => {
+          const tel = c.telefono ? ` | Tel: ${c.telefono}` : '';
+          const apo = c.apodo ? ` (${c.apodo})` : '';
+          return `${i + 1}. ${c.nombre}${apo} (Balance actual: RD$ ${Number(c.saldo || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}${tel})`;
+        })
+        .join('\n');
+
+      const detalleOperacion =
+        cmd.accion === 'fiado'
+          ? `los fiados de ${cmd.montos?.map((m) => `RD$ ${m.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`).join(' y ')}`
+          : cmd.accion === 'abono'
+          ? `el abono de RD$ ${cmd.monto?.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`
+          : `la eliminación del movimiento`;
+
+      const preguntaDesambiguacion = `Encontré ${candidatos.length} personas llamadas "${cmd.nombre}":\n\n${listaCandidatos}\n\n¿A cuál de ellas deseas aplicarle ${detalleOperacion}?\n(Dime el número 1 o 2, o su apellido).`;
+
+      setMensajes((prev) => [
+        ...prev,
+        {
+          id: `asst-${Date.now()}`,
+          role: 'assistant',
+          content: preguntaDesambiguacion,
+          timestamp: Date.now(),
+          tieneRecomendacion: false,
+        },
+      ]);
+      return;
+    }
+
+    iniciarConfirmacionConCliente(cmd, candidatos[0], candidatos);
+  };
+
   const enviarMensaje = async (texto: string) => {
     const limpio = texto.trim();
     if (!limpio || cargando) return;
@@ -160,7 +352,8 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
       timestamp: Date.now(),
     };
 
-    setMensajes((prev) => [...prev, mensajeUser]);
+    const historialConActual = [...mensajes, mensajeUser];
+    setMensajes(historialConActual);
     setInputTexto('');
     setCargando(true);
 
@@ -176,15 +369,20 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
         clisActuales = dash.clientes;
       }
       movsActuales = store.getHistorialAdmin();
-      const p = colmIaService.leerProductos();
-      if (p.length > 0) prodsActuales = p;
+      const cachedProds = await supabaseCache.getProductos(store.isDemoSession()).catch(() => null);
+      if (cachedProds && cachedProds.length > 0) {
+        prodsActuales = cachedProds;
+      } else {
+        const p = colmIaService.leerProductos();
+        if (p.length > 0) prodsActuales = p;
+      }
       ordsActuales = colmIaService.leerOrdenesCompra();
     } catch (e) {
       console.warn('Consulta en vivo de datos fallback a props:', e);
     }
 
     try {
-      // 1. MANEJO DE ACCIONES PENDIENTES (DESAMBIGUACIÓN O CONFIRMACIÓN "¿ESTÁS SEGURO?")
+      // 1. MANEJO DE ACCIONES PENDIENTES (DESAMBIGUACIÓN, ELECCIÓN DE MOVIMIENTO O CONFIRMACIÓN "¿ESTÁS SEGURO?")
       if (accionPendiente) {
         // A) FASE DE DESAMBIGUACIÓN: El usuario está eligiendo cuál cliente con el mismo nombre
         if (accionPendiente.estado === 'desambiguar') {
@@ -210,60 +408,53 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
           }
 
           if (seleccion) {
-            // Cliente seleccionado: ANTES DE APLICAR, PREGUNTAR OBLIGATORIAMENTE "¿ESTÁS SEGURO?"
-            let movAEliminar: Movimiento | undefined;
-            if (accionPendiente.tipo === 'eliminar') {
-              const movs = store.getHistorialAdmin().filter((m) => Number(m.idCliente) === Number(seleccion.id));
-              if (accionPendiente.esUltimo || (!accionPendiente.monto && !accionPendiente.tipoMov)) {
-                movAEliminar = movs[0];
-              } else if (accionPendiente.monto) {
-                movAEliminar = movs.find((m) => {
-                  const coincideMonto = Math.abs(Number(m.monto || 0) - accionPendiente.monto!) < 0.01;
-                  const coincideTipo = !accionPendiente.tipoMov || m.tipo.toLowerCase().includes(accionPendiente.tipoMov.toLowerCase());
-                  return coincideMonto && coincideTipo;
-                });
-              } else if (accionPendiente.tipoMov) {
-                movAEliminar = movs.find((m) => m.tipo.toLowerCase().includes(accionPendiente.tipoMov!.toLowerCase()));
-              }
-
-              if (!movAEliminar) {
-                setAccionPendiente(null);
-                setMensajes((prev) => [
-                  ...prev,
-                  {
-                    id: `asst-${Date.now()}`,
-                    role: 'assistant',
-                    content: `No encontré ningún ${accionPendiente.tipoMov || 'movimiento'} registrado para **${seleccion.nombre}**.`,
-                    timestamp: Date.now(),
-                    tieneRecomendacion: false,
-                  },
-                ]);
-                setCargando(false);
-                return;
-              }
-            }
-
-            setAccionPendiente({
-              ...accionPendiente,
-              estado: 'confirmar',
-              clienteSeleccionado: seleccion,
-              movimientoAEliminar: movAEliminar,
-            });
-
-            const preguntaConfirmacion = generarTextoConfirmacion(
-              accionPendiente.tipo,
+            iniciarConfirmacionConCliente(
+              {
+                accion: accionPendiente.tipo,
+                nombre: accionPendiente.nombreBuscado,
+                montos: accionPendiente.montos,
+                monto: accionPendiente.monto,
+                tipoMov: accionPendiente.tipoMov,
+                esUltimo: accionPendiente.esUltimo,
+              },
               seleccion,
-              accionPendiente.montos,
-              accionPendiente.monto,
-              movAEliminar
+              accionPendiente.candidatos
             );
+            setCargando(false);
+            return;
+          }
 
+          if (esCambioDeTema(limpio)) {
+            setAccionPendiente(null);
+          } else {
             setMensajes((prev) => [
               ...prev,
               {
                 id: `asst-${Date.now()}`,
                 role: 'assistant',
-                content: preguntaConfirmacion,
+                content: `No pude determinar cuál cliente elegiste. Escribe el número (1 o 2) o su apellido, o escribe "cancelar".`,
+                timestamp: Date.now(),
+                tieneRecomendacion: false,
+              },
+            ]);
+            setCargando(false);
+            return;
+          }
+        }
+
+        // B) FASE DE ELECCIÓN DE MOVIMIENTO CUANDO HAY VARIOS DE IGUAL MONTO
+        if (accionPendiente && accionPendiente.estado === 'elegir_movimiento') {
+          const listaMovs = accionPendiente.movimientosCandidatos || [];
+          const normLimpio = limpio.toLowerCase().trim();
+
+          if (/^(?:cancelar?|no|dejalo|salir)$/i.test(normLimpio)) {
+            setAccionPendiente(null);
+            setMensajes((prev) => [
+              ...prev,
+              {
+                id: `asst-${Date.now()}`,
+                role: 'assistant',
+                content: 'Operación cancelada. No se eliminó ningún movimiento.',
                 timestamp: Date.now(),
                 tieneRecomendacion: false,
               },
@@ -272,23 +463,60 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
             return;
           }
 
-          // Respuesta no reconocida durante desambiguación
-          setMensajes((prev) => [
-            ...prev,
-            {
-              id: `asst-${Date.now()}`,
-              role: 'assistant',
-              content: `No pude determinar cuál clienta/e elegiste. Por favor escribe el número (1 o 2) o su apellido, o escribe "cancelar".`,
-              timestamp: Date.now(),
-              tieneRecomendacion: false,
-            },
-          ]);
-          setCargando(false);
-          return;
+          const matchIdx = normLimpio.match(/\b([1-9])\b/);
+          let idx = matchIdx ? parseInt(matchIdx[1], 10) - 1 : -1;
+          if (idx < 0 && /\b(primer[oa]?|uno)\b/.test(normLimpio)) idx = 0;
+          if (idx < 0 && /\b(segund[oa]?|dos)\b/.test(normLimpio)) idx = 1;
+          if (idx < 0 && /\b(tercer[oa]?|tres)\b/.test(normLimpio)) idx = 2;
+
+          if (idx >= 0 && idx < listaMovs.length) {
+            const movElegido = listaMovs[idx];
+            const clienteSel = accionPendiente.clienteSeleccionado!;
+            setAccionPendiente({
+              ...accionPendiente,
+              estado: 'confirmar',
+              movimientoAEliminar: movElegido,
+            });
+            setMensajes((prev) => [
+              ...prev,
+              {
+                id: `asst-${Date.now()}`,
+                role: 'assistant',
+                content: generarTextoConfirmacion(
+                  'eliminar',
+                  clienteSel,
+                  undefined,
+                  accionPendiente.monto,
+                  movElegido
+                ),
+                timestamp: Date.now(),
+                tieneRecomendacion: false,
+              },
+            ]);
+            setCargando(false);
+            return;
+          }
+
+          if (esCambioDeTema(limpio)) {
+            setAccionPendiente(null);
+          } else {
+            setMensajes((prev) => [
+              ...prev,
+              {
+                id: `asst-${Date.now()}`,
+                role: 'assistant',
+                content: `Elige el número del movimiento que deseas eliminar (1 al ${Math.min(8, listaMovs.length)}) o escribe "cancelar".`,
+                timestamp: Date.now(),
+                tieneRecomendacion: false,
+              },
+            ]);
+            setCargando(false);
+            return;
+          }
         }
 
-        // B) FASE DE CONFIRMACIÓN OBLIGATORIA: "¿Estás seguro?"
-        if (accionPendiente.estado === 'confirmar') {
+        // C) FASE DE CONFIRMACIÓN OBLIGATORIA: "¿Estás seguro?"
+        if (accionPendiente && accionPendiente.estado === 'confirmar') {
           const respConfirmacion = colmIaActionsService.esConfirmacion(limpio);
 
           if (respConfirmacion === 'cancelar') {
@@ -326,13 +554,23 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
               );
               resMensaje = res.mensaje;
             } else if (accion.tipo === 'eliminar') {
-              const res = await colmIaActionsService.ejecutarEliminarMovimiento(
-                cliente,
-                accion.tipoMov,
-                accion.monto,
-                accion.esUltimo
-              );
-              resMensaje = res.mensaje;
+              const movAEliminar =
+                accion.movimientoAEliminar ||
+                colmIaActionsService.buscarMovimientosParaEliminar(
+                  cliente.id,
+                  accion.tipoMov,
+                  accion.monto,
+                  Boolean(accion.esUltimo)
+                )[0];
+              if (!movAEliminar) {
+                resMensaje = `No encontré el movimiento seleccionado para ${cliente.nombre}.`;
+              } else {
+                const res = await colmIaActionsService.ejecutarEliminarMovimientoEspecifico(
+                  cliente,
+                  movAEliminar
+                );
+                resMensaje = res.mensaje;
+              }
             }
 
             vibrate(25);
@@ -350,111 +588,15 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
             return;
           }
 
-          // Si el usuario dijo algo ambiguo ante la confirmación
-          setMensajes((prev) => [
-            ...prev,
-            {
-              id: `asst-${Date.now()}`,
-              role: 'assistant',
-              content: `Por seguridad, confirma: ¿Estás seguro? Responde "Sí" para aplicar o "No" para cancelar.`,
-              timestamp: Date.now(),
-              tieneRecomendacion: false,
-            },
-          ]);
-          setCargando(false);
-          return;
-        }
-      }
-
-      // 2. DETECCIÓN DE COMANDOS DE INGRESO (FIADOS / ABONOS) O ELIMINACIÓN
-      const cmd = colmIaActionsService.parsearComandoAccion(limpio);
-      if (cmd) {
-        const candidatos = colmIaActionsService.buscarCandidatos(cmd.nombre, clisActuales);
-
-        if (candidatos.length === 0) {
-          setMensajes((prev) => [
-            ...prev,
-            {
-              id: `asst-${Date.now()}`,
-              role: 'assistant',
-              content: `No encontré ningún cliente registrado como **${cmd.nombre}**. Verifica el nombre o regístralo primero en la sección de Clientes.`,
-              timestamp: Date.now(),
-              tieneRecomendacion: false,
-            },
-          ]);
-          setCargando(false);
-          return;
-        }
-
-        // Si hay más de un cliente con el mismo nombre -> PREGUNTAR PRIMERO CUÁL CLIENTE ES
-        if (candidatos.length > 1) {
-          setAccionPendiente({
-            estado: 'desambiguar',
-            tipo: cmd.accion,
-            nombreBuscado: cmd.nombre,
-            montos: cmd.montos,
-            monto: cmd.monto,
-            tipoMov: cmd.tipoMov,
-            esUltimo: cmd.esUltimo,
-            candidatos,
-          });
-
-          const listaCandidatos = candidatos
-            .map((c, i) => {
-              const tel = c.telefono ? ` | Tel: ${c.telefono}` : '';
-              const apo = c.apodo ? ` (${c.apodo})` : '';
-              return `${i + 1}. **${c.nombre}**${apo} (Balance actual: RD$ ${Number(c.saldo || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}${tel})`;
-            })
-            .join('\n');
-
-          const detalleOperacion =
-            cmd.accion === 'fiado'
-              ? `los fiados de ${cmd.montos?.map((m) => `RD$ ${m.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`).join(' y ')}`
-              : cmd.accion === 'abono'
-              ? `el abono de RD$ ${cmd.monto?.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`
-              : `la anulación del movimiento`;
-
-          const preguntaDesambiguacion = `Encontré **${candidatos.length} personas** llamadas "${cmd.nombre}":\n\n${listaCandidatos}\n\n¿A cuál de ellas deseas aplicarle ${detalleOperacion}?\n(Dime el número 1 o 2, o su apellido).`;
-
-          setMensajes((prev) => [
-            ...prev,
-            {
-              id: `asst-${Date.now()}`,
-              role: 'assistant',
-              content: preguntaDesambiguacion,
-              timestamp: Date.now(),
-              tieneRecomendacion: false,
-            },
-          ]);
-          setCargando(false);
-          return;
-        }
-
-        // Candidato único: ANTES DE REGISTRAR O ELIMINAR, PREGUNTAR OBLIGATORIAMENTE "¿ESTÁS SEGURO?"
-        const clienteUnico = candidatos[0];
-        let movAEliminar: Movimiento | undefined;
-
-        if (cmd.accion === 'eliminar') {
-          const movs = store.getHistorialAdmin().filter((m) => Number(m.idCliente) === Number(clienteUnico.id));
-          if (cmd.esUltimo || (!cmd.monto && !cmd.tipoMov)) {
-            movAEliminar = movs[0];
-          } else if (cmd.monto) {
-            movAEliminar = movs.find((m) => {
-              const coincideMonto = Math.abs(Number(m.monto || 0) - cmd.monto!) < 0.01;
-              const coincideTipo = !cmd.tipoMov || m.tipo.toLowerCase().includes(cmd.tipoMov.toLowerCase());
-              return coincideMonto && coincideTipo;
-            });
-          } else if (cmd.tipoMov) {
-            movAEliminar = movs.find((m) => m.tipo.toLowerCase().includes(cmd.tipoMov!.toLowerCase()));
-          }
-
-          if (!movAEliminar) {
+          if (esCambioDeTema(limpio)) {
+            setAccionPendiente(null);
+          } else {
             setMensajes((prev) => [
               ...prev,
               {
                 id: `asst-${Date.now()}`,
                 role: 'assistant',
-                content: `No encontré ningún ${cmd.tipoMov || 'movimiento'} registrado para **${clienteUnico.nombre}**.`,
+                content: `Por seguridad, confirma: ¿Estás seguro? Responde "Sí" para aplicar o "No" para cancelar.`,
                 timestamp: Date.now(),
                 tieneRecomendacion: false,
               },
@@ -463,50 +605,32 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
             return;
           }
         }
+      }
 
-        setAccionPendiente({
-          estado: 'confirmar',
-          tipo: cmd.accion,
-          nombreBuscado: cmd.nombre,
-          montos: cmd.montos,
-          monto: cmd.monto,
-          tipoMov: cmd.tipoMov,
-          esUltimo: cmd.esUltimo,
-          candidatos,
-          clienteSeleccionado: clienteUnico,
-          movimientoAEliminar: movAEliminar,
-        });
-
-        const preguntaConfirmacion = generarTextoConfirmacion(
-          cmd.accion,
-          clienteUnico,
-          cmd.montos,
-          cmd.monto,
-          movAEliminar
-        );
-
-        setMensajes((prev) => [
-          ...prev,
-          {
-            id: `asst-${Date.now()}`,
-            role: 'assistant',
-            content: preguntaConfirmacion,
-            timestamp: Date.now(),
-            tieneRecomendacion: false,
-          },
-        ]);
+      // 2. DETECCIÓN DIRECTA DE COMANDOS DE INGRESO (FIADOS / ABONOS) O ELIMINACIÓN
+      const cmd = colmIaActionsService.parsearComandoAccion(limpio);
+      if (cmd) {
+        iniciarFlujoAccion(cmd, clisActuales);
         setCargando(false);
         return;
       }
 
-      // 3. CONSULTA CONVERSACIONAL REGULAR A COLM IA
+      // 3. CONSULTA CONVERSACIONAL REGULAR A COLM IA (CON MEMORIA DE HISTORIAL Y TOOL CALLING)
       const resObj = await colmIaService.enviarMensajeChat(
         limpio,
         prodsActuales,
         clisActuales,
         movsActuales,
-        ordsActuales
+        ordsActuales,
+        historialConActual,
+        nombreColmado
       );
+
+      if (resObj.accionPropuesta) {
+        iniciarFlujoAccion(resObj.accionPropuesta, clisActuales);
+        setCargando(false);
+        return;
+      }
 
       const mensajeAsistente: ColmIaMessage = {
         id: `asst-${Date.now()}`,
@@ -576,12 +700,12 @@ const generarTextoConfirmacion = (
       .join('\n');
     const nuevoSaldo = Number(cliente.saldo || 0) + total;
 
-    return `¿Estás seguro de que deseas registrarle estos fiados a **${cliente.nombre}**?\n\n${lista}\n\n**Total a fiar:** RD$ ${total.toLocaleString('es-DO', { minimumFractionDigits: 2 })}\n**Balance actual:** RD$ ${Number(cliente.saldo || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })} → **Nuevo balance:** RD$ ${nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2 })}\n\n¿Procedo a registrarlos?`;
+    return `¿Estás seguro de que deseas registrarle estos fiados a ${cliente.nombre}?\n\n${lista}\n\nTotal a fiar: RD$ ${total.toLocaleString('es-DO', { minimumFractionDigits: 2 })}\nBalance actual: RD$ ${Number(cliente.saldo || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })} → Nuevo balance: RD$ ${nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2 })}\n\n¿Procedo a registrarlos?`;
   }
 
   if (tipo === 'abono' && monto) {
     const nuevoSaldo = Math.max(0, Number(cliente.saldo || 0) - monto);
-    return `¿Estás seguro de que deseas registrar un abono de **RD$ ${monto.toLocaleString('es-DO', { minimumFractionDigits: 2 })}** a **${cliente.nombre}**?\n\n**Balance actual:** RD$ ${Number(cliente.saldo || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })} → **Nuevo balance:** RD$ ${nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2 })}\n\n¿Procedo a aplicarlo?`;
+    return `¿Estás seguro de que deseas registrar un abono de RD$ ${monto.toLocaleString('es-DO', { minimumFractionDigits: 2 })} a ${cliente.nombre}?\n\nBalance actual: RD$ ${Number(cliente.saldo || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })} → Nuevo balance: RD$ ${nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2 })}\n\n¿Procedo a aplicarlo?`;
   }
 
   if (tipo === 'eliminar' && movAEliminar) {
@@ -592,10 +716,10 @@ const generarTextoConfirmacion = (
       hour: '2-digit',
       minute: '2-digit',
     });
-    return `⚠️ ¿Estás seguro de que deseas eliminar este movimiento de **${cliente.nombre}**?\n\n• **${movAEliminar.tipo}:** RD$ ${Number(movAEliminar.monto).toLocaleString('es-DO', { minimumFractionDigits: 2 })} (Registrado el ${fechaMov})\n\nEsta acción modificará el balance de la cuenta. ¿Deseas anularlo?`;
+    return `⚠️ ¿Estás seguro de que deseas eliminar este movimiento de ${cliente.nombre}?\n\n• ${movAEliminar.tipo} eliminado: RD$ ${Number(movAEliminar.monto).toLocaleString('es-DO', { minimumFractionDigits: 2 })} (Registrado el ${fechaMov})\n\nEsta acción quedará registrada y actualizará el balance de la cuenta. ¿Deseas anularlo?`;
   }
 
-  return `¿Estás seguro de que deseas realizar esta operación para **${cliente.nombre}**?`;
+  return `¿Estás seguro de que deseas realizar esta operación para ${cliente.nombre}?`;
 };
 
   const preguntasRapidas = [
@@ -618,8 +742,8 @@ const generarTextoConfirmacion = (
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-black text-white truncate">COLM IA</h3>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                DAVID'S BUSINESS GROUP
+              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30 truncate max-w-[180px]">
+                {nombreColmado || 'Colmado'}
               </span>
             </div>
             <p className="text-[11px] text-slate-400 truncate">
@@ -642,6 +766,7 @@ const generarTextoConfirmacion = (
             type="button"
             onClick={() => {
               vibrate(10);
+              setAccionPendiente(null);
               colmIaService.reiniciarChat();
               setMensajes([
                 {
@@ -774,6 +899,34 @@ const generarTextoConfirmacion = (
         </div>
       )}
 
+      {accionPendiente && accionPendiente.estado === 'elegir_movimiento' && (
+        <div className="px-4 py-2.5 bg-blue-950/90 border-t border-blue-800/80 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+          <span className="text-[11px] font-black uppercase text-yellow-300 whitespace-nowrap flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-yellow-300" />
+            ¿Cuál movimiento?:
+          </span>
+          {(accionPendiente.movimientosCandidatos || []).slice(0, 6).map((mov, idx) => (
+            <button
+              key={mov.idMov}
+              type="button"
+              onClick={() => enviarMensaje(String(idx + 1))}
+              disabled={cargando}
+              className="text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-500 active:scale-95 px-3 py-1.5 rounded-xl border border-blue-400/50 whitespace-nowrap transition cursor-pointer shadow-sm"
+            >
+              {idx + 1}. RD$ {Number(mov.monto || 0).toLocaleString('es-DO')} ({new Date(mov.fechaHora).toLocaleDateString('es-DO', { day: '2-digit', month: '2-digit' })})
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => enviarMensaje('cancelar')}
+            disabled={cargando}
+            className="text-[11px] font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 active:scale-95 px-3 py-1.5 rounded-xl border border-slate-700 whitespace-nowrap transition cursor-pointer"
+          >
+            Cancelar
+          </button>
+        </div>
+      )}
+
       {accionPendiente && accionPendiente.estado === 'confirmar' && (
         <div className="px-4 py-2.5 bg-amber-950/90 border-t border-amber-800/80 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
           <span className="text-[11px] font-black uppercase text-amber-300 whitespace-nowrap flex items-center gap-1.5">
@@ -818,6 +971,8 @@ const generarTextoConfirmacion = (
             placeholder={
               accionPendiente?.estado === 'confirmar'
                 ? '¿Estás seguro? Escribe "Sí" para aplicar o "No" para cancelar...'
+                : accionPendiente?.estado === 'elegir_movimiento'
+                ? 'Escribe el número del movimiento (1, 2...) o "cancelar"...'
                 : accionPendiente?.estado === 'desambiguar'
                 ? 'Escribe 1 o 2 (o apellido) para confirmar a quién se lo pongo...'
                 : 'Pregúntale a COLM IA o dale órdenes (ej: Ponle 65 y 25 a Anairis, o Elimina el fiado de 65 de Anairis)...'

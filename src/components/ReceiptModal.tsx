@@ -300,14 +300,26 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ movimiento, onClose,
 
         {/* Footer */}
         <div className="p-4 border-t border-slate-100 bg-slate-50 flex flex-col gap-2">
-          {store.isDeveloperSession() && onOpenEdit && (
+          {store.canAdminManageRecords() && onOpenEdit && (
             <button
               onClick={() => onOpenEdit(movimiento)}
-              className="w-full py-3 bg-gradient-to-r from-purple-700 to-indigo-700 hover:from-purple-800 hover:to-indigo-800 active:scale-98 text-white font-black rounded-2xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-purple-900/20 transition cursor-pointer"
-              title="Modificar valores, fecha/hora o estado del movimiento sin dejar rastros (Exclusivo Super Dev)"
+              className={`w-full py-3 bg-gradient-to-r ${
+                store.isDeveloperSession()
+                  ? 'from-purple-700 to-indigo-700 hover:from-purple-800 hover:to-indigo-800 shadow-purple-900/20'
+                  : 'from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 shadow-blue-900/20'
+              } active:scale-98 text-white font-black rounded-2xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition cursor-pointer`}
+              title={
+                store.isDeveloperSession()
+                  ? 'Modificar valores, fecha/hora o estado del movimiento sin dejar rastros (Exclusivo Super Dev)'
+                  : 'Editar valores o eliminar movimiento (queda registrado en Auditoría)'
+              }
             >
-              <Wrench className="w-4 h-4 text-purple-200" />
-              <span>Modificar / Cambiar Estado (Super Dev)</span>
+              <Wrench className={`w-4 h-4 ${store.isDeveloperSession() ? 'text-purple-200' : 'text-blue-200'}`} />
+              <span>
+                {store.isDeveloperSession()
+                  ? 'Modificar / Cambiar Estado (Super Dev)'
+                  : 'Editar o Eliminar Movimiento (Admin)'}
+              </span>
             </button>
           )}
 

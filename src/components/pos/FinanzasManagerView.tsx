@@ -27,6 +27,7 @@ import { ErpVenta } from '../AdminPosView';
 import { ClienteCalculado } from '../../types';
 import { store } from '../../services/storeService';
 import { supabaseSync } from '../../services/supabaseSyncService';
+import { supabaseCache } from '../../services/supabaseCacheService';
 
 export interface GastoOperativo {
   id: string;
@@ -123,24 +124,34 @@ export const FinanzasManagerView: React.FC<FinanzasManagerViewProps> = ({
     return DEFAULT_GASTOS;
   });
 
-  // Sincronización automática de gastos con Supabase
+  // Sincronización automática de gastos con Supabase (Cache-First + SWR)
   useEffect(() => {
+    let activo = true;
+    void supabaseCache.getGastos().then((cached) => {
+      if (!activo || !cached || cached.length === 0) return;
+      setGastos(cached);
+    });
+
     supabaseSync.fetchGastosOperativosFromSupabase().then((remotos) => {
+      if (!activo) return;
       if (remotos && remotos.length > 0) {
         setGastos(remotos);
-        try {
-          localStorage.setItem('colmapp_gastos_operativos', JSON.stringify(remotos));
-        } catch {}
+        void supabaseCache.setGastos(remotos);
       } else {
         const locales = gastos.length > 0 ? gastos : DEFAULT_GASTOS;
         void supabaseSync.syncAllGastosOperativosToSupabase(locales);
       }
     }).catch(() => {});
+
+    return () => {
+      activo = false;
+    };
   }, []);
 
   // Modal de registro de gasto
   const [modalGastoOpen, setModalGastoOpen] = useState(false);
   const [editingGastoId, setEditingGastoId] = useState<string | null>(null);
+  const [confirmDeleteGastoId, setConfirmDeleteGastoId] = useState<string | null>(null);
   const [gastoCategoria, setGastoCategoria] = useState<GastoOperativo['categoria']>('luz');
   const [gastoConcepto, setGastoConcepto] = useState('');
   const [gastoMonto, setGastoMonto] = useState<number>(0);
@@ -477,6 +488,7 @@ export const FinanzasManagerView: React.FC<FinanzasManagerViewProps> = ({
     }
 
     if (editingGastoId) {
+      const previo = gastos.find((g) => g.id === editingGastoId);
       const updated = gastos.map((g) =>
         g.id === editingGastoId
           ? {
@@ -490,6 +502,14 @@ export const FinanzasManagerView: React.FC<FinanzasManagerViewProps> = ({
           : g
       );
       saveGastos(updated);
+      if (!store.isDeveloperSession()) {
+        store.registrarLog(
+          store.getActiveAdminUser().nombre,
+          'Admin',
+          'Editar Gasto Operativo',
+          `${gastoConcepto.trim()} | Monto: RD$ ${Number(previo?.monto || 0).toFixed(2)} -> RD$ ${gastoMonto.toFixed(2)} | Cat: ${gastoCategoria}`
+        );
+      }
       showToast('Gasto actualizado', `RD$ ${gastoMonto.toLocaleString('es-DO')}`, 'success');
     } else {
       const nuevo: GastoOperativo = {
@@ -501,6 +521,14 @@ export const FinanzasManagerView: React.FC<FinanzasManagerViewProps> = ({
         fecha: gastoFecha,
       };
       saveGastos([nuevo, ...gastos]);
+      if (!store.isDeveloperSession()) {
+        store.registrarLog(
+          store.getActiveAdminUser().nombre,
+          'Admin',
+          'Registrar Gasto Operativo',
+          `${nuevo.concepto} | Monto: RD$ ${nuevo.monto.toFixed(2)} | Método: ${nuevo.metodoPago}`
+        );
+      }
       showToast('Gasto registrado', `RD$ ${gastoMonto.toLocaleString('es-DO')}`, 'success');
     }
 
@@ -508,12 +536,20 @@ export const FinanzasManagerView: React.FC<FinanzasManagerViewProps> = ({
   };
 
   const handleDeleteGasto = (id: string, concepto: string) => {
-    if (window.confirm(`¿Seguro que deseas eliminar el gasto "${concepto}"?`)) {
-      const updated = gastos.filter((g) => g.id !== id);
-      saveGastos(updated);
-      void supabaseSync.deleteGastoOperativoFromSupabase(id);
-      showToast('Gasto eliminado', concepto, 'info');
+    const objetivo = gastos.find((g) => g.id === id);
+    const updated = gastos.filter((g) => g.id !== id);
+    saveGastos(updated);
+    if (!store.isDeveloperSession()) {
+      store.registrarLog(
+        store.getActiveAdminUser().nombre,
+        'Admin',
+        'Eliminar Gasto Operativo',
+        `Eliminó gasto "${concepto}" por RD$ ${Number(objetivo?.monto || 0).toFixed(2)}`
+      );
     }
+    setConfirmDeleteGastoId(null);
+    void supabaseSync.deleteGastoOperativoFromSupabase(id);
+    showToast('Gasto eliminado', concepto, 'info');
   };
 
   return (
@@ -1339,16 +1375,56 @@ export const FinanzasManagerView: React.FC<FinanzasManagerViewProps> = ({
                         type="button"
                         onClick={() => handleOpenEditarGasto(g)}
                         style={{ background: 'transparent', border: 'none', color: '#38bdf8', cursor: 'pointer', padding: 4 }}
+                        title="Editar gasto (queda registro en Auditoría)"
                       >
                         <Edit2 size={15} />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteGasto(g.id, g.concepto)}
-                        style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', padding: 4 }}
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                      {confirmDeleteGastoId === g.id ? (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <span style={{ fontSize: '0.7rem', color: '#fca5a5', fontWeight: 700 }}>¿Borrar?</span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteGasto(g.id, g.concepto)}
+                            style={{
+                              background: '#dc2626',
+                              border: 'none',
+                              color: '#fff',
+                              borderRadius: 6,
+                              padding: '3px 7px',
+                              fontSize: '0.7rem',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Sí
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteGastoId(null)}
+                            style={{
+                              background: '#334155',
+                              border: 'none',
+                              color: '#e2e8f0',
+                              borderRadius: 6,
+                              padding: '3px 7px',
+                              fontSize: '0.7rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteGastoId(g.id)}
+                          style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', padding: 4 }}
+                          title="Eliminar gasto (queda registro en Auditoría)"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
