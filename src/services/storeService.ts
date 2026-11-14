@@ -2545,6 +2545,29 @@ class StoreService {
     return pool;
   }
 
+  public getClientesCalculados(): ClienteCalculado[] {
+    const hoy = new Date();
+    const pool = this.getClientesRaw();
+    return pool.map(c => {
+      const saldoExacto = this.recalcularSaldoCliente(c.id);
+      const ultimoAbono = getUltimoAbonoCliente(c.id, this.movimientos);
+      const estadoPago = calcularEstadoPago(saldoExacto, ultimoAbono, c.diasPago, hoy);
+      const proximoPago = calcularProximoPago(c.diasPago, hoy);
+      const ultimoEsperado = calcularUltimoPagoEsperado(c.diasPago, hoy);
+
+      return {
+        ...c,
+        saldo: saldoExacto,
+        disponible: c.limite > 0 ? Math.max(0, c.limite - saldoExacto) : Infinity,
+        alLimite: c.limite > 0 && saldoExacto >= c.limite,
+        ultimoAbono: ultimoAbono ? ultimoAbono.toISOString() : null,
+        estadoPago,
+        proximoPago: proximoPago.toISOString(),
+        ultimoPagoEsperado: ultimoEsperado.toISOString()
+      };
+    });
+  }
+
   public getMovimientosRaw(): Movimiento[] {
     if (this.tieneBaseSincronizada()) {
       return this.movimientos;

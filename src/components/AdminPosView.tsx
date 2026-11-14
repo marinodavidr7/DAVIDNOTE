@@ -27,7 +27,8 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import { ClienteCalculado, DatosColmado, generarNumeroCuentaCliente } from '../types';
-import { obtenerFechaLocalIso } from '../utils/paymentCycle';
+import { obtenerFechaLocalIso, formatoMoneda } from '../utils/paymentCycle';
+import { validarTelefonoRD } from '../utils/phoneValidation';
 import { store } from '../services/storeService';
 import { supabaseSync } from '../services/supabaseSyncService';
 import { notificationService } from '../services/notificationService';
@@ -1013,10 +1014,26 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   const [nfcSupported, setNfcSupported] = useState(false);
   const [manualNfcInput, setManualNfcInput] = useState('');
   const nfcReaderRef = useRef<NfcReader | null>(null);
+  const [posClientes, setPosClientes] = useState<ClienteCalculado[]>(clientes);
   const clientesRef = useRef<ClienteCalculado[]>(clientes);
   useEffect(() => {
+    setPosClientes(clientes);
     clientesRef.current = clientes;
   }, [clientes]);
+
+  // Estado para Modal de Error Visual Inmediato y Registro Rápido de Tarjetas NFC Desconocidas
+  const [unregisteredNfcModalOpen, setUnregisteredNfcModalOpen] = useState(false);
+  const [unregisteredNfcUid, setUnregisteredNfcUid] = useState<string>('');
+  const [unregisteredNfcTab, setUnregisteredNfcTab] = useState<'vincular' | 'crear'>('vincular');
+  const [nfcLinkClientSearch, setNfcLinkClientSearch] = useState('');
+  const [nfcLinkLoading, setNfcLinkLoading] = useState(false);
+
+  // Formulario rápido para crear nuevo cliente asociado al tag NFC
+  const [quickClientNombre, setQuickClientNombre] = useState('');
+  const [quickClientApodo, setQuickClientApodo] = useState('');
+  const [quickClientTelefono, setQuickClientTelefono] = useState('');
+  const [quickClientLimite, setQuickClientLimite] = useState('5000');
+  const [quickClientError, setQuickClientError] = useState<string | null>(null);
 
   // Modal de Crear / Editar Producto (ProductFormModal de ERP_MDRPOST_TSX)
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -1348,9 +1365,125 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         handleAssignDetectedClient(encontrado, 'nfc');
       }
     } else {
-      const tagDisplay = (serialNumber || payload).slice(0, 22);
+      const tagRaw = (serialNumber || payload || '').trim();
+      const tagDisplay = tagRaw.slice(0, 32);
+      vibrate(120);
       setNfcError(`Tag NFC (${tagDisplay}) no está vinculado a ningún cliente.`);
-      triggerPosToast(`Tag NFC (${tagDisplay}) sin cliente asignado`, 'error');
+      triggerPosToast(`⚠️ Tarjeta NFC no registrada (${tagDisplay})`, 'error');
+
+      // Desplegar modal visual de error inmediato con registro rápido
+      setUnregisteredNfcUid(tagRaw);
+      setUnregisteredNfcTab('vincular');
+      setNfcLinkClientSearch('');
+      setQuickClientNombre('');
+      setQuickClientApodo('');
+      setQuickClientTelefono('');
+      setQuickClientLimite('5000');
+      setQuickClientError(null);
+      setUnregisteredNfcModalOpen(true);
+    }
+  };
+
+  // Vincular tag NFC a un cliente existente al instante desde el modal de alerta
+  const handleQuickLinkNfcToClient = async (targetClientId: number) => {
+    if (!unregisteredNfcUid || nfcLinkLoading) return;
+    setNfcLinkLoading(true);
+    vibrate(15);
+    try {
+      const res = await store.vincularNfcCliente(targetClientId, unregisteredNfcUid);
+      if (res.success) {
+        const updatedClientes = store.getClientesCalculados();
+        setPosClientes(updatedClientes);
+        clientesRef.current = updatedClientes;
+
+        const clienteVinculado = updatedClientes.find((c) => c.id === targetClientId);
+        if (clienteVinculado) {
+          triggerPosToast(`✅ Tarjeta NFC vinculada exitosamente a ${clienteVinculado.nombre}`, 'success');
+          vibrate(25);
+
+          if (cartRef.current.length > 0) {
+            setClientModalOpen(false);
+            setUnregisteredNfcModalOpen(false);
+            triggerExpressCheckoutRef.current(clienteVinculado);
+          } else {
+            handleAssignDetectedClient(clienteVinculado, 'nfc');
+            setUnregisteredNfcModalOpen(false);
+          }
+        } else {
+          setUnregisteredNfcModalOpen(false);
+        }
+      } else {
+        triggerPosToast(res.message || 'Error al vincular tarjeta NFC', 'error');
+      }
+    } catch (e: any) {
+      triggerPosToast('Error al vincular tarjeta NFC: ' + (e?.message || ''), 'error');
+    } finally {
+      setNfcLinkLoading(false);
+    }
+  };
+
+  // Crear nuevo cliente y asignarle la tarjeta NFC en un solo paso
+  const handleQuickCreateClientWithNfc = async () => {
+    if (!unregisteredNfcUid || nfcLinkLoading) return;
+    setQuickClientError(null);
+
+    const nom = quickClientNombre.trim();
+    if (!nom) {
+      setQuickClientError('El nombre del cliente es obligatorio.');
+      return;
+    }
+
+    const valTel = validarTelefonoRD(quickClientTelefono);
+    if (!valTel.valido) {
+      setQuickClientError(valTel.error || 'Teléfono no válido.');
+      return;
+    }
+
+    setNfcLinkLoading(true);
+    vibrate(15);
+    try {
+      const resCrear = await store.crearCliente(
+        nom,
+        valTel.limpio,
+        '1234',
+        parseFloat(quickClientLimite) || 5000,
+        [],
+        '15,30',
+        quickClientApodo.trim()
+      );
+
+      if (!resCrear.success || !resCrear.id) {
+        setQuickClientError(resCrear.message || 'Error al registrar el cliente.');
+        setNfcLinkLoading(false);
+        return;
+      }
+
+      // Vincular el tag NFC al nuevo cliente
+      await store.vincularNfcCliente(resCrear.id, unregisteredNfcUid);
+      const updatedClientes = store.getClientesCalculados();
+      setPosClientes(updatedClientes);
+      clientesRef.current = updatedClientes;
+
+      const nuevoCliente = updatedClientes.find((c) => c.id === resCrear.id);
+      triggerPosToast(`✅ Cliente ${nom} creado y tarjeta NFC vinculada`, 'success');
+      vibrate(40);
+
+      if (nuevoCliente) {
+        if (cartRef.current.length > 0) {
+          setClientModalOpen(false);
+          setUnregisteredNfcModalOpen(false);
+          triggerExpressCheckoutRef.current(nuevoCliente);
+        } else {
+          handleAssignDetectedClient(nuevoCliente, 'nfc');
+          setUnregisteredNfcModalOpen(false);
+        }
+      } else {
+        setUnregisteredNfcModalOpen(false);
+      }
+    } catch (e: any) {
+      setQuickClientError('Error al crear cliente: ' + (e?.message || ''));
+    } finally {
+      setNfcLinkLoading(false);
     }
   };
 
@@ -5844,7 +5977,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                   }}
                 />
                 <div style={{ maxHeight: 300, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {clientes
+                  {posClientes
                     .filter((c) =>
                       (
                         c.nombre +
@@ -6120,15 +6253,37 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 {nfcError && (
                   <div
                     style={{
-                      padding: '8px 10px',
-                      borderRadius: 8,
+                      padding: '10px 12px',
+                      borderRadius: 10,
                       background: 'rgba(239,68,68,0.16)',
                       border: '1px solid rgba(239,68,68,0.35)',
                       color: '#fca5a5',
-                      fontSize: '0.75rem',
+                      fontSize: '0.78rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
                     }}
                   >
-                    {nfcError}
+                    <div>{nfcError}</div>
+                    {unregisteredNfcUid && (
+                      <button
+                        type="button"
+                        onClick={() => setUnregisteredNfcModalOpen(true)}
+                        style={{
+                          alignSelf: 'flex-start',
+                          padding: '6px 12px',
+                          borderRadius: 6,
+                          border: 'none',
+                          background: '#ef4444',
+                          color: '#fff',
+                          fontWeight: 800,
+                          fontSize: '0.74rem',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        🔗 Registrar o vincular este tag ahora
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -6178,6 +6333,439 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Visual Inmediato: Tag NFC No Registrado o Inválido */}
+      {unregisteredNfcModalOpen && (
+        <div
+          className="modal show"
+          style={{
+            display: 'flex',
+            zIndex: 12500,
+            background: 'rgba(0, 0, 0, 0.85)',
+            backdropFilter: 'blur(8px)',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !nfcLinkLoading) {
+              setUnregisteredNfcModalOpen(false);
+            }
+          }}
+        >
+          <div
+            className="modal-content"
+            style={{
+              maxWidth: 520,
+              width: '95%',
+              padding: '20px 22px',
+              borderRadius: 16,
+              background: '#0d1322',
+              border: '1.5px solid rgba(239, 68, 68, 0.45)',
+              boxShadow: '0 20px 50px -10px rgba(239, 68, 68, 0.25), 0 0 35px rgba(124, 92, 255, 0.15)',
+              color: '#fff',
+              maxHeight: '92dvh',
+              overflowY: 'auto',
+            }}
+          >
+            {/* Header del Modal */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 12,
+                    background: 'rgba(239, 68, 68, 0.16)',
+                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '1.4rem',
+                  }}
+                >
+                  📡
+                </div>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        background: 'rgba(239, 68, 68, 0.2)',
+                        border: '1px solid rgba(239, 68, 68, 0.4)',
+                        color: '#f87171',
+                        fontSize: '0.68rem',
+                        fontWeight: 900,
+                        letterSpacing: '0.04em',
+                      }}
+                    >
+                      TAG NO REGISTRADO
+                    </span>
+                  </div>
+                  <h3 style={{ margin: '4px 0 0', fontSize: '1.1rem', fontWeight: 900, color: '#fff' }}>
+                    Tarjeta NFC Desconocida
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnregisteredNfcModalOpen(false)}
+                disabled={nfcLinkLoading}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#94a3b8',
+                  fontSize: '1.4rem',
+                  cursor: 'pointer',
+                  padding: 4,
+                  lineHeight: 1,
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Tarjeta con Detalles del Tag Detectado */}
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: 12,
+                background: 'rgba(239, 68, 68, 0.08)',
+                border: '1px solid rgba(239, 68, 68, 0.25)',
+                marginBottom: 16,
+              }}
+            >
+              <div style={{ fontSize: '0.78rem', color: '#fca5a5', marginBottom: 4 }}>
+                Se detectó una tarjeta o llavero NFC pero <strong>no pertenece a ningún cliente</strong> del colmado:
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6 }}>
+                <span style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700 }}>UID / Código:</span>
+                <span
+                  style={{
+                    fontFamily: 'monospace',
+                    fontWeight: 900,
+                    fontSize: '0.88rem',
+                    color: '#fef08a',
+                    background: '#070a13',
+                    padding: '3px 10px',
+                    borderRadius: 6,
+                    border: '1px solid rgba(254, 240, 138, 0.3)',
+                    letterSpacing: '0.05em',
+                  }}
+                >
+                  {unregisteredNfcUid}
+                </span>
+              </div>
+            </div>
+
+            {/* Pestañas de Acción Inmediata */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: 6,
+                background: '#070a13',
+                padding: 4,
+                borderRadius: 10,
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                marginBottom: 14,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setUnregisteredNfcTab('vincular');
+                  setQuickClientError(null);
+                }}
+                style={{
+                  padding: '9px 8px',
+                  borderRadius: 8,
+                  border: 'none',
+                  background: unregisteredNfcTab === 'vincular' ? '#6366f1' : 'transparent',
+                  color: unregisteredNfcTab === 'vincular' ? '#fff' : '#94a3b8',
+                  fontWeight: 800,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                🔗 Vincular a Existente
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUnregisteredNfcTab('crear');
+                  setQuickClientError(null);
+                }}
+                style={{
+                  padding: '9px 8px',
+                  borderRadius: 8,
+                  border: 'none',
+                  background: unregisteredNfcTab === 'crear' ? '#10b981' : 'transparent',
+                  color: unregisteredNfcTab === 'crear' ? '#fff' : '#94a3b8',
+                  fontWeight: 800,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                ➕ Crear Nuevo Cliente
+              </button>
+            </div>
+
+            {/* PESTAÑA A: VINCULAR A CLIENTE EXISTENTE */}
+            {unregisteredNfcTab === 'vincular' && (
+              <div>
+                <input
+                  type="text"
+                  placeholder="Buscar cliente por nombre, apodo o teléfono..."
+                  value={nfcLinkClientSearch}
+                  onChange={(e) => setNfcLinkClientSearch(e.target.value)}
+                  autoFocus
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1px solid #334155',
+                    background: '#070a13',
+                    color: '#fff',
+                    fontSize: '0.85rem',
+                    marginBottom: 10,
+                    outline: 'none',
+                  }}
+                />
+                <div style={{ maxHeight: 250, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {posClientes
+                    .filter((c) => {
+                      if (!nfcLinkClientSearch.trim()) return true;
+                      const s = nfcLinkClientSearch.toLowerCase().trim();
+                      return (
+                        c.nombre.toLowerCase().includes(s) ||
+                        (c.apodo && c.apodo.toLowerCase().includes(s)) ||
+                        c.telefono.includes(s)
+                      );
+                    })
+                    .slice(0, 30)
+                    .map((c) => {
+                      const tieneNfcYa = !!c.nfcUid;
+                      return (
+                        <div
+                          key={c.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: '10px 12px',
+                            borderRadius: 10,
+                            background: 'rgba(255, 255, 255, 0.03)',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 800, fontSize: '0.88rem', color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {c.nombre}
+                              {c.apodo && <span style={{ color: '#94a3b8', fontWeight: 500, fontSize: '0.78rem' }}> ({c.apodo})</span>}
+                            </div>
+                            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2, fontSize: '0.72rem', color: '#94a3b8' }}>
+                              <span>📞 {c.telefono}</span>
+                              <span>•</span>
+                              <span style={{ color: Number(c.saldo || 0) > 0 ? '#fca5a5' : '#34d399', fontWeight: 700 }}>
+                                Deuda: {formatoMoneda(c.saldo)}
+                              </span>
+                              {tieneNfcYa && (
+                                <span style={{ color: '#fbbf24', fontSize: '0.68rem', fontWeight: 700 }}>
+                                  (Reemplazará tag actual)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickLinkNfcToClient(c.id)}
+                            disabled={nfcLinkLoading}
+                            style={{
+                              padding: '8px 12px',
+                              borderRadius: 8,
+                              border: 'none',
+                              background: '#6366f1',
+                              color: '#fff',
+                              fontWeight: 800,
+                              fontSize: '0.78rem',
+                              cursor: nfcLinkLoading ? 'wait' : 'pointer',
+                              whiteSpace: 'nowrap',
+                              boxShadow: '0 2px 8px rgba(99, 102, 241, 0.35)',
+                            }}
+                          >
+                            Asignar Tag
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+            {/* PESTAÑA B: CREAR NUEVO CLIENTE RÁPIDO */}
+            {unregisteredNfcTab === 'crear' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {quickClientError && (
+                  <div
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      background: 'rgba(239, 68, 68, 0.16)',
+                      border: '1px solid rgba(239, 68, 68, 0.35)',
+                      color: '#fca5a5',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                    }}
+                  >
+                    ⚠️ {quickClientError}
+                  </div>
+                )}
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#cbd5e1', marginBottom: 4 }}>
+                    Nombre del Cliente *
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej. Juan Pérez"
+                    value={quickClientNombre}
+                    onChange={(e) => setQuickClientNombre(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: '1px solid #334155',
+                      background: '#070a13',
+                      color: '#fff',
+                      fontSize: '0.85rem',
+                    }}
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#cbd5e1', marginBottom: 4 }}>
+                      Teléfono (RD) *
+                    </label>
+                    <input
+                      type="tel"
+                      placeholder="8091234567"
+                      value={quickClientTelefono}
+                      onChange={(e) => setQuickClientTelefono(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: '1px solid #334155',
+                        background: '#070a13',
+                        color: '#fff',
+                        fontSize: '0.85rem',
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#cbd5e1', marginBottom: 4 }}>
+                      Apodo (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej. Ñango"
+                      value={quickClientApodo}
+                      onChange={(e) => setQuickClientApodo(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: '1px solid #334155',
+                        background: '#070a13',
+                        color: '#fff',
+                        fontSize: '0.85rem',
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#cbd5e1', marginBottom: 4 }}>
+                    Límite de Crédito (RD$)
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="5000"
+                    value={quickClientLimite}
+                    onChange={(e) => setQuickClientLimite(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: '1px solid #334155',
+                      background: '#070a13',
+                      color: '#fff',
+                      fontSize: '0.85rem',
+                    }}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(16, 185, 129, 0.1)',
+                    border: '1px solid rgba(16, 185, 129, 0.25)',
+                    fontSize: '0.74rem',
+                    color: '#6ee7b7',
+                  }}
+                >
+                  ✓ Este cliente quedará registrado con el tag <strong>{unregisteredNfcUid}</strong> y se seleccionará de inmediato en la caja.
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleQuickCreateClientWithNfc}
+                  disabled={nfcLinkLoading}
+                  style={{
+                    marginTop: 6,
+                    padding: '11px 14px',
+                    borderRadius: 10,
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                    color: '#fff',
+                    fontWeight: 900,
+                    fontSize: '0.88rem',
+                    cursor: nfcLinkLoading ? 'wait' : 'pointer',
+                    boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)',
+                  }}
+                >
+                  {nfcLinkLoading ? 'Guardando...' : '✨ Crear Cliente y Asignar al POS'}
+                </button>
+              </div>
+            )}
+
+            {/* Footer */}
+            <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => setUnregisteredNfcModalOpen(false)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#94a3b8',
+                  fontSize: '0.78rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  padding: '6px 12px',
+                }}
+              >
+                ✕ Descartar y Cerrar
+              </button>
+            </div>
           </div>
         </div>
       )}

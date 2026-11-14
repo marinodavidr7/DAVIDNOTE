@@ -75,7 +75,9 @@ function pistolaLocalBridgePlugin() {
                   model,
                   messages,
                   temperature: 0.2,
-                  max_tokens: 300
+                  max_tokens: 450,
+                  ...(data.tools && Array.isArray(data.tools) ? { tools: data.tools } : {}),
+                  ...(data.tool_choice ? { tool_choice: data.tool_choice } : {})
                 }),
                 signal: controller.signal
               });

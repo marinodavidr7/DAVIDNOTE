@@ -12,6 +12,13 @@ import { purchaseOrderService, OrdenCompra, ProveedorPrecioItem } from './purcha
 import { ErpProducto } from '../components/pos/ProductFormModal';
 import { store } from './storeService';
 import { DEFAULT_ERP_PRODUCTS } from '../components/AdminPosView';
+import {
+  obtenerFechaLocalIso,
+  formatearFechaHora,
+  formatoMoneda,
+} from '../utils/paymentCycle';
+import { COLM_IA_TOOLS } from './colmIaTools';
+import { colmDbQueryEngine } from './colmDbQueryEngine';
 
 export interface ColmIaDecision {
   id: string;
@@ -639,6 +646,25 @@ class ColmIaService {
   // SISTEMA DE CHAT CON INTELIGENCIA ARTIFICIAL (OPENROUTER PROXY)
   // =========================================================================
 
+  private normalizarTexto(str: string): string {
+    return (str || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+  }
+
+  private resolverNombreCliente(
+    m: Movimiento,
+    clientes: ClienteCalculado[]
+  ): string {
+    if (m.nombreCliente && m.nombreCliente.trim().length > 0 && m.nombreCliente !== 'Cliente desconocido') {
+      return m.nombreCliente.trim();
+    }
+    const cli = clientes.find((c) => Number(c.id) === Number(m.idCliente));
+    return cli?.nombre?.trim() || `Cliente #${m.idCliente}`;
+  }
+
   /**
    * Construye un SYSTEM PROMPT ultracompacto (ahorro extremo de tokens)
    * enfocado en conversación natural, humana y respuestas directas.
@@ -660,6 +686,40 @@ class ColmIaService {
         ? conDeuda.map((c) => `${c.nombre}: RD$ ${Math.round(Number(c.saldo || 0))}`).join(', ')
         : 'Ningún cliente tiene deuda.';
 
+    // Métricas de movimientos de HOY
+    const hoyIso = obtenerFechaLocalIso(new Date());
+    const abonosHoy = movimientos.filter(
+      (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
+    );
+    const totalAbonadoHoy = abonosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+    const detalleAbonosHoy =
+      abonosHoy.length > 0
+        ? abonosHoy
+            .map((m) => `${this.resolverNombreCliente(m, clientes)}: RD$ ${Math.round(Number(m.monto || 0))}`)
+            .join(', ')
+        : 'Ningún cliente ha abonado hoy todavía.';
+
+    const fiadosHoy = movimientos.filter(
+      (m) => m.tipo === 'Fiado' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
+    );
+    const totalFiadoHoy = fiadosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+    const detalleFiadosHoy =
+      fiadosHoy.length > 0
+        ? fiadosHoy
+            .map((m) => `${this.resolverNombreCliente(m, clientes)}: RD$ ${Math.round(Number(m.monto || 0))}`)
+            .join(', ')
+        : 'Ningún fiado registrado hoy.';
+
+    const ultimosAbonos = movimientos
+      .filter((m) => m.tipo === 'Abono')
+      .slice(0, 5)
+      .map((m) => {
+        const nom = this.resolverNombreCliente(m, clientes);
+        const { fechaTexto } = formatearFechaHora(m.fechaHora);
+        return `${nom} (RD$ ${Math.round(Number(m.monto || 0))}, ${fechaTexto})`;
+      })
+      .join('; ');
+
     return `Eres COLM, un colega y asesor práctico para colmados dominicanos.
 INSTRUCCIONES CLAVE:
 1. HABLA NATURAL Y MUY BREVE (1 a 3 oraciones). Como chateando por WhatsApp.
@@ -669,14 +729,20 @@ INSTRUCCIONES CLAVE:
 - Catálogo: ${productos.length} productos. Margen bajo (<15%): ${margenesBajos.length}.
 - Fiados: ${conDeuda.length} clientes deben en total RD$ ${totalDeuda.toLocaleString()}.
 - Balances por cliente: ${fiadosDetalle}.
-5. Si te preguntan cuántos clientes deben menos o más de cierta cantidad (ej: 1000), o quién debe más, consulta los balances por cliente y da la cifra y nombres exactos.
-6. NUNCA uses asteriscos (**) en tus respuestas; escribe siempre en texto limpio y natural.
-7. Tienes permisos activos para registrar fiados y abonos y anular movimientos en la base de datos cuando el usuario te lo solicite.`;
+- ACTIVIDAD DE HOY (${hoyIso}):
+  * Abonos cobrados hoy: ${abonosHoy.length} abonos (Total RD$ ${totalAbonadoHoy.toLocaleString()}). Clientes: ${detalleAbonosHoy}.
+  * Fiados hoy: ${fiadosHoy.length} fiados (Total RD$ ${totalFiadoHoy.toLocaleString()}). Clientes: ${detalleFiadosHoy}.
+  * Últimos abonos en general: ${ultimosAbonos || 'Ninguno aún'}.
+5. Si te preguntan cuáles clientes abonaron hoy o quién pagó hoy, responde con base en la sección 'Abonos cobrados hoy' listando los clientes y montos exactos. Si no hubo abonos hoy, dilo claramente y menciona los últimos abonos registrados.
+6. Si te preguntan cuántos clientes deben menos o más de cierta cantidad (ej: 1000), o quién debe más, consulta los balances por cliente y da la cifra y nombres exactos.
+7. NUNCA uses asteriscos (**) en tus respuestas; escribe siempre en texto limpio y natural.
+8. Tienes acceso a herramientas (Tools) para consultar la base de datos: 'consultar_movimientos', 'consultar_clientes', 'consultar_ventas_pos', 'consultar_inventario_y_productos' y 'ejecutar_agregacion_financiera'. Siempre que el usuario haga preguntas sobre movimientos, fiados, abonos, clientes, inventario o ventas que requieran datos específicos, INVOCA la herramienta adecuada.
+9. Tienes permisos activos para registrar fiados y abonos y anular movimientos en la base de datos cuando el usuario te lo solicite.`;
   }
 
   /**
-   * Envía un mensaje a COLM IA con ahorro extremo de tokens,
-   * respuesta instantánea a saludos y respuestas 100% naturales.
+   * Envía un mensaje a COLM IA con soporte de Tool Calling (consultas autónomas a la BD),
+   * ahorro extremo de tokens, respuesta instantánea a saludos y fallback local.
    */
   public async enviarMensajeChat(
     mensajeUsuario: string,
@@ -721,7 +787,7 @@ INSTRUCCIONES CLAVE:
     const historial = this.obtenerHistorialChat();
     const systemPrompt = this.construirPromptSistema(productos, clientes, movimientos, ordenes);
 
-    const mensajesPayload = [
+    const mensajesPayload: any[] = [
       { role: 'system', content: systemPrompt },
       ...historial.slice(-2).map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: mensajeUsuario },
@@ -729,7 +795,7 @@ INSTRUCCIONES CLAVE:
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
 
       const resp = await fetch('/api/colm-ia/chat', {
         method: 'POST',
@@ -739,6 +805,7 @@ INSTRUCCIONES CLAVE:
         body: JSON.stringify({
           model: 'liquid/lfm-2.5-2.6b:free',
           messages: mensajesPayload,
+          tools: COLM_IA_TOOLS,
         }),
         signal: controller.signal,
       });
@@ -746,10 +813,64 @@ INSTRUCCIONES CLAVE:
 
       if (resp.ok) {
         const data = await resp.json();
-        const content = data?.choices?.[0]?.message?.content;
+        const choice = data?.choices?.[0];
+        const msg = choice?.message;
+
+        // MANEJO DE TOOL CALLS (CONSULTAS DINÁMICAS A LA BASE DE DATOS)
+        if (msg && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+          mensajesPayload.push(msg);
+
+          for (const tc of msg.tool_calls) {
+            const toolName = tc.function?.name;
+            let args = {};
+            try {
+              args = JSON.parse(tc.function?.arguments || '{}');
+            } catch {}
+
+            const toolResult = await colmDbQueryEngine.ejecutarTool(toolName, args);
+            mensajesPayload.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: toolName,
+              content: JSON.stringify(toolResult),
+            });
+          }
+
+          // Segunda llamada: el LLM sintetiza la respuesta con los datos reales obtenidos
+          try {
+            const c2 = new AbortController();
+            const t2 = setTimeout(() => c2.abort(), 12000);
+            const resp2 = await fetch('/api/colm-ia/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: 'liquid/lfm-2.5-2.6b:free',
+                messages: mensajesPayload,
+              }),
+              signal: c2.signal,
+            });
+            clearTimeout(t2);
+
+            if (resp2.ok) {
+              const data2 = await resp2.json();
+              const content2 = data2?.choices?.[0]?.message?.content;
+              if (content2 && typeof content2 === 'string' && content2.trim().length > 3) {
+                let textoLimpio = content2.trim()
+                  .replace(/^Soy COLM[,\s\w]*DAVID'S BUSINESS GROUP[.\n]*/i, '')
+                  .replace(/^¡Hola!\s*Soy COLM[.\n]*/i, '¡Hola! ')
+                  .trim();
+                return {
+                  texto: textoLimpio,
+                  tieneRecomendacion: false,
+                };
+              }
+            }
+          } catch {}
+        }
+
+        const content = msg?.content;
         if (content && typeof content === 'string' && content.trim().length > 3) {
           let textoLimpio = content.trim();
-          // Eliminar cualquier autointroducción redundante que el modelo intente deslizar
           textoLimpio = textoLimpio
             .replace(/^Soy COLM[,\s\w]*DAVID'S BUSINESS GROUP[.\n]*/i, '')
             .replace(/^¡Hola!\s*Soy COLM[.\n]*/i, '¡Hola! ')
@@ -779,12 +900,367 @@ INSTRUCCIONES CLAVE:
     ordenes: OrdenCompra[]
   ): ColmIaRespuesta {
     const q = query.toLowerCase();
+    const qNorm = this.normalizarTexto(query);
+    const hoyIso = obtenerFechaLocalIso(new Date());
+    const ayerDate = new Date();
+    ayerDate.setDate(ayerDate.getDate() - 1);
+    const ayerIso = obtenerFechaLocalIso(ayerDate);
+
     const compProv = this.analizarComparacionProveedores(productos, ordenes);
     const fugaG = this.analizarFugaGranel(productos, movimientos);
     const clientesR = this.analizarRiesgoClientes(clientes, movimientos);
     const clientesConDeuda = clientes.filter((c) => Number(c.saldo || 0) > 0);
     const clientesCriticos = clientesR.filter((c) => c.esMoraCritica);
     const deudaTotal = clientesR.reduce((acc, c) => acc + c.deudaRD, 0);
+
+    // Flags para análisis de lenguaje natural
+    const tienePalabraAbono =
+      qNorm.includes('abono') ||
+      qNorm.includes('abonar') ||
+      qNorm.includes('abonaron') ||
+      qNorm.includes('abonando') ||
+      qNorm.includes('pago') ||
+      qNorm.includes('pagar') ||
+      qNorm.includes('pagaron') ||
+      qNorm.includes('pagado') ||
+      qNorm.includes('pagando') ||
+      qNorm.includes('cobro') ||
+      qNorm.includes('cobre') ||
+      qNorm.includes('cobrado') ||
+      qNorm.includes('cobraron');
+
+    const tienePalabraFiado =
+      qNorm.includes('fio') ||
+      qNorm.includes('fiar') ||
+      qNorm.includes('fiaron') ||
+      qNorm.includes('fiado') ||
+      qNorm.includes('fiados');
+
+    const tieneTemporalHoy =
+      qNorm.includes('hoy') ||
+      qNorm.includes('del dia') ||
+      qNorm.includes('en el dia') ||
+      qNorm.includes('de hoy') ||
+      qNorm.includes('ahora') ||
+      qNorm.includes('esta fecha');
+
+    const tieneTemporalAyer = qNorm.includes('ayer');
+
+    const tieneTemporalReciente =
+      qNorm.includes('esta semana') ||
+      qNorm.includes('este mes') ||
+      qNorm.includes('ultim') ||
+      qNorm.includes('reciente');
+
+    const tienePreguntaQuien =
+      qNorm.includes('quien') ||
+      qNorm.includes('quienes') ||
+      qNorm.includes('cuales') ||
+      qNorm.includes('que clientes') ||
+      qNorm.includes('lista') ||
+      qNorm.includes('dime');
+
+    const tienePreguntaCuanto =
+      qNorm.includes('cuanto') ||
+      qNorm.includes('total') ||
+      qNorm.includes('suma') ||
+      qNorm.includes('monto');
+
+    const tieneEntradaDinero =
+      (qNorm.includes('dinero') || qNorm.includes('caja')) &&
+      (qNorm.includes('entro') || qNorm.includes('ingreso') || qNorm.includes('cobro') || qNorm.includes('recaudo'));
+
+    // Búsqueda de cliente específico mencionado en la consulta
+    const clienteMencionado = clientes.find((c) => {
+      const nomNorm = this.normalizarTexto(c.nombre);
+      if (nomNorm.length < 3) return false;
+      if (qNorm.includes(nomNorm)) return true;
+      const partes = nomNorm.split(/\s+/).filter((p) => p.length >= 4);
+      return partes.some((p) => qNorm.includes(p));
+    });
+
+    // =========================================================================
+    // 0. ABONOS / PAGOS / COBROS / INGRESOS (ALTA PRIORIDAD)
+    // =========================================================================
+    if (tienePalabraAbono || tieneEntradaDinero) {
+      // 0.1 Consulta de abonos de HOY
+      if (tieneTemporalHoy || (!tieneTemporalAyer && !tieneTemporalReciente && !clienteMencionado)) {
+        const abonosHoy = movimientos.filter(
+          (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
+        );
+
+        if (abonosHoy.length > 0) {
+          const porCliente = new Map<number | string, { nombre: string; total: number; horas: string[] }>();
+          abonosHoy.forEach((m) => {
+            const nom = this.resolverNombreCliente(m, clientes);
+            const cid = m.idCliente || nom;
+            const prev = porCliente.get(cid) || { nombre: nom, total: 0, horas: [] };
+            prev.total += Number(m.monto || 0);
+            const { hora } = formatearFechaHora(m.fechaHora);
+            if (hora && hora !== '—') prev.horas.push(hora);
+            porCliente.set(cid, prev);
+          });
+
+          const totalAbonado = abonosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+          const lista = Array.from(porCliente.values())
+            .sort((a, b) => b.total - a.total)
+            .map((item) => {
+              const horaTxt = item.horas.length > 0 ? ` (${item.horas.join(', ')})` : '';
+              return `• **${item.nombre}**: ${formatoMoneda(item.total)}${horaTxt}`;
+            })
+            .join('\n');
+
+          return {
+            texto: `Hoy han abonado **${porCliente.size} cliente(s)** en el colmado, sumando **${formatoMoneda(totalAbonado)}** cobrados a caja:\n\n${lista}\n\nLos balances de sus cuentas ya fueron rebajados con estos pagos.`,
+            tieneRecomendacion: false,
+          };
+        }
+
+        // Caso 0 abonos hoy: respuesta clara e informativa mostrando últimos pagos registrados
+        const ultimosAbonos = movimientos
+          .filter((m) => m.tipo === 'Abono')
+          .slice(0, 4);
+
+        let detalleUltimos = '';
+        if (ultimosAbonos.length > 0) {
+          detalleUltimos =
+            `\n\nLos abonos más recientes registrados son:\n` +
+            ultimosAbonos
+              .map((m) => {
+                const nom = this.resolverNombreCliente(m, clientes);
+                const { fechaTexto, hora } = formatearFechaHora(m.fechaHora);
+                const horaTxt = hora && hora !== '—' ? ` a las ${hora}` : '';
+                return `• **${nom}**: ${formatoMoneda(m.monto)} (${fechaTexto}${horaTxt})`;
+              })
+              .join('\n');
+        }
+
+        return {
+          texto: `Hoy **ningún cliente ha abonado todavía** en el colmado (0 abonos registrados hoy).${detalleUltimos}\n\nSi un cliente te acaba de pagar, puedes registrarlo en su perfil o decirme aquí *"Abona [monto] a [Nombre]"*.`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      // 0.2 Consulta de abonos de AYER
+      if (tieneTemporalAyer) {
+        const abonosAyer = movimientos.filter(
+          (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === ayerIso
+        );
+
+        if (abonosAyer.length > 0) {
+          const porCliente = new Map<number | string, { nombre: string; total: number }>();
+          abonosAyer.forEach((m) => {
+            const nom = this.resolverNombreCliente(m, clientes);
+            const cid = m.idCliente || nom;
+            const prev = porCliente.get(cid) || { nombre: nom, total: 0 };
+            prev.total += Number(m.monto || 0);
+            porCliente.set(cid, prev);
+          });
+
+          const totalAbonado = abonosAyer.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+          const lista = Array.from(porCliente.values())
+            .sort((a, b) => b.total - a.total)
+            .map((item) => `• **${item.nombre}**: ${formatoMoneda(item.total)}`)
+            .join('\n');
+
+          return {
+            texto: `Ayer abonaron **${porCliente.size} cliente(s)** para un total de **${formatoMoneda(totalAbonado)}** cobrados a caja:\n\n${lista}`,
+            tieneRecomendacion: false,
+          };
+        }
+
+        return {
+          texto: `Ayer no se registró ningún abono en el colmado.`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      // 0.3 Historial de abonos de un cliente específico
+      if (clienteMencionado) {
+        const abonosCli = movimientos.filter(
+          (m) => m.tipo === 'Abono' && Number(m.idCliente) === Number(clienteMencionado.id)
+        );
+
+        const saldoActual = Number(clienteMencionado.saldo || 0);
+
+        if (abonosCli.length > 0) {
+          const totalAbonado = abonosCli.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+          const ultimo = abonosCli[0];
+          const { fechaTexto, hora } = formatearFechaHora(ultimo.fechaHora);
+          const horaTxt = hora && hora !== '—' ? ` a las ${hora}` : '';
+
+          return {
+            texto: `Historial de pagos de **${clienteMencionado.nombre}**:\n` +
+              `• **Total abonado históricamente**: ${formatoMoneda(totalAbonado)} (en ${abonosCli.length} pago${abonosCli.length === 1 ? '' : 's'}).\n` +
+              `• **Último abono**: ${formatoMoneda(ultimo.monto)} el ${fechaTexto}${horaTxt}.\n` +
+              `• **Balance actual pendiente**: ${saldoActual > 0 ? formatoMoneda(saldoActual) : '¡Al día! No tiene deuda pendiente'}.`,
+            tieneRecomendacion: false,
+          };
+        }
+
+        return {
+          texto: `**${clienteMencionado.nombre}** no tiene ningún abono registrado todavía en el sistema. Su saldo pendiente actual es de **${formatoMoneda(saldoActual)}**.`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      // 0.4 Últimos abonos generales
+      const ultimos = movimientos
+        .filter((m) => m.tipo === 'Abono')
+        .slice(0, 6);
+
+      if (ultimos.length > 0) {
+        const lista = ultimos
+          .map((m) => {
+            const nom = this.resolverNombreCliente(m, clientes);
+            const { fechaTexto, hora } = formatearFechaHora(m.fechaHora);
+            const horaTxt = hora && hora !== '—' ? ` a las ${hora}` : '';
+            return `• **${nom}**: ${formatoMoneda(m.monto)} (${fechaTexto}${horaTxt})`;
+          })
+          .join('\n');
+
+        return {
+          texto: `Últimos **${ultimos.length} abonos** registrados en el colmado:\n\n${lista}`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      return {
+        texto: `Aún no hay abonos registrados en el historial del colmado.`,
+        tieneRecomendacion: false,
+      };
+    }
+
+    // =========================================================================
+    // 0.5 FIADOS DEL DÍA (HOY O AYER)
+    // =========================================================================
+    if (tienePalabraFiado && (tieneTemporalHoy || tieneTemporalAyer)) {
+      const fechaFiltroIso = tieneTemporalAyer ? ayerIso : hoyIso;
+      const etiquetaTiempo = tieneTemporalAyer ? 'ayer' : 'hoy';
+
+      const fiadosFiltrados = movimientos.filter(
+        (m) => m.tipo === 'Fiado' && obtenerFechaLocalIso(m.fechaHora) === fechaFiltroIso
+      );
+
+      if (fiadosFiltrados.length > 0) {
+        const porCliente = new Map<number | string, { nombre: string; total: number; detalles: string[] }>();
+        fiadosFiltrados.forEach((m) => {
+          const nom = this.resolverNombreCliente(m, clientes);
+          const cid = m.idCliente || nom;
+          const prev = porCliente.get(cid) || { nombre: nom, total: 0, detalles: [] };
+          prev.total += Number(m.monto || 0);
+          if (m.observaciones && m.observaciones.trim() && !m.observaciones.includes('Ticket')) {
+            prev.detalles.push(m.observaciones.trim());
+          }
+          porCliente.set(cid, prev);
+        });
+
+        const totalFiado = fiadosFiltrados.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+        const lista = Array.from(porCliente.values())
+          .sort((a, b) => b.total - a.total)
+          .map((item) => {
+            const obsTxt = item.detalles.length > 0 ? ` (${item.detalles.slice(0, 2).join(', ')})` : '';
+            return `• **${item.nombre}**: ${formatoMoneda(item.total)}${obsTxt}`;
+          })
+          .join('\n');
+
+        return {
+          texto: `Han fiado **${porCliente.size} cliente(s)** ${etiquetaTiempo}, totalizando **${formatoMoneda(totalFiado)}** a crédito:\n\n${lista}`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      return {
+        texto: `No se registraron fiados ${etiquetaTiempo} en el colmado (0 fiados).`,
+        tieneRecomendacion: false,
+      };
+    }
+
+    // =========================================================================
+    // 0.6 RESUMEN DIARIO DE MOVIMIENTOS / ACTIVIDAD DE HOY
+    // =========================================================================
+    if (
+      (tieneTemporalHoy || qNorm.includes('del dia')) &&
+      (qNorm.includes('movimiento') ||
+        qNorm.includes('resumen') ||
+        qNorm.includes('como va') ||
+        qNorm.includes('cierre') ||
+        qNorm.includes('actividad') ||
+        qNorm.includes('que paso'))
+    ) {
+      const abonosHoy = movimientos.filter(
+        (m) => m.tipo === 'Abono' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
+      );
+      const fiadosHoy = movimientos.filter(
+        (m) => m.tipo === 'Fiado' && obtenerFechaLocalIso(m.fechaHora) === hoyIso
+      );
+
+      const totalAbonado = abonosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+      const totalFiado = fiadosHoy.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+
+      const balanceNeto = totalAbonado - totalFiado;
+      const balanceTexto =
+        balanceNeto >= 0
+          ? `+${formatoMoneda(balanceNeto)} (favorable a caja, cobraste más de lo que fiaste)`
+          : `-${formatoMoneda(Math.abs(balanceNeto))} (se entregó más crédito de lo cobrado)`;
+
+      return {
+        texto:
+          `Resumen de movimientos de **hoy**:\n` +
+          `• 💵 **Abonos cobrados (Caja)**: ${formatoMoneda(totalAbonado)} (${abonosHoy.length} pago${abonosHoy.length === 1 ? '' : 's'}).\n` +
+          `• 📝 **Fiados otorgados (Crédito)**: ${formatoMoneda(totalFiado)} (${fiadosHoy.length} despacho${fiadosHoy.length === 1 ? '' : 's'}).\n` +
+          `• ⚖️ **Balance neto**: ${balanceTexto}.\n\n` +
+          `Puedes preguntarme *"¿cuáles clientes abonaron hoy?"* o *"¿quiénes fiaron hoy?"* para ver el detalle de cada persona.`,
+        tieneRecomendacion: false,
+      };
+    }
+
+    // =========================================================================
+    // 0.7 CONSULTA DE VENTAS POS / MOSTRADOR / CONTADO
+    // =========================================================================
+    if (
+      qNorm.includes('venta') ||
+      qNorm.includes('ticket') ||
+      qNorm.includes('contado') ||
+      qNorm.includes('facturado') ||
+      qNorm.includes('factura')
+    ) {
+      const rangoFecha = tieneTemporalAyer ? 'ayer' : tieneTemporalHoy ? 'hoy' : tieneTemporalReciente ? 'esta_semana' : 'hoy';
+      const metodoPago = qNorm.includes('tarjeta')
+        ? 'tarjeta'
+        : qNorm.includes('transferencia')
+        ? 'transferencia'
+        : qNorm.includes('contado') || qNorm.includes('efectivo')
+        ? 'efectivo'
+        : 'todos';
+
+      const resVentas = colmDbQueryEngine.consultarVentasPos({
+        rangoFecha,
+        metodoPago: metodoPago as any,
+        limite: 10,
+      });
+
+      if (resVentas.totalVentas > 0) {
+        const topTickets = resVentas.registros
+          .slice(0, 5)
+          .map((r) => `• Ticket **${r.ticket}**: ${r.totalFormateado} (${r.metodoPago})${r.hora ? ` a las ${r.hora}` : ''}`)
+          .join('\n');
+
+        return {
+          texto:
+            `Ventas en el POS (${rangoFecha}):\n` +
+            `• **Total facturado**: ${resVentas.totalFacturadoFormateado} (${resVentas.totalVentas} tickets emitidos).\n\n` +
+            `${topTickets}\n\n` +
+            `Puedes preguntarme por un producto específico o consultar los cobros por abonos.`,
+          tieneRecomendacion: false,
+        };
+      }
+
+      return {
+        texto: `No se encontraron ventas de mostrador registradas para el período ${rangoFecha}.`,
+        tieneRecomendacion: false,
+      };
+    }
 
     // 1. MÁRGENES / GANANCIAS / PRECIOS / ARTÍCULOS A PÉRDIDA
     if (
