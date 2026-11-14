@@ -44,13 +44,35 @@ export interface LoteFIFO {
   tipo: 'entrada' | 'salida' | 'ajuste';
   cantidad: number;
   cantidad_restante: number; // Base FIFO/PEPS: unidades disponibles para consumir a este costo
-  costo: number; // Costo unitario calculado
+  costo: number; // Costo unitario calculado (0 si es bonificación)
   stock_anterior: number;
   stock_nuevo: number;
   proveedor_id?: number | string | null;
+  proveedor_nombre?: string;
   factura_referencia?: string;
+  orden_compra_id?: string;
+  es_bonificacion?: boolean;
   notas?: string;
   fecha: string;
+}
+
+export interface ConsumoFifoDetalle {
+  lote_codigo: string;
+  cantidadConsumida: number;
+  costoUnitario: number;
+  costoTotal: number;
+  es_bonificacion: boolean;
+  fechaEntrada: string;
+}
+
+export interface ConsumoFifoResult {
+  producto_id: number;
+  cantidadSolicitada: number;
+  cantidadConsumidaTotal: number;
+  costoTotalConsumido: number;
+  costoUnitarioPonderado: number;
+  cantidadFaltante: number;
+  capasAfectadas: ConsumoFifoDetalle[];
 }
 
 export interface CuentaFinanciera {
@@ -95,7 +117,7 @@ class InventoryService {
     }
   }
 
-  private incrementarCorrelativoLote(): string {
+  public incrementarCorrelativoLote(): string {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.CORRELATIVO);
       let count = stored ? parseInt(stored, 10) : 1;
@@ -370,6 +392,76 @@ class InventoryService {
     } catch {}
 
     return cuenta.saldo;
+  }
+
+  /**
+   * Guarda directamente un lote FIFO generado externamente (ej: desde Órdenes de Compra)
+   */
+  public guardarLoteDirecto(lote: LoteFIFO): void {
+    this.guardarLoteLocalmente(lote);
+  }
+
+  /**
+   * CONSUMO FIFO PURO (PEPS: Primeras Entradas, Primeras Salidas)
+   * Consume unidades comenzando por las capas más antiguas con cantidad_restante > 0.
+   * Respeta capas pagadas y capas de bonificación (donde costo = 0).
+   * Las capas de bonificación aportan unidades físicas reales sin costo monetario.
+   */
+  public consumirStockFifo(productoId: number, cantidad: number): ConsumoFifoResult {
+    const todosLotes = this.getLotesFifo();
+    // Capas activas de este producto, ordenadas cronológicamente (más antiguas primero)
+    const capasProducto = todosLotes
+      .filter((l) => l.producto_id === productoId && l.tipo === 'entrada' && (l.cantidad_restante || 0) > 0)
+      .sort((a, b) => new Date(a.fecha).getTime() - new Date(b.fecha).getTime());
+
+    let rem = Math.max(0, cantidad);
+    const afectadas: ConsumoFifoDetalle[] = [];
+    let costoTotalConsumido = 0;
+    let unidadesConsumidas = 0;
+
+    for (const capa of capasProducto) {
+      if (rem <= 0) break;
+      const disponible = capa.cantidad_restante || 0;
+      if (disponible <= 0) continue;
+
+      const aTomar = Math.min(rem, disponible);
+      capa.cantidad_restante = Math.round((disponible - aTomar) * 1000) / 1000;
+      rem = Math.round((rem - aTomar) * 1000) / 1000;
+      unidadesConsumidas += aTomar;
+
+      // El costo unitario de una capa bonificada es 0
+      const costoUnitarioCapa = capa.es_bonificacion ? 0 : Number(capa.costo || 0);
+      const subtotalCapa = Math.round(aTomar * costoUnitarioCapa * 100) / 100;
+      costoTotalConsumido += subtotalCapa;
+
+      afectadas.push({
+        lote_codigo: capa.lote_codigo,
+        cantidadConsumida: aTomar,
+        costoUnitario: costoUnitarioCapa,
+        costoTotal: subtotalCapa,
+        es_bonificacion: !!capa.es_bonificacion,
+        fechaEntrada: capa.fecha,
+      });
+    }
+
+    // Persistir capas actualizadas en localStorage
+    try {
+      localStorage.setItem(STORAGE_KEYS.LOTES_FIFO, JSON.stringify(todosLotes));
+    } catch (e) {
+      console.warn('Error al persistir consumo FIFO:', e);
+    }
+
+    const ponderado = unidadesConsumidas > 0 ? Math.round((costoTotalConsumido / unidadesConsumidas) * 100) / 100 : 0;
+
+    return {
+      producto_id: productoId,
+      cantidadSolicitada: cantidad,
+      cantidadConsumidaTotal: unidadesConsumidas,
+      costoTotalConsumido: Math.round(costoTotalConsumido * 100) / 100,
+      costoUnitarioPonderado: ponderado,
+      cantidadFaltante: rem,
+      capasAfectadas: afectadas,
+    };
   }
 }
 

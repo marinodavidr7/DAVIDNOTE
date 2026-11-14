@@ -459,6 +459,7 @@ export const ProductExcelModal: React.FC<ProductExcelModalProps> = ({
                         <thead>
                           <tr style={{ background: '#0b1120', color: '#94a3b8', borderBottom: '1px solid #1e293b', textAlign: 'left' }}>
                             <th style={{ padding: '8px 10px' }}>Tipo</th>
+                            <th style={{ padding: '8px 10px', textAlign: 'center' }}>Img</th>
                             <th style={{ padding: '8px 10px' }}>Producto</th>
                             <th style={{ padding: '8px 10px' }}>Categoría</th>
                             <th style={{ padding: '8px 10px', textAlign: 'right' }}>Stock</th>
@@ -482,6 +483,18 @@ export const ProductExcelModal: React.FC<ProductExcelModalProps> = ({
                                 >
                                   {p.esExistente ? 'Actualizar' : 'Nuevo'}
                                 </span>
+                              </td>
+                              <td style={{ padding: '8px 10px', textAlign: 'center' }}>
+                                {p.imagen ? (
+                                  <img
+                                    src={p.imagen}
+                                    alt=""
+                                    style={{ width: 24, height: 24, objectFit: 'cover', borderRadius: 4, display: 'inline-block', border: '1px solid #334155' }}
+                                    onError={(e) => { (e.currentTarget as any).style.display = 'none'; }}
+                                  />
+                                ) : (
+                                  <span style={{ color: '#475569', fontSize: '0.75rem' }}>—</span>
+                                )}
                               </td>
                               <td style={{ padding: '8px 10px', fontWeight: 800, color: '#f8fafc' }}>
                                 {p.nombre}

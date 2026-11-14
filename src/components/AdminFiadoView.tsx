@@ -7,7 +7,8 @@ import {
   DollarSign,
   ReceiptText,
   ShieldCheck,
-  User
+  User,
+  Zap
 } from 'lucide-react';
 import { ClienteCalculado } from '../types';
 import { formatoMoneda } from '../utils/paymentCycle';
@@ -36,6 +37,12 @@ interface AdminFiadoViewProps {
   onSubmit: (e: React.FormEvent) => void;
   isSubmitting: boolean;
   onVolver: () => void;
+  modoRafaga?: boolean;
+  onModoRafagaChange?: (activo: boolean) => void;
+  contadorRafaga?: number;
+  ultimoFiadoRafaga?: { clienteNombre: string; monto: number } | null;
+  limpiarClienteAlGuardar?: boolean;
+  onLimpiarClienteAlGuardarChange?: (limpiar: boolean) => void;
 }
 
 const MONTOS_RAPIDOS = [100, 250, 500, 1000];
@@ -88,7 +95,13 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
   onObservacionesChange,
   onSubmit,
   isSubmitting,
-  onVolver
+  onVolver,
+  modoRafaga = false,
+  onModoRafagaChange,
+  contadorRafaga = 0,
+  ultimoFiadoRafaga = null,
+  limpiarClienteAlGuardar = false,
+  onLimpiarClienteAlGuardarChange
 }) => {
   const montoNum = Number(monto) || 0;
   const saldo = clienteSeleccionado?.saldo || 0;
@@ -98,6 +111,14 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
   const ratioUso = limite > 0 ? saldo / limite : 0;
   const excedeDisponible = disponibleNum !== null && montoNum > disponibleNum;
   const nuevoSaldo = saldo + montoNum;
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      const form = document.getElementById('form-fiado') as HTMLFormElement;
+      if (form) form.requestSubmit();
+    }
+  };
 
   const fechaTexto = useMemo(() => {
     try {
@@ -220,16 +241,24 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
               type="submit"
               form="form-fiado"
               disabled={isSubmitting}
-              className="w-full cursor-pointer rounded-2xl bg-blue-600 py-3.5 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+              className={`w-full cursor-pointer rounded-2xl py-3.5 text-sm font-bold text-white shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 ${
+                modoRafaga
+                  ? 'bg-amber-600 hover:bg-amber-700 focus-visible:ring-amber-500 shadow-amber-600/20'
+                  : 'bg-blue-600 hover:bg-blue-700 focus-visible:ring-blue-500'
+              }`}
             >
-              {isSubmitting ? 'Guardando fiado...' : 'Guardar fiado'}
+              {isSubmitting
+                ? 'Guardando fiado...'
+                : modoRafaga
+                  ? '⚡ Guardar y continuar (Siguiente)'
+                  : 'Guardar fiado'}
             </button>
             <button
               type="button"
               onClick={onVolver}
               className="mt-2 w-full cursor-pointer rounded-2xl px-3 py-2.5 text-xs font-bold text-slate-500 transition hover:bg-slate-50 hover:text-slate-700"
             >
-              Cancelar y volver
+              {modoRafaga && contadorRafaga > 0 ? 'Terminar ráfaga y volver' : 'Cancelar y volver'}
             </button>
             <p className="mt-2 flex items-center justify-center gap-1.5 text-center text-[10px] font-medium text-slate-400">
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -239,7 +268,77 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
         </>
       }
     >
-      <form id="form-fiado" onSubmit={onSubmit} className="space-y-4">
+      <form id="form-fiado" onSubmit={onSubmit} onKeyDown={handleKeyDown} className="space-y-4">
+        {/* Banner Modo Ráfaga (Pasar libreta) */}
+        <section className={`rounded-3xl border transition-all p-4 sm:p-5 ${
+          modoRafaga
+            ? 'border-amber-300 bg-gradient-to-r from-amber-500/10 via-amber-400/5 to-transparent shadow-sm'
+            : 'border-slate-200 bg-white shadow-2xs'
+        }`}>
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-3">
+              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition ${
+                modoRafaga ? 'bg-amber-500 text-white shadow-md shadow-amber-500/20' : 'bg-slate-100 text-slate-500'
+              }`}>
+                <Zap className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-black text-slate-900">Modo Ráfaga (Pasar libreta)</h3>
+                  {modoRafaga && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-[10px] font-black text-amber-900 tracking-wider uppercase">
+                      Activo
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs font-medium text-slate-500">
+                  Guarda y deja el formulario listo para el siguiente fiado sin salir de la pantalla.
+                </p>
+              </div>
+            </div>
+
+            <label className="relative inline-flex items-center cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={!!modoRafaga}
+                onChange={e => onModoRafagaChange?.(e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
+            </label>
+          </div>
+
+          {modoRafaga && (
+            <div className="mt-4 pt-3 border-t border-amber-200/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={!!limpiarClienteAlGuardar}
+                  onChange={e => onLimpiarClienteAlGuardarChange?.(e.target.checked)}
+                  className="rounded border-slate-300 text-amber-600 focus:ring-amber-500 h-4 w-4"
+                />
+                <span>Limpiar cliente tras guardar (para buscar el siguiente del cuaderno)</span>
+              </label>
+
+              {contadorRafaga > 0 ? (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-100/90 border border-amber-300 text-amber-950 font-black text-[11px]">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>{contadorRafaga} fiados pasados</span>
+                  {ultimoFiadoRafaga && (
+                    <span className="text-amber-800 font-normal">
+                      (último: {formatoMoneda(ultimoFiadoRafaga.monto)} a {ultimoFiadoRafaga.clienteNombre})
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <span className="text-[11px] text-amber-800 font-medium italic">
+                  Tip: Presiona <kbd className="px-1.5 py-0.5 bg-white border border-amber-300 rounded text-[10px] font-mono font-bold shadow-2xs">Ctrl + Enter</kbd> para guardar al instante.
+                </span>
+              )}
+            </div>
+          )}
+        </section>
+
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <SectionTitle
@@ -391,14 +490,31 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
           </div>
         </section>
 
-        <div className="xl:hidden">
+        <div className="xl:hidden space-y-2">
           <button
             type="submit"
             disabled={isSubmitting}
-            className="w-full cursor-pointer rounded-2xl bg-blue-600 py-4 text-base font-bold text-white shadow-lg transition hover:bg-blue-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+            className={`w-full cursor-pointer rounded-2xl py-4 text-base font-bold text-white shadow-lg transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 ${
+              modoRafaga
+                ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
+                : 'bg-blue-600 hover:bg-blue-700'
+            }`}
           >
-            {isSubmitting ? 'Guardando Fiado...' : 'Guardar Fiado'}
+            {isSubmitting
+              ? 'Guardando Fiado...'
+              : modoRafaga
+                ? '⚡ Guardar y continuar (Siguiente)'
+                : 'Guardar Fiado'}
           </button>
+          {modoRafaga && (
+            <button
+              type="button"
+              onClick={onVolver}
+              className="w-full cursor-pointer rounded-2xl border border-slate-200 bg-white py-3 text-sm font-bold text-slate-700 shadow-xs"
+            >
+              {contadorRafaga > 0 ? `Terminar ráfaga (${contadorRafaga} guardados)` : 'Salir de ráfaga'}
+            </button>
+          )}
         </div>
       </form>
     </AdminFormShell>

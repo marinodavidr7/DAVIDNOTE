@@ -264,15 +264,22 @@ export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
         limiteActual={editLimitModal.limite}
         onClose={() => setEditLimitModal(prev => ({ ...prev, isOpen: false }))}
         onSave={async nuevo => {
-          await store.actualizarLimiteCliente(editLimitModal.targetId, nuevo, editLimitModal.esCliente);
-          showToast('Límite actualizado', `Nuevo límite: ${formatoMoneda(nuevo)}`, 'success');
-          await refreshAdminDashboard();
-          if (editLimitModal.esCliente && currentClient) {
-            const updated = store.getDashboardAdmin();
-            updated.then(d => {
-              const cli = d.clientes.find(c => c.id === currentClient.id);
-              if (cli) setCurrentClient(cli);
-            });
+          const res = await store.actualizarLimiteCliente(editLimitModal.targetId, nuevo, editLimitModal.esCliente);
+          if (res.success) {
+            showToast('Límite actualizado', `Nuevo límite: ${formatoMoneda(nuevo)}`, 'success');
+            await refreshAdminDashboard();
+            if (selectedClientDetail && selectedClientDetail.id === editLimitModal.targetId) {
+              setSelectedClientDetail((prev: any) => prev ? ({ ...prev, limite: nuevo }) : null);
+            }
+            if (editLimitModal.esCliente && currentClient) {
+              const updated = store.getDashboardAdmin();
+              updated.then(d => {
+                const cli = d.clientes.find(c => c.id === currentClient.id);
+                if (cli) setCurrentClient(cli);
+              });
+            }
+          } else {
+            showToast('Error', res.message || 'No se pudo actualizar el límite', 'error');
           }
         }}
       />

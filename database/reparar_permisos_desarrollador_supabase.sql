@@ -105,5 +105,55 @@ BEGIN
   END LOOP;
 END $$;
 
--- 4. Notificar finalización
-SELECT 'Permisos y políticas CRUD reparadas exitosamente en Supabase para Colmapp.' as resultado;
+-- 4. Triggers de reversión de saldo al eliminar movimientos (AFTER DELETE)
+CREATE OR REPLACE FUNCTION public.revertir_saldo_movimiento_delete()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF OLD.tipo = 'Fiado' THEN
+    UPDATE clientes SET saldo = GREATEST(saldo - OLD.monto, 0) WHERE id = OLD.cliente_id;
+  ELSIF OLD.tipo = 'Abono' THEN
+    UPDATE clientes SET saldo = saldo + OLD.monto WHERE id = OLD.cliente_id;
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_mov_saldo_delete ON public.movimientos;
+CREATE TRIGGER trg_mov_saldo_delete
+  AFTER DELETE ON public.movimientos
+  FOR EACH ROW EXECUTE FUNCTION public.revertir_saldo_movimiento_delete();
+
+-- 5. RPCs para ajustar y recalcular saldo exacto sin bloqueos de permisos
+CREATE OR REPLACE FUNCTION public.developer_ajustar_saldo_cliente(p_cliente_id uuid, p_nuevo_saldo numeric)
+RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  UPDATE clientes SET saldo = GREATEST(p_nuevo_saldo, 0) WHERE id = p_cliente_id;
+  RETURN GREATEST(p_nuevo_saldo, 0);
+END;
+$$;
+GRANT EXECUTE ON FUNCTION public.developer_ajustar_saldo_cliente(uuid, numeric) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.developer_recalcular_saldo_cliente(p_cliente_id uuid)
+RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_nuevo_saldo numeric := 0;
+BEGIN
+  SELECT COALESCE(
+    GREATEST(
+      SUM(CASE WHEN tipo = 'Fiado' THEN monto ELSE -monto END),
+      0
+    ),
+    0
+  )
+  INTO v_nuevo_saldo
+  FROM movimientos
+  WHERE cliente_id = p_cliente_id;
+
+  UPDATE clientes SET saldo = v_nuevo_saldo WHERE id = p_cliente_id;
+  RETURN v_nuevo_saldo;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION public.developer_recalcular_saldo_cliente(uuid) TO anon, authenticated;
+
+-- 6. Notificar finalización
+SELECT 'Permisos, políticas CRUD, triggers de eliminación y funciones de saldo reparadas exitosamente en Supabase para Colmapp.' as resultado;

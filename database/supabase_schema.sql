@@ -89,7 +89,7 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT COALESCE(public.current_user_rol() = 'Admin', false);
+  SELECT COALESCE(public.current_user_rol() IN ('Admin', 'Desarrollador'), false);
 $$;
 
 CREATE OR REPLACE FUNCTION public.is_supervisor()
@@ -99,12 +99,12 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.is_supervisor_or_admin()
 RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT public.current_user_rol() IN ('Admin','Supervisor');
+  SELECT public.current_user_rol() IN ('Admin','Supervisor','Desarrollador');
 $$;
 
 CREATE OR REPLACE FUNCTION public.is_staff()
 RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT public.current_user_rol() IN ('Admin','Supervisor','Cajero');
+  SELECT public.current_user_rol() IN ('Admin','Supervisor','Cajero','Desarrollador');
 $$;
 
 -- ------------------------------------------------------------------------------
@@ -418,6 +418,56 @@ DROP TRIGGER IF EXISTS trg_mov_saldo ON public.movimientos;
 CREATE TRIGGER trg_mov_saldo
   AFTER INSERT ON public.movimientos
   FOR EACH ROW EXECUTE FUNCTION public.aplicar_saldo_movimiento();
+
+-- 12.2b Reversión del saldo del cliente al eliminar movimiento (AFTER DELETE)
+CREATE OR REPLACE FUNCTION public.revertir_saldo_movimiento_delete()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF OLD.tipo = 'Fiado' THEN
+    UPDATE clientes SET saldo = GREATEST(saldo - OLD.monto, 0) WHERE id = OLD.cliente_id;
+  ELSIF OLD.tipo = 'Abono' THEN
+    UPDATE clientes SET saldo = saldo + OLD.monto WHERE id = OLD.cliente_id;
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_mov_saldo_delete ON public.movimientos;
+CREATE TRIGGER trg_mov_saldo_delete
+  AFTER DELETE ON public.movimientos
+  FOR EACH ROW EXECUTE FUNCTION public.revertir_saldo_movimiento_delete();
+
+-- 12.2c Funciones RPC para ajuste y recálculo de saldo por el desarrollador (SECURITY DEFINER)
+CREATE OR REPLACE FUNCTION public.developer_ajustar_saldo_cliente(p_cliente_id uuid, p_nuevo_saldo numeric)
+RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  UPDATE clientes SET saldo = GREATEST(p_nuevo_saldo, 0) WHERE id = p_cliente_id;
+  RETURN GREATEST(p_nuevo_saldo, 0);
+END;
+$$;
+GRANT EXECUTE ON FUNCTION public.developer_ajustar_saldo_cliente(uuid, numeric) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.developer_recalcular_saldo_cliente(p_cliente_id uuid)
+RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_nuevo_saldo numeric := 0;
+BEGIN
+  SELECT COALESCE(
+    GREATEST(
+      SUM(CASE WHEN tipo = 'Fiado' THEN monto ELSE -monto END),
+      0
+    ),
+    0
+  )
+  INTO v_nuevo_saldo
+  FROM movimientos
+  WHERE cliente_id = p_cliente_id;
+
+  UPDATE clientes SET saldo = v_nuevo_saldo WHERE id = p_cliente_id;
+  RETURN v_nuevo_saldo;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION public.developer_recalcular_saldo_cliente(uuid) TO anon, authenticated;
 
 -- 12.3 Aplicación FIFO de abonos a fiados pendientes (AFTER INSERT)
 CREATE OR REPLACE FUNCTION public.aplicar_abono_fifo()

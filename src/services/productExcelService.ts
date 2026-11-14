@@ -24,6 +24,7 @@ export interface ParsedXlsxProduct {
   factor_venta?: number;
   estado?: 'Activo' | 'Inactivo';
   ubicacion?: string;
+  imagen?: string;
   esExistente?: boolean;
 }
 
@@ -61,6 +62,7 @@ export function exportProductsToXlsx(products: ErpProducto[], customFilename?: s
     'Estado': p.estado || 'Activo',
     'Ubicación': p.ubicacion || '',
     'Descripción': p.descripcion || '',
+    'URL de la Imagen': p.imagen || '',
   }));
 
   const ws = XLSX.utils.json_to_sheet(data);
@@ -88,6 +90,7 @@ export function exportProductsToXlsx(products: ErpProducto[], customFilename?: s
     { wch: 10 }, // Estado
     { wch: 15 }, // Ubicación
     { wch: 30 }, // Descripción
+    { wch: 35 }, // URL de la Imagen
   ];
 
   const wb = XLSX.utils.book_new();
@@ -144,6 +147,7 @@ export function downloadProductTemplateXlsx(): string {
       'Estado': 'Activo',
       'Ubicación': 'Pasillo 1 - Estante A',
       'Descripción': 'Saco de 10 libras arroz premiun',
+      'URL de la Imagen': 'https://images.unsplash.com/photo-1586201375761-83865001e31c?w=400',
     },
     {
       'ID': '',
@@ -167,6 +171,7 @@ export function downloadProductTemplateXlsx(): string {
       'Estado': 'Activo',
       'Ubicación': 'Nevera 2',
       'Descripción': 'Caja de 8 unidades de 2 litros',
+      'URL de la Imagen': 'https://images.unsplash.com/photo-1554866585-cd94860890b7?w=400',
     },
     {
       'ID': '',
@@ -190,6 +195,7 @@ export function downloadProductTemplateXlsx(): string {
       'Estado': 'Activo',
       'Ubicación': 'Pasillo 2',
       'Descripción': 'Caja de 24 botellas de 16 onzas',
+      'URL de la Imagen': 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=400',
     },
   ];
 
@@ -216,6 +222,7 @@ export function downloadProductTemplateXlsx(): string {
     { wch: 10 }, // Estado
     { wch: 15 }, // Ubicación
     { wch: 30 }, // Descripción
+    { wch: 35 }, // URL de la Imagen
   ];
 
   const wb = XLSX.utils.book_new();
@@ -232,6 +239,7 @@ export function downloadProductTemplateXlsx(): string {
     { 'Columna': 'Stock Actual', 'Obligatoria': 'Recomendado', 'Descripción': 'Cantidad disponible actualmente en tu inventario.' },
     { 'Columna': 'Stock Mínimo', 'Obligatoria': 'Opcional', 'Descripción': 'Nivel para alerta de stock bajo (por defecto: 5).' },
     { 'Columna': 'Factor de Compra', 'Obligatoria': 'Opcional', 'Descripción': 'Si compras por caja de 32, coloca 32. Al hacer entradas x1 caja sumará 32 unidades.' },
+    { 'Columna': 'URL de la Imagen', 'Obligatoria': 'Opcional', 'Descripción': 'Enlace directo o ruta a la foto del producto (ej: https://.../foto.jpg o /assets/products/arroz.jpg). Se mostrará en el POS.' },
   ];
 
   const wsInstrucciones = XLSX.utils.json_to_sheet(instrucciones);
@@ -331,6 +339,27 @@ export async function parseProductsFromXlsx(
       matchExistente = existingMapByName.get(rawNombre.toLowerCase());
     }
 
+    const rawImagen = String(
+      getValue(row, [
+        'URL de la Imagen',
+        'URL Imagen',
+        'Url Imagen',
+        'Url de la Imagen',
+        'Imagen',
+        'imagen',
+        'Foto',
+        'foto',
+        'Image',
+        'image',
+        'Image URL',
+        'image_url',
+        'Link Imagen',
+        'Enlace Imagen',
+        'URL',
+        'url',
+      ]) || (matchExistente ? matchExistente.imagen : '')
+    ).trim();
+
     const esExistente = Boolean(matchExistente);
     if (esExistente) {
       existentesCount++;
@@ -363,6 +392,7 @@ export async function parseProductsFromXlsx(
       factor_venta: !isNaN(rawFactorVenta) && rawFactorVenta > 0 ? rawFactorVenta : (matchExistente ? matchExistente.factor_venta : 1),
       estado: (String(getValue(row, ['Estado', 'estado']) || '').toLowerCase() === 'inactivo' ? 'Inactivo' : 'Activo'),
       ubicacion: String(getValue(row, ['Ubicación', 'Ubicacion', 'ubicacion']) || (matchExistente ? matchExistente.ubicacion : '')).trim(),
+      imagen: rawImagen || (matchExistente ? matchExistente.imagen : ''),
       esExistente,
     });
   });

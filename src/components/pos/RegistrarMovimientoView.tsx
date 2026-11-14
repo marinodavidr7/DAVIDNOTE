@@ -60,6 +60,8 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
   const [movProveedor, setMovProveedor] = useState<string>('');
   const [movReferencia, setMovReferencia] = useState<string>('FAC-000001');
   const [movNotas, setMovNotas] = useState<string>('');
+  const [esOferta, setEsOferta] = useState<boolean>(false);
+  const [prevCostoNoOferta, setPrevCostoNoOferta] = useState<string>('0.00');
   const [submittingMov, setSubmittingMov] = useState(false);
   const [siguienteLote, setSiguienteLote] = useState<string>(() => inventoryService.getSiguienteCodigoLote());
 
@@ -87,8 +89,10 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
       setModoCantidadEntrada('paquete');
     }
 
-    // Si tiene costo bruto por empaque configurado
-    if (p.costo_bruto && p.costo_bruto > 0) {
+    // Si está marcado como oferta, el costo es 0.00
+    if (esOferta) {
+      setMovCosto('0.00');
+    } else if (p.costo_bruto && p.costo_bruto > 0) {
       setMovCosto(Number(p.costo_bruto).toFixed(2));
       setModoCostoEntrada('por_empaque');
     } else if (p.costo && p.costo > 0) {
@@ -105,7 +109,8 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
       setModoCostoEntrada('por_empaque');
     }
 
-    setMovPrecio(Number(p.precio || 0).toFixed(2));
+    const prNum = Number(p.precio || 0);
+    setMovPrecio((prNum * 100) % 1 === 0 ? prNum.toFixed(2) : String(prNum));
     if (p.proveedor_default) {
       const prov = proveedores.find((pr) => pr.id === p.proveedor_default || pr.nombre === p.proveedor_default);
       if (prov) setMovProveedor(prov.nombre);
@@ -150,16 +155,47 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
     setMovFactorCompra('1');
     setMovPrecio('0.00');
     setMovProveedor('');
-    setMovReferencia('');
+    setMovReferencia('FAC-000001');
     setMovNotas('');
+    setEsOferta(false);
+    setPrevCostoNoOferta('0.00');
     setSiguienteLote(inventoryService.getSiguienteCodigoLote());
+  };
+
+  const handleToggleOferta = () => {
+    const next = !esOferta;
+    setEsOferta(next);
+    if (next) {
+      setPrevCostoNoOferta(movCosto);
+      setMovCosto('0.00');
+      if (!movReferencia || movReferencia === 'FAC-000001') {
+        setMovReferencia('OFERTA');
+      }
+      if (!movNotas) {
+        setMovNotas('🎁 Unidades de oferta / bonificación de proveedor (Costo RD$ 0)');
+      }
+    } else {
+      const restored =
+        prevCostoNoOferta && prevCostoNoOferta !== '0.00'
+          ? prevCostoNoOferta
+          : selectedProd
+          ? Number(selectedProd.costo || 0).toFixed(2)
+          : '0.00';
+      setMovCosto(restored);
+      if (movReferencia === 'OFERTA') {
+        setMovReferencia('FAC-000001');
+      }
+      if (movNotas.includes('Unidades de oferta')) {
+        setMovNotas('');
+      }
+    }
   };
 
   // Cálculos A, B, C, D del impacto en stock, costos y finanzas
   const currentStock = selectedProd ? Number(selectedProd.stock ?? 0) : 0;
   const multiplicadorUnidad = selectedProd ? resolverMultiplicadorUnidad(selectedProd) : 1;
-  const factorNum = Math.max(1, parseFloat(movFactorCompra) || multiplicadorUnidad || 1);
-  const costInput = parseFloat(movCosto) || 0;
+  const factorNum = Math.max(1, parseFloat(String(movFactorCompra).replace(/,/g, '.')) || multiplicadorUnidad || 1);
+  const costInput = parseFloat(String(movCosto).replace(/,/g, '.')) || 0;
 
   // Unidades calculadas según el modo (por presentación/paquete/caja o por unidad suelta)
   // Si la unidad es 32 (caja) y el usuario ingresa 1, se registran 32 unidades
@@ -172,7 +208,10 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
   let costoEmpaqueCalculado = 0;
 
   if (movTipo === 'entrada') {
-    if (modoCostoEntrada === 'por_unidad') {
+    if (esOferta) {
+      costoUnitarioCalculado = 0;
+      costoEmpaqueCalculado = 0;
+    } else if (modoCostoEntrada === 'por_unidad') {
       costoUnitarioCalculado = costInput > 0 ? costInput : Number(selectedProd?.costo || 0);
       costoEmpaqueCalculado = Math.round(costoUnitarioCalculado * factorNum * 100) / 100;
     } else {
@@ -197,7 +236,7 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
 
   // D. Integración Financiera: totalGasto = costoUnitario * unidadesEntrantes
   const totalGastoCalculado = movTipo === 'entrada'
-    ? Math.round(costoUnitarioCalculado * unidadesCalculadas * 100) / 100
+    ? (esOferta ? 0 : Math.round(costoUnitarioCalculado * unidadesCalculadas * 100) / 100)
     : 0;
 
   const handleRegisterMovement = async (e: React.FormEvent) => {
@@ -213,19 +252,23 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
 
     setSubmittingMov(true);
     try {
-      const priceNum = parseFloat(movPrecio) || Number(selectedProd.precio || 0);
+      const priceNum = parseFloat(String(movPrecio).replace(/,/g, '.').trim()) || Number(selectedProd.precio || 0);
 
       if (movTipo === 'entrada') {
+        const costoEntradaEnvio = esOferta ? 0 : (modoCostoEntrada === 'por_empaque' ? costInput : costoEmpaqueCalculado);
+        const refFinal = movReferencia || (esOferta ? 'OFERTA' : undefined);
+        const notasFinal = movNotas || (esOferta ? '🎁 Unidades de oferta / bonificación de proveedor (Costo RD$ 0)' : undefined);
+
         // Enviar parámetros normalizados a inventario (costo total de compra por empaque y factor)
         const resEntrada = await inventoryService.registrarEntrada({
           producto_id: selectedProd.id,
           producto_nombre: selectedProd.nombre,
           cantidad: modoCantidadEntrada === 'paquete' && factorNum > 1 ? movCantidad : (unidadesEntrantes / factorNum),
-          costo: modoCostoEntrada === 'por_empaque' ? costInput : costoEmpaqueCalculado,
+          costo: costoEntradaEnvio,
           factor_compra: factorNum,
-          factura_referencia: movReferencia || undefined,
+          factura_referencia: refFinal,
           proveedor_id: movProveedor ? proveedores.find((pr) => pr.nombre === movProveedor)?.id : undefined,
-          notas: movNotas || undefined,
+          notas: notasFinal,
           stock_actual: currentStock,
           cuenta_nombre: 'Caja General',
           categoria_gasto: 'Compra de Inventario',
@@ -235,10 +278,15 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
         const cantEntranteReal = resEntrada.unidades_entrantes || resEntrada.cantidad || unidadesEntrantes;
 
         // Actualizar producto en inventario y catálogo con el nuevo stock resultante
+        // Si fue una oferta a costo 0, NO sobreescribir a 0 el costo histórico del catálogo de productos:
+        const costoParaCatalogo = esOferta
+          ? (Number(selectedProd.costo) || 0)
+          : resEntrada.costo_unitario;
+
         onUpdateProductStock(
           selectedProd.id,
           resEntrada.stock_nuevo,
-          resEntrada.costo_unitario,
+          costoParaCatalogo,
           priceNum,
           factorNum
         );
@@ -248,11 +296,11 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
           productoId: selectedProd.id,
           tipo: 'entrada',
           cantidad: movCantidad,
-          costoUnitario: resEntrada.costo_unitario,
+          costoUnitario: esOferta ? 0 : resEntrada.costo_unitario,
           precioUnitario: priceNum,
           proveedor: movProveedor,
-          facturaReferencia: movReferencia,
-          notas: movNotas,
+          facturaReferencia: refFinal,
+          notas: notasFinal,
           modoPresentacion: esModoPresentacion,
         });
 
@@ -301,11 +349,19 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
 
         const msjGasto = resEntrada.total_gasto > 0
           ? ` Descontados RD$ ${resEntrada.total_gasto.toFixed(2)} de Caja General.`
-          : '';
+          : (esOferta ? ' (Sin desembolso de dinero).' : '');
+
+        const toastTitulo = esOferta
+          ? '🎁 Bonificación / Oferta Registrada'
+          : `Lote ${resEntrada.lote_codigo} generado`;
+
+        const toastMsj = esOferta
+          ? `Entrada de oferta: +${cantEntranteReal} unds añadidas a costo RD$ 0.00. Stock: ${resEntrada.stock_nuevo}.${msjGasto}`
+          : `Entrada registrada: +${cantEntranteReal} unds a RD$ ${resEntrada.costo_unitario.toFixed(2)}/u. Stock: ${resEntrada.stock_nuevo}.${msjGasto}`;
 
         showToast(
-          `Lote ${resEntrada.lote_codigo} generado`,
-          `Entrada registrada: +${cantEntranteReal} unds a RD$ ${resEntrada.costo_unitario.toFixed(2)}/u. Stock: ${resEntrada.stock_nuevo}.${msjGasto}`,
+          toastTitulo,
+          toastMsj,
           'success'
         );
       } else {
@@ -506,25 +562,25 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                 )}
               </div>
 
-              {/* Ficha del Producto Seleccionado con su Imagen (100% ERP_MDRPOST_TSX) */}
+              {/* Ficha del Producto Seleccionado con su Imagen (Compacta y Elegante) */}
               {selectedProd && (
                 <div
                   style={{
-                    marginTop: 10,
-                    padding: 12,
-                    borderRadius: 12,
+                    marginTop: 8,
+                    padding: '8px 12px',
+                    borderRadius: 10,
                     background: 'rgba(99, 102, 241, 0.08)',
                     border: '1px solid rgba(99, 102, 241, 0.35)',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 14,
+                    gap: 12,
                   }}
                 >
                   <div
                     style={{
-                      width: 64,
-                      height: 64,
-                      borderRadius: 10,
+                      width: 48,
+                      height: 48,
+                      borderRadius: 8,
                       background: '#ffffff',
                       border: '1px solid rgba(255,255,255,0.2)',
                       display: 'flex',
@@ -532,7 +588,7 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                       justifyContent: 'center',
                       overflow: 'hidden',
                       flexShrink: 0,
-                      padding: 4,
+                      padding: 2,
                     }}
                   >
                     {selectedProd.imagen ? (
@@ -542,23 +598,25 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                         style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                       />
                     ) : (
-                      <span style={{ fontSize: '1.8rem' }}>📦</span>
+                      <span style={{ fontSize: '1.4rem' }}>📦</span>
                     )}
                   </div>
 
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 800, fontSize: '0.96rem', color: '#f8fafc', marginBottom: 2 }}>
-                      {selectedProd.nombre}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 800, fontSize: '0.92rem', color: '#f8fafc' }}>
+                        {selectedProd.nombre}
+                      </span>
+                      <small style={{ color: '#94a3b8', fontSize: '0.74rem' }}>
+                        {selectedProd.codigo_barras || `#${selectedProd.id}`}
+                      </small>
                     </div>
-                    <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginBottom: 6 }}>
-                      📷 {selectedProd.codigo_barras || `ID #${selectedProd.id}`}
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
                       <span
                         style={{
-                          fontSize: '0.74rem',
+                          fontSize: '0.72rem',
                           fontWeight: 700,
-                          padding: '2px 8px',
+                          padding: '1px 7px',
                           borderRadius: 999,
                           background: 'rgba(16, 185, 129, 0.15)',
                           color: '#34d399',
@@ -568,9 +626,9 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                       </span>
                       <span
                         style={{
-                          fontSize: '0.74rem',
+                          fontSize: '0.72rem',
                           fontWeight: 700,
-                          padding: '2px 8px',
+                          padding: '1px 7px',
                           borderRadius: 999,
                           background: 'rgba(99, 102, 241, 0.18)',
                           color: '#a5b4fc',
@@ -580,9 +638,9 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                       </span>
                       <span
                         style={{
-                          fontSize: '0.74rem',
+                          fontSize: '0.72rem',
                           fontWeight: 700,
-                          padding: '2px 8px',
+                          padding: '1px 7px',
                           borderRadius: 999,
                           background: 'rgba(245, 158, 11, 0.16)',
                           color: '#fbbf24',
@@ -605,8 +663,8 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                       color: '#f87171',
                       border: '1px solid rgba(239, 68, 68, 0.3)',
                       borderRadius: 8,
-                      width: 30,
-                      height: 30,
+                      width: 28,
+                      height: 28,
                       cursor: 'pointer',
                       fontWeight: 800,
                       flexShrink: 0,
@@ -618,158 +676,231 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
               )}
             </div>
 
-            {/* Cantidad con Selector de Modo (Presentación/Caja vs Unidad) y Stepper */}
-            <div className="form-field-tsx">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <label style={{ margin: 0 }}>
-                  CANTIDAD {factorNum > 1 ? `(${esModoPresentacion ? (selectedProd?.unidad_venta || selectedProd?.unidad_compra || 'CAJAS / PAQUETES').toUpperCase() : 'UNIDADES SUELTAS'})` : ''} *
-                </label>
-                {factorNum > 1 && (
-                  <div style={{ display: 'flex', gap: 4, background: 'rgba(255,255,255,0.06)', borderRadius: 6, padding: 2 }}>
-                    <button
-                      type="button"
-                      onClick={() => setModoCantidadEntrada('paquete')}
-                      style={{
-                        padding: '2px 8px',
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                        borderRadius: 4,
-                        border: 'none',
-                        cursor: 'pointer',
-                        background: modoCantidadEntrada === 'paquete' ? '#6366f1' : 'transparent',
-                        color: '#fff',
-                      }}
-                    >
-                      📦 Por {selectedProd?.unidad_venta || selectedProd?.unidad_compra || 'Caja'} ({factorNum} unds)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setModoCantidadEntrada('unidad')}
-                      style={{
-                        padding: '2px 8px',
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                        borderRadius: 4,
-                        border: 'none',
-                        cursor: 'pointer',
-                        background: modoCantidadEntrada === 'unidad' ? '#6366f1' : 'transparent',
-                        color: '#fff',
-                      }}
-                    >
-                      낱 Por Unidad
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div
-                className="qty-stepper-tsx"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '3px 6px',
-                  height: '44px',
-                  borderRadius: '10px',
-                  background: 'var(--surface2, #0f172a)',
-                  border: '1px solid var(--border, rgba(255, 255, 255, 0.12))',
-                }}
-              >
-                <button
-                  type="button"
-                  style={{
-                    width: '38px',
-                    height: '36px',
-                    fontSize: '1.35rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    borderRadius: '8px',
-                    background: 'rgba(255, 255, 255, 0.06)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    color: '#fff',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transition: 'all 0.15s ease',
-                  }}
-                  onClick={() => setMovCantidad((c) => Math.max(1, Number(c) - 1))}
-                  title="Disminuir cantidad"
-                >
-                  −
-                </button>
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, flex: 1, minWidth: 0, padding: '0 8px' }}>
-                  <input
-                    type="number"
-                    min="0.01"
-                    step="any"
-                    value={movCantidad}
-                    style={{
-                      textAlign: 'center',
-                      fontWeight: 800,
-                      fontSize: '1.2rem',
-                      width: '140px',
-                      height: '34px',
-                      borderRadius: '8px',
-                      background: 'rgba(255, 255, 255, 0.08)',
-                      border: '1px solid rgba(99, 102, 241, 0.45)',
-                      color: '#ffffff',
-                      boxSizing: 'border-box',
-                      padding: '2px 8px',
-                      outline: 'none',
-                    }}
-                    onChange={(e) => setMovCantidad(Math.max(0, parseFloat(e.target.value) || 0))}
-                  />
-
+            {/* Fila 1: Cantidad + Casilla de Oferta / Bonificación (en 2 columnas) */}
+            <div className="two-col-fields-tsx" style={{ alignItems: 'flex-start' }}>
+              {/* Cantidad con Selector de Modo y Stepper */}
+              <div className="form-field-tsx" style={{ margin: 0 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <label style={{ margin: 0, fontSize: '0.78rem' }}>
+                    CANTIDAD {factorNum > 1 ? `(${esModoPresentacion ? (selectedProd?.unidad_venta || selectedProd?.unidad_compra || 'CAJAS').toUpperCase() : 'UDS'})` : ''} *
+                  </label>
                   {factorNum > 1 && (
-                    <span
-                      style={{
-                        fontSize: '0.82rem',
-                        color: '#c7d2fe',
-                        background: 'rgba(99, 102, 241, 0.18)',
-                        border: '1px solid rgba(99, 102, 241, 0.3)',
-                        padding: '4px 10px',
-                        borderRadius: '6px',
-                        fontWeight: 700,
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {esModoPresentacion
-                        ? `${selectedProd?.unidad_venta || selectedProd?.unidad_compra || 'Caja'}(s) (${unidadesCalculadas.toFixed(0)} unds)`
-                        : `${unidadesCalculadas.toFixed(0)} unds`}
-                    </span>
+                    <div style={{ display: 'flex', gap: 3, background: 'rgba(255,255,255,0.06)', borderRadius: 5, padding: 2 }}>
+                      <button
+                        type="button"
+                        onClick={() => setModoCantidadEntrada('paquete')}
+                        style={{
+                          padding: '2px 6px',
+                          fontSize: '0.68rem',
+                          fontWeight: 700,
+                          borderRadius: 3,
+                          border: 'none',
+                          cursor: 'pointer',
+                          background: modoCantidadEntrada === 'paquete' ? '#6366f1' : 'transparent',
+                          color: '#fff',
+                        }}
+                      >
+                        📦 Por {selectedProd?.unidad_venta || selectedProd?.unidad_compra || 'Caja'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setModoCantidadEntrada('unidad')}
+                        style={{
+                          padding: '2px 6px',
+                          fontSize: '0.68rem',
+                          fontWeight: 700,
+                          borderRadius: 3,
+                          border: 'none',
+                          cursor: 'pointer',
+                          background: modoCantidadEntrada === 'unidad' ? '#6366f1' : 'transparent',
+                          color: '#fff',
+                        }}
+                      >
+                        낱 Por Und
+                      </button>
+                    </div>
                   )}
                 </div>
 
-                <button
-                  type="button"
+                <div
+                  className="qty-stepper-tsx"
                   style={{
-                    width: '38px',
-                    height: '36px',
-                    fontSize: '1.35rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    borderRadius: '8px',
-                    background: 'rgba(255, 255, 255, 0.06)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    color: '#fff',
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    transition: 'all 0.15s ease',
+                    justifyContent: 'space-between',
+                    padding: '2px 6px',
+                    height: '44px',
+                    borderRadius: '10px',
+                    background: 'var(--surface2, #0f172a)',
+                    border: '1px solid var(--border, rgba(255, 255, 255, 0.12))',
+                    boxSizing: 'border-box',
                   }}
-                  onClick={() => setMovCantidad((c) => Number(c) + 1)}
-                  title="Aumentar cantidad"
                 >
-                  +
-                </button>
+                  <button
+                    type="button"
+                    style={{
+                      width: '36px',
+                      height: '34px',
+                      fontSize: '1.3rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      borderRadius: '8px',
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      border: '1px solid rgba(255, 255, 255, 0.08)',
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                    onClick={() => setMovCantidad((c) => Math.max(1, Number(c) - 1))}
+                    title="Disminuir cantidad"
+                  >
+                    −
+                  </button>
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, flex: 1, minWidth: 0, padding: '0 4px' }}>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="any"
+                      value={movCantidad}
+                      style={{
+                        textAlign: 'center',
+                        fontWeight: 800,
+                        fontSize: '1.18rem',
+                        width: '100px',
+                        height: '34px',
+                        borderRadius: '8px',
+                        background: 'rgba(255, 255, 255, 0.08)',
+                        border: '1px solid rgba(99, 102, 241, 0.45)',
+                        color: '#ffffff',
+                        boxSizing: 'border-box',
+                        padding: '2px 6px',
+                        outline: 'none',
+                      }}
+                      onChange={(e) => setMovCantidad(Math.max(0, parseFloat(e.target.value) || 0))}
+                    />
+
+                    {factorNum > 1 && (
+                      <span
+                        style={{
+                          fontSize: '0.74rem',
+                          color: '#c7d2fe',
+                          background: 'rgba(99, 102, 241, 0.18)',
+                          border: '1px solid rgba(99, 102, 241, 0.3)',
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                          fontWeight: 700,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {unidadesCalculadas.toFixed(0)} unds
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    style={{
+                      width: '36px',
+                      height: '34px',
+                      fontSize: '1.3rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      borderRadius: '8px',
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      border: '1px solid rgba(255, 255, 255, 0.08)',
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                    onClick={() => setMovCantidad((c) => Number(c) + 1)}
+                    title="Aumentar cantidad"
+                  >
+                    +
+                  </button>
+                </div>
               </div>
+
+              {/* Casilla de Oferta / Bonificación (Costo RD$ 0.00) emparejada */}
+              {movTipo === 'entrada' ? (
+                <div className="form-field-tsx" style={{ margin: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <label style={{ margin: 0, fontSize: '0.78rem', color: esOferta ? '#34d399' : '#94a3b8' }}>
+                      BONIFICACIÓN / OFERTA
+                    </label>
+                    {esOferta && (
+                      <span style={{ fontSize: '0.72rem', color: '#34d399', fontWeight: 800 }}>Costo RD$ 0.00</span>
+                    )}
+                  </div>
+                  <div
+                    style={{
+                      backgroundColor: esOferta ? 'rgba(16, 185, 129, 0.14)' : 'rgba(255, 255, 255, 0.04)',
+                      border: esOferta ? '1.5px solid #10b981' : '1px solid rgba(255, 255, 255, 0.12)',
+                      borderRadius: 10,
+                      padding: '0 12px',
+                      height: '44px',
+                      boxSizing: 'border-box',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      cursor: 'pointer',
+                      transition: 'all 0.18s ease',
+                      userSelect: 'none',
+                    }}
+                    onClick={handleToggleOferta}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <span style={{ fontSize: 20, flexShrink: 0 }}>🎁</span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: esOferta ? '#34d399' : '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          Entrada de Oferta
+                        </div>
+                        <div style={{ fontSize: '0.7rem', color: esOferta ? '#a7f3d0' : '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {esOferta ? 'Sin gasto de caja' : 'Unidades de regalo'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        width: 44,
+                        height: 24,
+                        borderRadius: 12,
+                        backgroundColor: esOferta ? '#10b981' : '#334155',
+                        position: 'relative',
+                        transition: 'background-color 0.2s ease',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: 18,
+                          height: 18,
+                          borderRadius: '50%',
+                          backgroundColor: '#ffffff',
+                          position: 'absolute',
+                          top: 3,
+                          left: esOferta ? 23 : 3,
+                          transition: 'left 0.2s ease',
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="form-field-tsx" style={{ margin: 0 }} />
+              )}
             </div>
 
-            {/* Costo y Factor de Empaque en caso de entrada */}
+            {/* Fila 2: Modalidad de Costo + Factor Empaque (en 2 columnas) */}
             {movTipo === 'entrada' ? (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, marginBottom: 4 }}>
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, marginBottom: 4 }}>
                   <span style={{ fontSize: '0.74rem', color: '#94a3b8', fontWeight: 700 }}>
                     MODALIDAD DE COSTO:
                   </span>
@@ -780,7 +911,7 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                         onClick={() => setModoCostoEntrada('por_empaque')}
                         style={{
                           padding: '2px 8px',
-                          fontSize: '0.72rem',
+                          fontSize: '0.7rem',
                           fontWeight: 700,
                           borderRadius: 4,
                           border: 'none',
@@ -796,7 +927,7 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                         onClick={() => setModoCostoEntrada('por_unidad')}
                         style={{
                           padding: '2px 8px',
-                          fontSize: '0.72rem',
+                          fontSize: '0.7rem',
                           fontWeight: 700,
                           borderRadius: 4,
                           border: 'none',
@@ -805,7 +936,7 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                           color: '#fff',
                         }}
                       >
-                        Por Unidad individual
+                        Por Unidad
                       </button>
                     </div>
                   )}
@@ -821,9 +952,26 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                     <input
                       type="number"
                       step="0.01"
-                      value={movCosto}
+                      disabled={esOferta}
+                      value={esOferta ? '0.00' : movCosto}
+                      style={
+                        esOferta
+                          ? {
+                              backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                              color: '#34d399',
+                              fontWeight: 800,
+                              borderColor: '#10b981',
+                              cursor: 'not-allowed',
+                            }
+                          : {}
+                      }
                       onChange={(e) => setMovCosto(e.target.value)}
                     />
+                    {esOferta && (
+                      <small style={{ color: '#34d399', fontWeight: 700, display: 'block', marginTop: 2 }}>
+                        🎁 Costo RD$ 0.00 (Entrada de oferta/bonificación)
+                      </small>
+                    )}
                   </div>
                   <div className="form-field-tsx">
                     <label>FACTOR EMPAQUE (UDS / CAJA) *</label>
@@ -836,73 +984,95 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                     />
                   </div>
                 </div>
-              </>
+              </div>
             ) : (
-              <>
-                <div className="two-col-fields-tsx">
-                  <div className="form-field-tsx">
-                    <label>COSTO UNITARIO ($)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={movCosto}
-                      onChange={(e) => setMovCosto(e.target.value)}
-                    />
-                  </div>
-                  <div className="form-field-tsx">
-                    <label>PRECIO UNITARIO ($)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={movPrecio}
-                      onChange={(e) => setMovPrecio(e.target.value)}
-                    />
-                  </div>
+              <div className="two-col-fields-tsx">
+                <div className="form-field-tsx">
+                  <label>COSTO UNITARIO ($)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={movCosto}
+                    onChange={(e) => setMovCosto(e.target.value.replace(/[^0-9.,]/g, ''))}
+                  />
                 </div>
-              </>
-            )}
-
-            {/* Proveedor si es entrada */}
-            {movTipo === 'entrada' && (
-              <div className="form-field-tsx">
-                <label>PROVEEDOR</label>
-                <select value={movProveedor} onChange={(e) => setMovProveedor(e.target.value)}>
-                  <option value="">Seleccione proveedor...</option>
-                  {proveedores.map((pr) => (
-                    <option key={pr.id} value={pr.nombre}>
-                      {pr.nombre}
-                    </option>
-                  ))}
-                </select>
+                <div className="form-field-tsx">
+                  <label>PRECIO UNITARIO ($)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={movPrecio}
+                    onChange={(e) => setMovPrecio(e.target.value.replace(/[^0-9.,]/g, ''))}
+                  />
+                </div>
               </div>
             )}
 
-            {/* Factura / Referencia */}
-            <div className="form-field-tsx">
-              <label>FACTURA / REFERENCIA</label>
-              <input
-                type="text"
-                placeholder="FAC-000000"
-                value={movReferencia}
-                onChange={(e) => setMovReferencia(e.target.value)}
-              />
+            {/* Fila 3: Proveedor y Factura / Referencia (en 2 columnas) */}
+            <div className="two-col-fields-tsx">
+              {movTipo === 'entrada' ? (
+                <div className="form-field-tsx">
+                  <label>PROVEEDOR</label>
+                  <select value={movProveedor} onChange={(e) => setMovProveedor(e.target.value)}>
+                    <option value="">Seleccione proveedor...</option>
+                    {proveedores.map((pr) => (
+                      <option key={pr.id} value={pr.nombre}>
+                        {pr.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="form-field-tsx">
+                  <label>DESTINO / MOTIVO</label>
+                  <input
+                    type="text"
+                    placeholder="Motivo del movimiento..."
+                    value={movNotas}
+                    onChange={(e) => setMovNotas(e.target.value)}
+                  />
+                </div>
+              )}
+
+              <div className="form-field-tsx">
+                <label>FACTURA / REFERENCIA</label>
+                <input
+                  type="text"
+                  placeholder="FAC-000000"
+                  value={movReferencia}
+                  onChange={(e) => setMovReferencia(e.target.value)}
+                />
+              </div>
             </div>
 
-            {/* Notas opcionales */}
+            {/* Fila 4: Notas opcionales */}
             <div className="form-field-tsx">
               <label>NOTAS (OPCIONAL)</label>
               <input
                 type="text"
-                placeholder="Notas adicionales"
+                placeholder="Notas adicionales (opcional)..."
                 value={movNotas}
                 onChange={(e) => setMovNotas(e.target.value)}
               />
             </div>
 
-            {/* Botones de acción */}
-            <div className="entry-actions-tsx">
-              <button type="submit" className="btn-primary-tsx full-width" disabled={submittingMov}>
-                {submittingMov ? 'Registrando...' : '✓ Registrar movimiento'}
+            {/* Fila 5: Botones de acción */}
+            <div className="entry-actions-tsx" style={{ marginTop: 6 }}>
+              <button
+                type="submit"
+                className="btn-primary-tsx full-width"
+                disabled={submittingMov}
+                style={{
+                  background: esOferta
+                    ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
+                    : undefined,
+                }}
+              >
+                {submittingMov
+                  ? 'Registrando...'
+                  : esOferta
+                  ? '🎁 Registrar Entrada de Oferta (RD$ 0.00)'
+                  : '✓ Registrar movimiento'}
               </button>
               <button
                 type="button"
@@ -931,8 +1101,8 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                 >
                   <div
                     style={{
-                      width: 72,
-                      height: 72,
+                      width: 64,
+                      height: 64,
                       borderRadius: 10,
                       background: '#ffffff',
                       border: '1px solid rgba(255,255,255,0.18)',
@@ -951,7 +1121,7 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                         style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                       />
                     ) : (
-                      <span style={{ fontSize: '2rem' }}>📦</span>
+                      <span style={{ fontSize: '1.8rem' }}>📦</span>
                     )}
                   </div>
                   <div>
@@ -997,13 +1167,29 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                       </strong>
                     </div>
 
-                    {totalGastoCalculado > 0 && (
-                      <div className="summary-row">
-                        <span>Desembolso Caja General:</span>
-                        <strong style={{ color: '#f87171' }}>
-                          RD$ {totalGastoCalculado.toFixed(2)}
-                        </strong>
+                    {esOferta ? (
+                      <div
+                        className="summary-row"
+                        style={{
+                          backgroundColor: 'rgba(16, 185, 129, 0.15)',
+                          padding: '6px 10px',
+                          borderRadius: 8,
+                          margin: '4px 0',
+                          border: '1px solid rgba(16, 185, 129, 0.3)',
+                        }}
+                      >
+                        <span style={{ color: '#34d399', fontWeight: 700 }}>🎁 Bonificación:</span>
+                        <strong style={{ color: '#34d399' }}>Costo RD$ 0.00 (Sin gasto de caja)</strong>
                       </div>
+                    ) : (
+                      totalGastoCalculado > 0 && (
+                        <div className="summary-row">
+                          <span>Desembolso Caja General:</span>
+                          <strong style={{ color: '#f87171' }}>
+                            RD$ {totalGastoCalculado.toFixed(2)}
+                          </strong>
+                        </div>
+                      )
                     )}
                   </>
                 )}
@@ -1011,8 +1197,54 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                 <div className="summary-row">
                   <span>Importe total:</span>
                   <strong style={{ color: '#a78bfa', fontSize: '1.05rem' }}>
-                    RD$ {(movTipo === 'entrada' ? totalGastoCalculado : ((parseFloat(movCosto) || parseFloat(movPrecio) || 0) * movCantidad)).toFixed(2)}
+                    RD$ {(movTipo === 'entrada' ? totalGastoCalculado : (((parseFloat(String(movCosto).replace(/,/g, '.'))) || (parseFloat(String(movPrecio).replace(/,/g, '.'))) || 0) * movCantidad)).toFixed(2)}
                   </strong>
+                </div>
+
+                {/* Botón de acción directa dentro del Resumen en PC */}
+                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                  <button
+                    type="button"
+                    className="btn-primary-tsx full-width"
+                    disabled={submittingMov}
+                    onClick={() => {
+                      const form = document.querySelector('.entry-form-card-tsx') as HTMLFormElement;
+                      if (form) form.requestSubmit();
+                    }}
+                    style={{
+                      padding: '12px 18px',
+                      fontSize: '0.94rem',
+                      fontWeight: 800,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 8,
+                      background: esOferta
+                        ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
+                        : 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
+                      boxShadow: esOferta
+                        ? '0 4px 14px rgba(16, 185, 129, 0.35)'
+                        : '0 4px 14px rgba(99, 102, 241, 0.35)',
+                      borderRadius: 10,
+                    }}
+                  >
+                    <span>{submittingMov ? '⏳' : esOferta ? '🎁' : '✓'}</span>
+                    <span>
+                      {submittingMov
+                        ? 'Registrando...'
+                        : esOferta
+                        ? 'Confirmar Entrada de Oferta (RD$ 0.00)'
+                        : `Confirmar Entrada (${movCantidad} und${movCantidad > 1 ? 's' : ''})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary-tsx full-width"
+                    onClick={handleClear}
+                    style={{ marginTop: 8, padding: '7px 12px', fontSize: '0.8rem' }}
+                  >
+                    Limpiar Formulario
+                  </button>
                 </div>
               </div>
             ) : (

@@ -414,11 +414,33 @@ export default function App() {
   const [adminHistorialFiltro, setAdminHistorialFiltro] = useState<'todos' | 'Fiado' | 'Abono'>('todos');
   const [adminDateRange, setAdminDateRange] = useState<DateRange>({ startDate: '', endDate: '' });
   const [selectedClientDetail, setSelectedClientDetail] = useState<ClienteCalculado | null>(null);
+  const selectedClientDetailRef = React.useRef<ClienteCalculado | null>(null);
+  selectedClientDetailRef.current = selectedClientDetail;
   const [selectedClientHistory, setSelectedClientHistory] = useState<Movimiento[]>([]);
   const [selectedClientDateFiltro, setSelectedClientDateFiltro] = useState<string>('');
   const [selectedClientMesFiltro, setSelectedClientMesFiltro] = useState<string>('');
   const [selectedClientEstadoFiltro, setSelectedClientEstadoFiltro] = useState<'pendientes' | 'todos'>('pendientes');
+  const [adminFormOriginView, setAdminFormOriginView] = useState<AppView | null>(null);
   const [isClockSkewed, setIsClockSkewed] = useState(() => timeSyncService.isClockSkewed());
+
+  // Regresa a detalle de cliente si el formulario se abrió desde allí, o al dashboard general
+  const handleVolverDeFormulario = () => {
+    vibrate(10);
+    setContadorRafagaFiado(0);
+    setUltimoFiadoRafaga(null);
+    if (adminFormOriginView === 'admin-detalle-cliente' && selectedClientDetail) {
+      setAdminFormOriginView(null);
+      setCurrentView('admin-detalle-cliente');
+      return;
+    }
+    if (selectedClientDetail && currentView !== 'admin-dashboard') {
+      setAdminFormOriginView(null);
+      setCurrentView('admin-detalle-cliente');
+      return;
+    }
+    setAdminFormOriginView(null);
+    setCurrentView('admin-dashboard');
+  };
 
   useEffect(() => {
     const unsub = timeSyncService.subscribe(() => {
@@ -428,8 +450,9 @@ export default function App() {
   }, []);
 
   const totalPendientesClientDetail = useMemo(() => {
+    if (selectedClientDetail && selectedClientDetail.saldo <= 0) return 0;
     return selectedClientHistory.filter(m => m.tipo === 'Fiado' && !m.pagado).length;
-  }, [selectedClientHistory]);
+  }, [selectedClientHistory, selectedClientDetail?.saldo]);
 
   const mesesDisponiblesMovimientos = useMemo(() => {
     const set = new Set<string>();
@@ -544,7 +567,10 @@ export default function App() {
         setDatosColmado(store.getDatosColmado());
         if (!store.isDemoSession()) {
           startSupabaseRealtime(() => {
-            void store.loadDataFromSupabase();
+            void (async () => {
+              await store.loadDataFromSupabase();
+              await refreshAdminDashboard();
+            })();
           });
         }
       } else if (authRes === null) {
@@ -732,6 +758,10 @@ export default function App() {
   const [formFiadoAutorizado, setFormFiadoAutorizado] = useState('');
   const [formFiadoMonto, setFormFiadoMonto] = useState('');
   const [formFiadoObs, setFormFiadoObs] = useState('');
+  const [modoRafagaFiado, setModoRafagaFiado] = useState(false);
+  const [contadorRafagaFiado, setContadorRafagaFiado] = useState(0);
+  const [ultimoFiadoRafaga, setUltimoFiadoRafaga] = useState<{ clienteNombre: string; monto: number } | null>(null);
+  const [limpiarClienteAlGuardar, setLimpiarClienteAlGuardar] = useState(false);
   const [posInitialClienteId, setPosInitialClienteId] = useState<number | null>(null);
   const [formAbonoCliente, setFormAbonoCliente] = useState('');
   const [formAbonoMonto, setFormAbonoMonto] = useState('');
@@ -1057,8 +1087,11 @@ export default function App() {
       }
 
       // If viewing detail, update that client
-      if (selectedClientDetail) {
-        const updated = data.clientes.find(c => Number(c.id) === Number(selectedClientDetail.id));
+      const currentDetail = selectedClientDetailRef.current;
+      if (currentDetail) {
+        const updated = data.clientes.find(
+          c => Number(c.id) === Number(currentDetail.id) || (c.uuid && currentDetail.uuid && c.uuid === currentDetail.uuid)
+        );
         if (updated) {
           setSelectedClientDetail(updated);
           setSelectedClientHistory(allMovs.filter(m => Number(m.idCliente) === Number(updated.id)));
@@ -1247,7 +1280,10 @@ export default function App() {
             showToast('Sin sincronización', 'No se pudieron descargar los datos de Supabase. Se muestran los locales.', 'error');
           }
           startSupabaseRealtime(() => {
-            void store.loadDataFromSupabase();
+            void (async () => {
+              await store.loadDataFromSupabase();
+              await refreshAdminDashboard();
+            })();
           });
         }
         await refreshAdminDashboard();
@@ -1733,15 +1769,34 @@ export default function App() {
         setFormFiadoMonto('');
         setFormFiadoObs('');
         await refreshAdminDashboard();
-        if (selectedClientDetail) {
-          const freshMovs = store.getHistorialAdmin();
-          setSelectedClientHistory(freshMovs.filter(m => m.idCliente === idC));
-          const freshData = await store.getDashboardAdmin();
-          const freshClient = freshData.clientes.find(c => c.id === idC);
-          if (freshClient) setSelectedClientDetail(freshClient);
-          setCurrentView('admin-detalle-cliente');
+
+        if (modoRafagaFiado) {
+          setContadorRafagaFiado(prev => prev + 1);
+          setUltimoFiadoRafaga({
+            clienteNombre: clientObj?.nombre || 'Cliente',
+            monto
+          });
+          if (limpiarClienteAlGuardar) {
+            setFormFiadoCliente('');
+            setFormFiadoAutorizado('');
+          }
+          showToast(
+            '⚡ Fiado guardado (Ráfaga)',
+            `${formatoMoneda(res.total || monto)} a ${clientObj?.nombre || 'Cliente'}. Listo para el siguiente.`,
+            'success'
+          );
         } else {
-          setCurrentView('admin-dashboard');
+          showToast('Fiado registrado', `Monto: ${formatoMoneda(res.total || monto)}`, 'success');
+          if (selectedClientDetail) {
+            const freshMovs = store.getHistorialAdmin();
+            setSelectedClientHistory(freshMovs.filter(m => m.idCliente === idC));
+            const freshData = await store.getDashboardAdmin();
+            const freshClient = freshData.clientes.find(c => c.id === idC);
+            if (freshClient) setSelectedClientDetail(freshClient);
+            setCurrentView('admin-detalle-cliente');
+          } else {
+            setCurrentView('admin-dashboard');
+          }
         }
       } else if (res.limiteSuperado) {
         // Alerta Push al administrador: intento que superaría el límite de crédito
@@ -2546,7 +2601,13 @@ export default function App() {
                   vistaTablaMovimientos={vistaTablaMovimientos}
                   setVistaTablaMovimientos={setVistaTablaMovimientos}
                   diaHoyNumero={diaHoyNumero}
-                  onVolver={() => setCurrentView('admin-dashboard')}
+                  onVolver={() => {
+                    vibrate(10);
+                    setSelectedClientDetail(null);
+                    setSelectedClientHistory([]);
+                    setAdminFormOriginView(null);
+                    setCurrentView('admin-dashboard');
+                  }}
                   onOpenDevMovementModal={(clienteId) => {
                     vibrate(10);
                     setDevMovementModal({
@@ -2635,17 +2696,20 @@ export default function App() {
                   onIrAFiado={(clienteId) => {
                     vibrate(15);
                     handleFiadoClienteChange(String(clienteId));
+                    setAdminFormOriginView('admin-detalle-cliente');
                     setCurrentView('admin-fiado');
                   }}
                   onIrAAbono={(clienteId) => {
                     vibrate(15);
                     setFormAbonoCliente(String(clienteId));
+                    setAdminFormOriginView('admin-detalle-cliente');
                     setCurrentView('admin-abono');
                   }}
                   onIrAPosConCliente={(clienteId) => {
                     vibrate(15);
                     setPosInitialModule('pos');
                     setPosInitialClienteId(clienteId);
+                    setAdminFormOriginView('admin-detalle-cliente');
                     setCurrentView('admin-pos');
                   }}
                   showToast={showToast}
@@ -2671,7 +2735,13 @@ export default function App() {
             onObservacionesChange={setFormFiadoObs}
             onSubmit={handleGuardarFiado}
             isSubmitting={isSubmitting}
-            onVolver={() => setCurrentView('admin-dashboard')}
+            onVolver={handleVolverDeFormulario}
+            modoRafaga={modoRafagaFiado}
+            onModoRafagaChange={setModoRafagaFiado}
+            contadorRafaga={contadorRafagaFiado}
+            ultimoFiadoRafaga={ultimoFiadoRafaga}
+            limpiarClienteAlGuardar={limpiarClienteAlGuardar}
+            onLimpiarClienteAlGuardarChange={setLimpiarClienteAlGuardar}
           />
         )}
 
@@ -2701,7 +2771,7 @@ export default function App() {
             onObservacionesChange={setFormAbonoObs}
             onSubmit={handleGuardarAbono}
             isSubmitting={isSubmitting}
-            onVolver={() => setCurrentView('admin-dashboard')}
+            onVolver={handleVolverDeFormulario}
           />
         )}
 
@@ -2713,7 +2783,7 @@ export default function App() {
             clientes={adminClientes}
             clienteSeleccionado={formFiadoCliente}
             onClienteSeleccionado={setFormFiadoCliente}
-            onVolver={() => setCurrentView('admin-dashboard')}
+            onVolver={handleVolverDeFormulario}
             onContinuar={() => {
               if (!formFiadoCliente) {
                 showToast('Selecciona un cliente', '', 'warning');
@@ -2808,12 +2878,15 @@ export default function App() {
                 vibrate(10);
                 setPosInitialModule('pos');
                 setPosInitialClienteId(null);
-                setCurrentView('admin-dashboard');
+                handleVolverDeFormulario();
               }}
               vibrate={vibrate}
               showToast={showToast}
               onVentaCompletada={() => {
                 refreshAdminDashboard();
+                if (selectedClientDetail) {
+                  setCurrentView('admin-detalle-cliente');
+                }
               }}
             />
           </div>

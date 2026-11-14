@@ -20,6 +20,7 @@ import {
   calcularUltimoPagoEsperado,
   getUltimoAbonoCliente,
   formatearFechaHora,
+  formatoMoneda,
   parseDiasPago,
   obtenerComponentesFechaRD,
   obtenerFechaLocalIso,
@@ -167,7 +168,7 @@ function getInitialDemoClientes(): Cliente[] {
       diasPago: '15,30',
       codigoQR: 'QR-101-8090000000',
       nfcUid: 'NFC-0101',
-      numeroCuenta: 'CU-27001-161001'
+      numeroCuenta: 'CU-DEMO-161001'
     },
     {
       id: 102,
@@ -180,7 +181,7 @@ function getInitialDemoClientes(): Cliente[] {
       diasPago: '15,30',
       codigoQR: 'QR-102-8090000001',
       nfcUid: 'NFC-0102',
-      numeroCuenta: 'CU-27001-161002'
+      numeroCuenta: 'CU-DEMO-161002'
     },
     {
       id: 103,
@@ -193,7 +194,7 @@ function getInitialDemoClientes(): Cliente[] {
       diasPago: '15,30',
       codigoQR: 'QR-103-8090000002',
       nfcUid: 'NFC-0103',
-      numeroCuenta: 'CU-27001-161003'
+      numeroCuenta: 'CU-DEMO-161003'
     },
     {
       id: 104,
@@ -206,7 +207,7 @@ function getInitialDemoClientes(): Cliente[] {
       diasPago: '15,30',
       codigoQR: 'QR-104-8090000003',
       nfcUid: 'NFC-0104',
-      numeroCuenta: 'CU-27001-161004'
+      numeroCuenta: 'CU-DEMO-161004'
     }
   ];
 }
@@ -485,11 +486,33 @@ class StoreService {
   private deletedClientPhones: string[] = [...DEFAULT_DELETED_CLIENT_PHONES];
   private deletedClientAccounts: string[] = [];
 
+  public isEnforcedDemo(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      const host = (window.location.hostname || '').toLowerCase();
+      // Subdominio exacto solicitado por el usuario: colmappdemo.cloud.run
+      if (
+        host === 'colmappdemo.cloud.run' ||
+        host.startsWith('colmappdemo.') ||
+        host.includes('colmappdemo')
+      ) {
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
   public isDemoSession(): boolean {
+    if (this.isEnforcedDemo()) return true;
     return this.demoMode;
   }
 
   public setDemoSession(isDemo: boolean) {
+    if (this.isEnforcedDemo()) {
+      // Bloqueo estricto: en el subdominio demo está PROHIBIDO desactivar la demo
+      this.demoMode = true;
+      return;
+    }
     this.demoMode = isDemo;
     try {
       localStorage.setItem(STORAGE_KEY_PREFIX + 'is_demo_session', isDemo ? 'true' : 'false');
@@ -497,10 +520,15 @@ class StoreService {
   }
 
   public isDeveloperSession(): boolean {
+    if (this.isEnforcedDemo()) return false;
     return this.developerMode;
   }
 
   public setDeveloperSession(isDev: boolean) {
+    if (this.isEnforcedDemo()) {
+      this.developerMode = false;
+      return;
+    }
     this.developerMode = isDev;
     try {
       localStorage.setItem(STORAGE_KEY_PREFIX + 'is_dev_session', isDev ? 'true' : 'false');
@@ -624,18 +652,21 @@ class StoreService {
         !(normalizarComparacion(localAut.parentesco) === 'titular' && clientesConTitularRemoto.has(Number(localAut.idCliente)))
     );
 
-    this.realAutorizados = [...autorizadosRemotosLimpios, ...localesPendientes];
-
-    // Preservar movimientos locales creados offline que aún no han sido confirmados en Supabase
-    const remoteMovUuids = new Set(movimientos.map(m => m.uuid).filter(Boolean));
+    // Solo preservar movimientos creados offline (sin UUID remoto) que aún no han sido sincronizados con Supabase.
+    // Si un movimiento ya tenía UUID y ya no viene en Supabase, significa que fue eliminado y no debe resucitar.
     const remoteMovKeys = new Set(movimientos.map(m => `${m.idCliente}|${m.monto}|${m.fechaHora}`));
     const localesPendientesMov = this.realMovimientos.filter(lm => {
-      if (lm.uuid && remoteMovUuids.has(lm.uuid)) return false;
+      if (lm.uuid) return false;
       if (remoteMovKeys.has(`${lm.idCliente}|${lm.monto}|${lm.fechaHora}`)) return false;
       return idsValidos.has(Number(lm.idCliente));
     });
 
     this.realMovimientos = [...movimientos.filter(mov => idsValidos.has(Number(mov.idCliente))), ...localesPendientesMov];
+
+    // Recalcular saldo de cada cliente para garantizar que concuerde al 100% con los movimientos reales
+    for (const cli of this.realClientes) {
+      this.recalcularSaldoCliente(cli.id);
+    }
 
     // Filtrar deletedClientIds preservando exclusión si el cliente aún no se borró en Supabase
     const remoteIds = new Set(clientesLimpios.map(cli => Number(cli.id)));
@@ -882,30 +913,19 @@ class StoreService {
             !this.isClientDeleted(mov.idCliente) &&
             !(mov.idMov >= 101 && mov.idMov <= 106) &&
             mov.observaciones !== 'Ajuste desarrollador' &&
-            !['Arroz, aceite, salami y pan', 'Compra de la semana', 'Víveres y embutidos', 'Queso y jugos', 'Desayuno y refrescos', 'Pago completo de deuda anterior'].includes(mov.observaciones)
+            !['Arroz, aceite, salami y pan', 'Compra de la semana', 'Víveres y embutidos', 'Queso y jugos', 'Desayuno y refrescos', 'Pago completo de deuda anterior'].includes(mov.observaciones) &&
+            !mov.uuid?.endsWith('-resta') &&
+            !mov.codigo?.endsWith('-R') &&
+            !mov.observaciones?.includes('Pendiente del abono pasado (Resta de ticket')
         );
         if (this.realMovimientos.length === 0 && !tieneBaseRemota) {
           this.realMovimientos = getInitialMovimientos();
         }
 
-        this.realMovimientos.forEach(mov => {
-          if (mov.tipo === 'Fiado') {
-            const owner = this.realClientes.find(c => Number(c.id) === Number(mov.idCliente));
-            if (owner && owner.saldo <= 0) {
-              mov.pagado = true;
-              mov.saldoPendiente = 0;
-              mov.montoPagado = mov.monto;
-            } else if (mov.saldoPendiente === undefined) {
-              if (mov.pagado) {
-                mov.saldoPendiente = 0;
-                mov.montoPagado = mov.monto;
-              } else {
-                mov.saldoPendiente = mov.monto;
-                mov.montoPagado = 0;
-              }
-            }
-          }
-        });
+        // Recalcular saldo exacto para todos los clientes en base a sus movimientos
+        for (const cli of this.realClientes) {
+          this.recalcularSaldoCliente(cli.id);
+        }
 
         // Corregir fechas futuras anómalas causadas por el antiguo desfase artificial de +16h
         const ahoraReal = Date.now();
@@ -933,6 +953,24 @@ class StoreService {
         this.demoClientes = dc ? JSON.parse(dc) : getInitialDemoClientes();
         if (this.demoClientes.length === 0) {
           this.demoClientes = getInitialDemoClientes();
+        }
+
+        // Sanitización rigurosa: los clientes demo nunca deben usar la serie real CU-27001-
+        let demoCuentasMigradas = false;
+        this.demoClientes = this.demoClientes.map((cli, idx) => {
+          if (!cli.numeroCuenta || cli.numeroCuenta.startsWith('CU-27001-')) {
+            demoCuentasMigradas = true;
+            return {
+              ...cli,
+              numeroCuenta: `CU-DEMO-16100${(idx % 9) + 1}`
+            };
+          }
+          return cli;
+        });
+        if (demoCuentasMigradas && typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'clientes', JSON.stringify(this.demoClientes));
+          } catch {}
         }
 
         const da = localStorage.getItem(DEMO_STORAGE_KEY_PREFIX + 'autorizados');
@@ -1516,6 +1554,13 @@ class StoreService {
       this.save();
       this.registrarLog(demoUser.nombre, 'Admin', 'Login Exitoso', `Acceso Demo con rol ${demoUser.rol || 'Admin'}`);
       return { success: true, usuario: demoUser };
+    }
+
+    if (this.isEnforcedDemo()) {
+      return {
+        success: false,
+        message: 'Este subdominio es de demostración pública. Solo se permite el acceso con la cuenta demo (demo@colmado.com / demo123).'
+      };
     }
 
     // Personal real: la fuente de verdad es Supabase Auth + tabla usuarios.
@@ -2131,13 +2176,30 @@ class StoreService {
 
   private calcularClientePortal(c: Cliente, movimientos: Movimiento[]): ClienteCalculado {
     const hoy = new Date();
-    const ultimoAbono = getUltimoAbonoCliente(c.id, movimientos);
+    const movsCliente = movimientos.filter(m => Number(m.idCliente) === Number(c.id));
+    const ultimoAbono = getUltimoAbonoCliente(c.id, movsCliente);
+
+    // Calcular el saldo efectivo a partir de los movimientos reales del cliente
+    const fiados = movsCliente.filter(m => m.tipo === 'Fiado');
+    const saldoCalculado = fiados.reduce(
+      (acc, f) => acc + (f.saldoPendiente !== undefined ? f.saldoPendiente : (f.pagado ? 0 : f.monto)),
+      0
+    );
+    const saldoEfectivo = movsCliente.length === 0 ? 0 : Math.max(0, Math.round(saldoCalculado * 100) / 100);
+
+    let numCuenta = c.numeroCuenta || generarNumeroCuentaCliente(c.id, this.isDemoSession());
+    if (this.isDemoSession() && numCuenta.startsWith('CU-27001-')) {
+      numCuenta = numCuenta.replace('CU-27001-', 'CU-DEMO-');
+    }
+
     return {
       ...c,
-      disponible: c.limite > 0 ? Math.max(0, c.limite - c.saldo) : Infinity,
-      alLimite: c.limite > 0 && c.saldo >= c.limite,
+      numeroCuenta: numCuenta,
+      saldo: saldoEfectivo,
+      disponible: c.limite > 0 ? Math.max(0, c.limite - saldoEfectivo) : Infinity,
+      alLimite: c.limite > 0 && saldoEfectivo >= c.limite,
       ultimoAbono: ultimoAbono ? ultimoAbono.toISOString() : null,
-      estadoPago: calcularEstadoPago(c.saldo, ultimoAbono, c.diasPago, hoy),
+      estadoPago: calcularEstadoPago(saldoEfectivo, ultimoAbono, c.diasPago, hoy),
       proximoPago: calcularProximoPago(c.diasPago, hoy).toISOString(),
       ultimoPagoEsperado: calcularUltimoPagoEsperado(c.diasPago, hoy).toISOString()
     };
@@ -2293,6 +2355,13 @@ class StoreService {
       return { encontrado: true, cliente: calculado };
     }
 
+    if (this.isEnforcedDemo()) {
+      return {
+        encontrado: false,
+        mensaje: 'Este subdominio es de demostración pública. Utilice los teléfonos de prueba (ej. 8090000001 / PIN 1234).'
+      };
+    }
+
     // Modo offline / local cuando Supabase no está configurado
     if (!isSupabaseConfigured) {
       this.setDemoSession(false);
@@ -2388,20 +2457,28 @@ class StoreService {
       : this.clientes.filter(c => !this.isClientDeleted(c.id, c.telefono, c.numeroCuenta));
 
     const listaCalculada: ClienteCalculado[] = clientesValidos.map(c => {
+      const saldoExacto = this.recalcularSaldoCliente(c.id);
       const ultimoAbono = getUltimoAbonoCliente(c.id, this.movimientos);
-      const estadoPago = calcularEstadoPago(c.saldo, ultimoAbono, c.diasPago, hoy);
+      const estadoPago = calcularEstadoPago(saldoExacto, ultimoAbono, c.diasPago, hoy);
       const proximoPago = calcularProximoPago(c.diasPago, hoy);
       const ultimoEsperado = calcularUltimoPagoEsperado(c.diasPago, hoy);
 
       if (estadoPago === 'pendiente' || estadoPago === 'sin_pago') pendientes++;
-      else if (estadoPago === 'al_dia' && c.saldo > 0) alDia++;
+      else if (estadoPago === 'al_dia' && saldoExacto > 0) alDia++;
 
-      totalCobrar += c.saldo;
+      totalCobrar += saldoExacto;
+
+      let numCuenta = c.numeroCuenta || generarNumeroCuentaCliente(c.id, this.isDemoSession());
+      if (this.isDemoSession() && numCuenta.startsWith('CU-27001-')) {
+        numCuenta = numCuenta.replace('CU-27001-', 'CU-DEMO-');
+      }
 
       return {
         ...c,
-        disponible: c.limite > 0 ? Math.max(0, c.limite - c.saldo) : Infinity,
-        alLimite: c.limite > 0 && c.saldo >= c.limite,
+        numeroCuenta: numCuenta,
+        saldo: saldoExacto,
+        disponible: c.limite > 0 ? Math.max(0, c.limite - saldoExacto) : Infinity,
+        alLimite: c.limite > 0 && saldoExacto >= c.limite,
         ultimoAbono: ultimoAbono ? ultimoAbono.toISOString() : null,
         estadoPago,
         proximoPago: proximoPago.toISOString(),
@@ -2456,10 +2533,16 @@ class StoreService {
   }
 
   public getClientesRaw(): Cliente[] {
-    if (this.tieneBaseSincronizada()) {
-      return this.clientes;
+    const pool = this.tieneBaseSincronizada()
+      ? this.clientes
+      : this.clientes.filter(c => !this.isClientDeleted(c.id, c.telefono, c.numeroCuenta));
+    if (this.isDemoSession()) {
+      return pool.map(c => ({
+        ...c,
+        numeroCuenta: (c.numeroCuenta || generarNumeroCuentaCliente(c.id, true)).replace('CU-27001-', 'CU-DEMO-')
+      }));
     }
-    return this.clientes.filter(c => !this.isClientDeleted(c.id, c.telefono, c.numeroCuenta));
+    return pool;
   }
 
   public getMovimientosRaw(): Movimiento[] {
@@ -2780,6 +2863,77 @@ class StoreService {
   }
 
   /**
+   * Recalcula desde cero el saldo y estado de fiados/abonos (FIFO) para un cliente,
+   * garantizando consistencia matemática absoluta entre movimientos y balance.
+   */
+  public recalcularSaldoCliente(idCliente: number): number {
+    const c = this.clientes.find(cli =>
+      Number(cli.id) === Number(idCliente) ||
+      (cli.uuid && String(idCliente) === cli.uuid)
+    );
+    if (!c) return 0;
+
+    // Obtener todos los movimientos de este cliente ordenados cronológicamente
+    const movs = this.movimientos
+      .filter(m =>
+        Number(m.idCliente) === Number(idCliente) ||
+        Number(m.idCliente) === Number(c.id) ||
+        (c.uuid && (m as any).cliente_id && (m as any).cliente_id === c.uuid) ||
+        (m.nombreCliente && normalizarComparacion(m.nombreCliente) === normalizarComparacion(c.nombre))
+      )
+      .sort((a, b) => new Date(a.fechaHora).getTime() - new Date(b.fechaHora).getTime());
+
+    const fiados: Movimiento[] = [];
+    const abonos: Movimiento[] = [];
+
+    for (const m of movs) {
+      if (m.tipo === 'Fiado' && !m.esCompraContado) {
+        m.saldoPendiente = m.monto;
+        m.montoPagado = 0;
+        m.pagado = false;
+        m.fiadosPagadosIds = undefined;
+        fiados.push(m);
+      } else if (m.tipo === 'Abono') {
+        m.fiadosPagadosIds = [];
+        abonos.push(m);
+      }
+    }
+
+    // Aplicar FIFO de los abonos sobre los fiados
+    for (const abono of abonos) {
+      let abonoRestante = abono.monto;
+      const pagadosIds: number[] = [];
+
+      for (const fiado of fiados) {
+        if (abonoRestante <= 0) break;
+        if ((fiado.saldoPendiente || 0) <= 0) continue;
+
+        const pend = fiado.saldoPendiente || 0;
+        const aplicar = Math.min(abonoRestante, pend);
+
+        fiado.saldoPendiente = Math.max(0, Math.round((pend - aplicar) * 100) / 100);
+        fiado.montoPagado = Math.round(((fiado.montoPagado || 0) + aplicar) * 100) / 100;
+        fiado.pagado = (fiado.saldoPendiente <= 0.009);
+
+        pagadosIds.push(fiado.idMov);
+
+        abonoRestante = Math.round((abonoRestante - aplicar) * 100) / 100;
+      }
+
+      abono.fiadosPagadosIds = pagadosIds;
+    }
+
+    // El saldo exacto del cliente es la suma de los saldos pendientes de sus fiados
+    const nuevoSaldo = fiados.reduce((acc, f) => acc + (f.saldoPendiente || 0), 0);
+    c.saldo = Math.max(0, Math.round(nuevoSaldo * 100) / 100);
+
+    return c.saldo;
+  }
+
+  /**
+   * Modifica cualquier dato o estado de un movimiento existente sin registrar auditoría.
+   */
+  /**
    * Modifica cualquier dato o estado de un movimiento existente sin registrar auditoría.
    */
   public async developerEditarMovimiento(
@@ -2797,11 +2951,8 @@ class StoreService {
     const mov = this.movimientos.find(m => m.idMov === Number(idMov));
     if (!mov) return { success: false, message: 'Movimiento no encontrado' };
 
-    const c = this.clientes.find(cli => cli.id === mov.idCliente);
-    let deltaSaldo = 0;
-
-    const montoAnterior = mov.monto;
-    const saldoPendAnterior = mov.saldoPendiente !== undefined ? mov.saldoPendiente : (mov.pagado ? 0 : mov.monto);
+    const c = this.clientes.find(cli => Number(cli.id) === Number(mov.idCliente));
+    const saldoAntes = c ? c.saldo : 0;
 
     const nuevoMonto = cambios.monto !== undefined ? parseFloat(String(cambios.monto)) : mov.monto;
     const nuevoPagado = cambios.pagado !== undefined ? !!cambios.pagado : !!mov.pagado;
@@ -2811,17 +2962,6 @@ class StoreService {
     const nuevoMontoPagado = cambios.montoPagado !== undefined 
       ? parseFloat(String(cambios.montoPagado)) 
       : (cambios.pagado !== undefined ? (cambios.pagado ? nuevoMonto : 0) : mov.montoPagado);
-
-    if (mov.tipo === 'Fiado') {
-      const pendNuevoCalculado = nuevoPagado ? 0 : (nuevoSaldoPendiente !== undefined ? nuevoSaldoPendiente : nuevoMonto);
-      deltaSaldo = pendNuevoCalculado - saldoPendAnterior;
-    } else {
-      deltaSaldo = -(nuevoMonto - montoAnterior);
-    }
-
-    if (c && Math.abs(deltaSaldo) >= 0.01) {
-      c.saldo = Math.max(0, Math.round((c.saldo + deltaSaldo) * 100) / 100);
-    }
 
     // Aplicar cambios al movimiento
     if (cambios.monto !== undefined) mov.monto = nuevoMonto;
@@ -2844,6 +2984,16 @@ class StoreService {
         mov.autorizadoParentesco = 'Titular';
       }
     }
+
+    // Recalcular saldo y estados de fiados/abonos para consistencia total en todos los clientes
+    let clienteSaldoFinal = 0;
+    if (c) {
+      clienteSaldoFinal = this.recalcularSaldoCliente(c.id);
+    }
+    for (const cli of this.clientes) {
+      this.recalcularSaldoCliente(cli.id);
+    }
+    const deltaSaldo = Math.round((clienteSaldoFinal - saldoAntes) * 100) / 100;
 
     this.save();
     if (typeof window !== 'undefined') {
@@ -2885,25 +3035,37 @@ class StoreService {
     if (idx === -1) return { success: false, message: 'Movimiento no encontrado' };
 
     const mov = this.movimientos[idx];
-    const c = this.clientes.find(cli => cli.id === mov.idCliente);
-    let deltaSaldo = 0;
+    const c = this.clientes.find(cli => Number(cli.id) === Number(mov.idCliente));
+    const saldoAntes = c ? c.saldo : 0;
 
-    if (mov.tipo === 'Fiado') {
-      const pend = mov.saldoPendiente !== undefined ? mov.saldoPendiente : (mov.pagado ? 0 : mov.monto);
-      deltaSaldo = -pend;
-    } else {
-      deltaSaldo = mov.monto;
-    }
-
-    if (c && Math.abs(deltaSaldo) >= 0.01) {
-      c.saldo = Math.max(0, Math.round((c.saldo + deltaSaldo) * 100) / 100);
-    }
-
-    const movUuidOrCodigo = mov.uuid || mov.codigo;
+    const movUuidOrCodigo = mov.uuid || mov.codigo || String(mov.idMov);
     const clienteUuid = c?.uuid;
-    const clienteSaldoFinal = c?.saldo;
 
+    // Eliminar el movimiento de la lista
     this.movimientos.splice(idx, 1);
+
+    // Si hubiera algún residuo con uuid relacionado o con sufijo '-resta' / '-R'
+    if (mov.uuid) {
+      const baseUuid = mov.uuid.replace(/-resta$|-R$/i, '');
+      this.movimientos = this.movimientos.filter(m => {
+        if (!m.uuid) return true;
+        const mBase = m.uuid.replace(/-resta$|-R$/i, '');
+        return mBase !== baseUuid;
+      });
+    }
+
+    // Recalcular el saldo y FIFO del cliente a partir de los movimientos restantes
+    let clienteSaldoFinal = 0;
+    if (c) {
+      clienteSaldoFinal = this.recalcularSaldoCliente(c.id);
+    }
+    // Asegurar que todos los clientes en la lista tengan su saldo recalculado
+    for (const cli of this.clientes) {
+      this.recalcularSaldoCliente(cli.id);
+    }
+
+    const deltaSaldo = Math.round((clienteSaldoFinal - saldoAntes) * 100) / 100;
+
     this.save();
 
     if (typeof window !== 'undefined') {
@@ -2993,6 +3155,9 @@ class StoreService {
       fiadosAProcesar = todosFiadosPendientes;
     }
 
+    const fechaHoraFinal = timeSyncService.nowIso();
+    const dates = formatearFechaHora(fechaHoraFinal);
+
     let restante = montoNum;
     const targetFiadosIds: number[] = [];
     const detalleAplicacion: {
@@ -3032,26 +3197,48 @@ class StoreService {
           pagadoCompleto: true
         });
       } else {
-        // PAGO PARCIAL: queda pendiente para la otra cuenta / próximo cobro
+        // PAGO PARCIAL (Opción 2):
+        // 1. El fiado original queda liquidado y cerrado con este abono
         const aplicado = restante;
+        const pendRestante = Math.round((pendActual - aplicado) * 100) / 100;
+
         f.montoPagado = Math.round(((f.montoPagado || (f.monto - pendActual)) + aplicado) * 100) / 100;
-        f.saldoPendiente = Math.round((pendActual - aplicado) * 100) / 100;
-        f.pagado = false;
+        f.saldoPendiente = 0;
+        f.pagado = true;
+        f.observaciones = (f.observaciones ? `${f.observaciones} · ` : '') +
+          `Abonado ${formatoMoneda(aplicado)} (Resta de ${formatoMoneda(pendRestante)} transferida a ticket nuevo)`;
+
+        // 2. Creamos un nuevo movimiento independiente para la resta pendiente
+        const nuevoIdResta = (this.movimientos.length > 0 ? Math.max(...this.movimientos.map(m => m.idMov)) : 0) + 2;
+        const nuevoMovResta: Movimiento = {
+          idMov: nuevoIdResta,
+          uuid: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
+          idCliente: Number(idCliente),
+          idAutorizado: f.idAutorizado ?? null,
+          autorizadoNombre: f.autorizadoNombre,
+          tipo: 'Fiado',
+          monto: pendRestante,
+          saldoPendiente: pendRestante,
+          montoPagado: 0,
+          pagado: false,
+          fechaHora: fechaHoraFinal,
+          observaciones: `Pendiente del abono pasado (Resta de ticket #${f.idMov} de ${formatoMoneda(f.monto)})`
+        };
+
+        this.movimientos.unshift(nuevoMovResta);
+
         restante = 0;
         targetFiadosIds.push(f.idMov);
         detalleAplicacion.push({
           idMov: f.idMov,
           montoOriginal: f.monto,
           aplicado,
-          saldoPendiente: f.saldoPendiente,
-          pagadoCompleto: false
+          saldoPendiente: 0,
+          pagadoCompleto: true
         });
         break;
       }
     }
-
-    const fechaHoraFinal = timeSyncService.nowIso();
-    const dates = formatearFechaHora(fechaHoraFinal);
 
     const nuevoMov: Movimiento = {
       idMov: nextMovId,
@@ -3253,23 +3440,26 @@ class StoreService {
     this.deletedClientIds = this.deletedClientIds.filter(id => id !== Number(idCliente));
 
     const anteriorNombre = c.nombre;
+    const anteriorTelefono = c.telefono;
     c.nombre = nombreLimpio;
     c.apodo = datos.apodo && datos.apodo.trim() ? datos.apodo.trim() : undefined;
     c.telefono = telLimpio;
-    c.limite = parseFloat(String(datos.limite)) || c.limite || 5000;
+    const parsedLimite = parseFloat(String(datos.limite));
+    c.limite = !isNaN(parsedLimite) && parsedLimite >= 0 ? parsedLimite : (c.limite ?? 5000);
     c.diasPago = parseDiasPago(datos.diasPago || '15,30').join(',');
 
     if (datos.pin && datos.pin.trim().length === 4 && !isNaN(Number(datos.pin.trim()))) {
       c.pin = datos.pin.trim();
     }
 
-    // Actualizar nombre del Titular en la lista de personas autorizadas y purgar duplicados residuales
+    // Actualizar nombre y teléfono del Titular en la lista de personas autorizadas y purgar duplicados residuales
     let titularEncontrado = false;
     this.autorizados = this.autorizados.filter(a => {
       if (a.idCliente !== Number(idCliente)) return true;
       if (a.parentesco.toLowerCase() === 'titular') {
         if (!titularEncontrado) {
           a.nombre = nombreLimpio;
+          a.telefono = telLimpio;
           titularEncontrado = true;
           return true;
         }
@@ -3278,20 +3468,36 @@ class StoreService {
       return true;
     });
 
+    // Actualizar nombre del cliente en sus movimientos
+    for (const mov of this.movimientos) {
+      if (Number(mov.idCliente) === Number(idCliente)) {
+        mov.nombreCliente = nombreLimpio;
+      }
+    }
+
     this.registrarLog(
       'Colmadero',
       'Admin',
       'Editar Cliente',
-      `Actualizado cliente #${c.id}: ${c.nombre} (antes: ${anteriorNombre}), Apodo: ${c.apodo || 'Sin apodo'}, Tel: ${c.telefono}, Límite: $${c.limite}`
+      `Actualizado cliente #${c.id}: ${c.nombre} (antes: ${anteriorNombre}), Apodo: ${c.apodo || 'Sin apodo'}, Tel: ${c.telefono} (antes: ${anteriorTelefono}), Límite: $${c.limite}`
     );
     this.save();
 
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
     this.callRemoteApi('editarCliente', { idCliente, ...datos }).catch(() => {});
 
-    // Sincronizar con Supabase en segundo plano
-    import('./supabaseSyncService')
-      .then(m => m.supabaseSync.syncClienteToSupabase(c))
-      .catch(() => {});
+    // Sincronizar con Supabase de forma atómica antes de retornar
+    if (!this.demoMode) {
+      try {
+        const { supabaseSync } = await import('./supabaseSyncService');
+        await supabaseSync.syncClienteToSupabase(c, undefined, datos.pin, anteriorTelefono);
+      } catch (err) {
+        console.warn('Error sincronizando edición de cliente en Supabase:', err);
+      }
+    }
 
     return { success: true, cliente: c };
   }
@@ -3473,8 +3679,11 @@ class StoreService {
     const c = this.clientes.find(cli => cli.id === Number(idCliente));
     if (!c) return { success: false, message: 'Cliente no encontrado' };
 
-    if (c.saldo > limiteNum) {
-      return { success: false, message: `La deuda (${c.saldo.toFixed(2)}) supera el nuevo límite` };
+    // Si es una solicitud iniciada por el cliente desde su propio portal (y límite > 0),
+    // no permitimos que baje el límite por debajo de su deuda actual.
+    // Para el Colmadero / Admin, se permite ajustar el límite libremente (0 = sin límite restrictivo).
+    if (esCliente && limiteNum > 0 && c.saldo > limiteNum) {
+      return { success: false, message: `La deuda (${c.saldo.toFixed(2)}) supera el nuevo límite solicitado` };
     }
 
     c.limite = limiteNum;
@@ -3563,8 +3772,11 @@ class StoreService {
 
   public getNumeroCuentaCliente(idCliente: number): string {
     const c = this.clientes.find(cli => cli.id === Number(idCliente));
-    if (c && c.numeroCuenta) return c.numeroCuenta;
-    return generarNumeroCuentaCliente(idCliente);
+    let cuenta = (c && c.numeroCuenta) ? c.numeroCuenta : generarNumeroCuentaCliente(idCliente, this.isDemoSession());
+    if (this.isDemoSession() && cuenta.startsWith('CU-27001-')) {
+      cuenta = cuenta.replace('CU-27001-', 'CU-DEMO-');
+    }
+    return cuenta;
   }
 
   // AUTORIZADOS
@@ -4227,6 +4439,18 @@ class StoreService {
     }
 
     return nuevo;
+  }
+
+  public getProductoById(id: number | string): any | null {
+    const storageKey = this.isDemoSession() ? 'mdr_pos_demo_products' : 'mdr_pos_real_products';
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const productos: any[] = JSON.parse(raw);
+        return productos.find((p) => Number(p.id) === Number(id)) || null;
+      }
+    } catch {}
+    return null;
   }
 
   public registrarMovimientoInventario(input: MovimientoInventarioInput): MovimientoInventarioResult {

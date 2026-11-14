@@ -53,7 +53,23 @@ const MAPEO_COLUMNAS: Record<keyof ErpProducto | 'id_alias', string[]> = {
   costo_huacal: ['costo_huacal'],
   costo_botella: ['costo_botella'],
   costo_envase: ['costo_envase'],
-  imagen: ['imagen', 'foto', 'image', 'url_imagen'],
+  pack_cantidad: ['pack_cantidad', 'cantidad_pack', 'oferta_cantidad', 'cantidad_lote', 'lote_cantidad'],
+  pack_precio: ['pack_precio', 'precio_pack', 'oferta_precio', 'precio_lote', 'lote_precio'],
+  imagen: [
+    'url_de_la_imagen',
+    'url_imagen',
+    'url_de_imagen',
+    'url_foto',
+    'enlace_imagen',
+    'link_imagen',
+    'imagen',
+    'foto',
+    'image',
+    'image_url',
+    'img_url',
+    'foto_url',
+    'url',
+  ],
 };
 
 export interface ItemImportacionExcel {
@@ -127,6 +143,7 @@ export const excelService = {
       'Estado',
       'Ubicación',
       'Descripción',
+      'URL de la Imagen',
     ];
 
     const dataRows = productos.map((p) => [
@@ -151,6 +168,7 @@ export const excelService = {
       p.estado || 'Activo',
       p.ubicacion || '',
       p.descripcion || '',
+      p.imagen || '',
     ]);
 
     // Crear libro de trabajo
@@ -296,6 +314,7 @@ export const excelService = {
       'Estado',
       'Ubicación',
       'Descripción',
+      'URL de la Imagen',
     ];
 
     // Ejemplos realistas para colmados
@@ -322,6 +341,7 @@ export const excelService = {
         'Activo',
         'Pasillo A-01',
         'Arroz blanco selecto 10 lbs',
+        'https://images.unsplash.com/photo-1586201375761-83865001e31c?w=400',
       ],
       [
         '',
@@ -345,6 +365,7 @@ export const excelService = {
         'Activo',
         'Nevera 1',
         'Cerveza rubia 650ml retornable (Caja de 16 botellas)',
+        'https://images.unsplash.com/photo-1608270191873-1991ea407c03?w=400',
       ],
       [
         '',
@@ -368,6 +389,7 @@ export const excelService = {
         'Activo',
         'Tramo B-03',
         'Máquina de afeitar desechable paquete de 36 unidades',
+        '',
       ],
       [
         '',
@@ -391,6 +413,7 @@ export const excelService = {
         'Activo',
         'Pasillo A-02',
         'Aceite vegetal 128 oz (Caja de 4 galones)',
+        'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=400',
       ],
       [
         '',
@@ -414,6 +437,7 @@ export const excelService = {
         'Activo',
         'Tramo L-01',
         'Leche pasteurizada UHT 1L (Caja de 12 unidades)',
+        'https://images.unsplash.com/photo-1550583724-b2692b85b150?w=400',
       ],
     ];
 
@@ -447,6 +471,7 @@ export const excelService = {
       ['Estado', 'No', 'Activo o Inactivo', 'Por defecto "Activo". Si colocas "Inactivo", no saldrá en el POS para vender.'],
       ['Ubicación', 'No', 'Texto', 'Ubicación física en el colmado (ej: Pasillo A-01, Nevera 1, Tramo B).'],
       ['Descripción', 'No', 'Texto', 'Notas o detalles adicionales del producto.'],
+      ['URL de la Imagen', 'No (Opcional)', 'Texto / Enlace URL', 'Enlace directo o ruta a la foto del producto (ej: https://.../foto.jpg o /assets/products/arroz.jpg). Se mostrará automáticamente en el Punto de Venta (POS).'],
     ];
 
     const wsInstrucciones = XLSX.utils.aoa_to_sheet(instrucciones);
@@ -594,7 +619,9 @@ export const excelService = {
           case 'costo':
           case 'costo_bruto':
           case 'precio':
-          case 'precio_mayorista': {
+          case 'precio_mayorista':
+          case 'pack_cantidad':
+          case 'pack_precio': {
             // Limpiar signos como RD$, $, comas
             const cleaned = strVal.replace(/[^\d.-]/g, '');
             const num = parseFloat(cleaned);
@@ -752,6 +779,7 @@ export const excelService = {
           if (item.datos.ubicacion !== undefined) actual.ubicacion = item.datos.ubicacion;
           if (item.datos.descripcion !== undefined) actual.descripcion = item.datos.descripcion;
           if (item.datos.estado) actual.estado = item.datos.estado;
+          if (item.datos.imagen !== undefined && item.datos.imagen) actual.imagen = item.datos.imagen;
           huboCambio = true;
         }
 
@@ -763,6 +791,14 @@ export const excelService = {
           }
           if (item.datos.precio_mayorista !== undefined) {
             actual.precio_mayorista = Number(item.datos.precio_mayorista);
+            huboCambio = true;
+          }
+          if (item.datos.pack_cantidad !== undefined) {
+            actual.pack_cantidad = Number(item.datos.pack_cantidad);
+            huboCambio = true;
+          }
+          if (item.datos.pack_precio !== undefined) {
+            actual.pack_precio = Number(item.datos.pack_precio);
             huboCambio = true;
           }
         }
@@ -839,6 +875,8 @@ export const excelService = {
           factor_compra: Number(item.datos.factor_compra ?? 1),
           unidad_venta: item.datos.unidad_venta || 'Unidad',
           factor_venta: Number(item.datos.factor_venta ?? 1),
+          pack_cantidad: item.datos.pack_cantidad !== undefined ? Number(item.datos.pack_cantidad) : undefined,
+          pack_precio: item.datos.pack_precio !== undefined ? Number(item.datos.pack_precio) : undefined,
           estado: item.datos.estado || 'Activo',
           ubicacion: item.datos.ubicacion || '',
           descripcion: item.datos.descripcion || '',

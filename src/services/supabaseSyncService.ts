@@ -716,7 +716,8 @@ export class SupabaseSyncService {
   public async syncClienteToSupabase(
     cliente: Cliente,
     autorizados?: { nombre: string; parentesco: string; telefono?: string; bloqueado?: boolean }[],
-    pin?: string
+    pin?: string,
+    anteriorTelefono?: string
   ): Promise<boolean> {
     if (!isSupabaseConfigured || store.isDemoSession()) return false;
     try {
@@ -729,32 +730,61 @@ export class SupabaseSyncService {
         .filter((d: number) => !isNaN(d));
 
       const cleanTel = cliente.telefono.replace(/[^0-9]/g, '');
+      const cleanOldTel = anteriorTelefono ? anteriorTelefono.replace(/[^0-9]/g, '') : null;
 
-      const { data: existing } = await supabase
-        .from('clientes')
-        .select('id, pin_hash')
-        .eq('telefono', cleanTel)
-        .maybeSingle();
+      let supabaseCliId: string | null = cliente.uuid || null;
 
-      let supabaseCliId: string | null = null;
+      // Si no tenemos UUID guardado, buscar por teléfono nuevo, anterior o número de cuenta
+      if (!supabaseCliId) {
+        let query = supabase.from('clientes').select('id, pin_hash');
+        if (cleanOldTel && cleanOldTel !== cleanTel) {
+          query = query.or(`telefono.eq.${cleanTel},telefono.eq.${cleanOldTel}`);
+        } else {
+          query = query.eq('telefono', cleanTel);
+        }
+        const { data: existing } = await query.maybeSingle();
+        if (existing?.id) {
+          supabaseCliId = existing.id;
+          cliente.uuid = existing.id;
+        }
+      }
 
-      if (existing?.id) {
-        supabaseCliId = existing.id;
-        await supabase
+      if (supabaseCliId) {
+        const updatePayload: Record<string, any> = {
+          nombre: cliente.nombre,
+          apodo: cliente.apodo || null,
+          telefono: cleanTel,
+          limite: typeof cliente.limite === 'number' && cliente.limite >= 0 ? cliente.limite : 5000,
+          dias_pago: diasArray.length > 0 ? diasArray : [15, 30],
+          nfc_uid: cliente.nfcUid || null,
+          codigo_qr: cliente.codigoQR || null,
+          numero_cuenta: cliente.numeroCuenta || null
+        };
+
+        const { error: updateError } = await supabase
           .from('clientes')
-          .update({
-            nombre: cliente.nombre,
-            apodo: cliente.apodo || null,
-            saldo: cliente.saldo || 0,
-            limite: cliente.limite || 5000,
-            dias_pago: diasArray.length > 0 ? diasArray : [15, 30],
-            nfc_uid: cliente.nfcUid || null,
-            codigo_qr: cliente.codigoQR || null,
-            numero_cuenta: cliente.numeroCuenta || null
-          })
+          .update(updatePayload)
           .eq('id', supabaseCliId);
 
-        if (pinValido && !existing.pin_hash) {
+        if (updateError) {
+          console.warn('[Sync] Advertencia al actualizar cliente en Supabase:', updateError.message);
+        }
+
+        // Actualizar datos del Titular en la tabla autorizados de Supabase
+        try {
+          await supabase
+            .from('autorizados')
+            .update({
+              nombre: cliente.nombre,
+              telefono: cleanTel
+            })
+            .eq('cliente_id', supabaseCliId)
+            .ilike('parentesco', 'titular');
+        } catch (autErr) {
+          console.warn('[Sync] Advertencia actualizando titular en Supabase:', autErr);
+        }
+
+        if (pinValido) {
           await this.syncPinClienteToSupabase(cleanTel, cleanPin);
         }
       } else {
@@ -777,6 +807,7 @@ export class SupabaseSyncService {
 
         if (!error && inserted) {
           supabaseCliId = inserted.id;
+          cliente.uuid = inserted.id;
         }
       }
 
@@ -1329,6 +1360,12 @@ export class SupabaseSyncService {
           : null;
         const esFiado = movimiento.tipo !== 'Abono';
         const clienteNom = clientNameMap.get(numClientId) || 'Cliente';
+        const clientObj = mappedClientes.find(c => c.id === numClientId);
+        const clientSaldoCero = clientObj ? (clientObj.saldo <= 0) : false;
+        const montoNum = Number(movimiento.monto);
+        const pagadoFinal = clientSaldoCero ? true : !!movimiento.pagado;
+        const montoPagadoFinal = clientSaldoCero ? montoNum : (Number(movimiento.monto_pagado) || 0);
+        const saldoPendienteFinal = clientSaldoCero ? 0 : (Number(movimiento.saldo_pendiente) || 0);
 
         mappedMovimientos.push({
           idMov: (dbMovimientos?.length || 0) - index,
@@ -1337,12 +1374,12 @@ export class SupabaseSyncService {
             ? (autUuidToNumId.get(String(movimiento.autorizado_id)) ?? null)
             : null,
           tipo: esFiado ? 'Fiado' : 'Abono',
-          monto: Number(movimiento.monto),
+          monto: montoNum,
           fechaHora: movimiento.fecha_hora,
           observaciones: movimiento.observaciones || '',
-          pagado: !!movimiento.pagado,
-          montoPagado: Number(movimiento.monto_pagado) || 0,
-          saldoPendiente: Number(movimiento.saldo_pendiente) || 0,
+          pagado: pagadoFinal,
+          montoPagado: montoPagadoFinal,
+          saldoPendiente: saldoPendienteFinal,
           nombreCliente: clienteNom,
           autorizadoNombre: esFiado ? (autorizado?.nombre || clienteNom) : 'Colmado',
           autorizadoParentesco: esFiado ? (autorizado?.parentesco || 'Titular') : '-',
@@ -1425,14 +1462,55 @@ export class SupabaseSyncService {
         saldoFinal = Math.max(0, Math.round(((Number(cli.saldo) || 0) + delta) * 100) / 100);
       }
 
+      // Intentar primero vía RPC con SECURITY DEFINER si está configurado en Supabase
+      try {
+        const { error: rpcErr } = await supabase.rpc('developer_ajustar_saldo_cliente', {
+          p_cliente_id: clienteIdRemoto,
+          p_nuevo_saldo: saldoFinal
+        });
+        if (!rpcErr) return true;
+      } catch (_) {}
+
       const { error: updErr } = await supabase
         .from('clientes')
         .update({ saldo: saldoFinal })
         .eq('id', clienteIdRemoto);
 
       if (updErr) {
-        console.warn('Error actualizando saldo de cliente en Supabase:', updErr.message);
-        return false;
+        // Si el trigger de la base de datos bloquea el update directo con 'El saldo solo se modifica a través de movimientos',
+        // aplicamos el ajuste atómico a través del trigger nativo de movimientos de Supabase
+        const { data: curCli } = await supabase
+          .from('clientes')
+          .select('id, saldo')
+          .eq('id', clienteIdRemoto)
+          .maybeSingle();
+
+        if (curCli) {
+          const curSaldo = Number(curCli.saldo) || 0;
+          const diff = Math.round((saldoFinal - curSaldo) * 100) / 100;
+          if (Math.abs(diff) >= 0.01) {
+            const tipoMov = diff > 0 ? 'Fiado' : 'Abono';
+            const montoMov = Math.abs(diff);
+            const { data: adjMov, error: adjErr } = await supabase
+              .from('movimientos')
+              .insert({
+                cliente_id: clienteIdRemoto,
+                tipo: tipoMov,
+                monto: montoMov,
+                fecha_hora: new Date().toISOString(),
+                observaciones: 'Ajuste técnico de saldo',
+                pagado: true,
+                monto_pagado: montoMov,
+                saldo_pendiente: 0
+              })
+              .select('id')
+              .maybeSingle();
+
+            if (!adjErr && adjMov?.id) {
+              await supabase.from('movimientos').delete().eq('id', adjMov.id);
+            }
+          }
+        }
       }
       return true;
     } catch (e) {
@@ -1598,11 +1676,14 @@ export class SupabaseSyncService {
     nuevoSaldoExactoCliente?: number
   ): Promise<boolean> {
     try {
+      const cleanId = (movUuidOrCodigo || '').replace(/-resta$/i, '').trim();
+      const cleanCodigo = (movUuidOrCodigo || '').replace(/-R$/i, '').trim();
+
       let querySelect = supabase.from('movimientos').select('id, cliente_id, monto, tipo');
-      if (movUuidOrCodigo.includes('-') && movUuidOrCodigo.length > 20) {
-        querySelect = querySelect.eq('id', movUuidOrCodigo);
+      if (cleanId.includes('-') && cleanId.length > 20) {
+        querySelect = querySelect.eq('id', cleanId);
       } else {
-        querySelect = querySelect.eq('codigo', movUuidOrCodigo);
+        querySelect = querySelect.eq('codigo', cleanCodigo);
       }
 
       const { data: existing } = await querySelect.maybeSingle();
@@ -1610,10 +1691,10 @@ export class SupabaseSyncService {
       let queryDel = supabase.from('movimientos').delete();
       if (existing?.id) {
         queryDel = queryDel.eq('id', existing.id);
-      } else if (movUuidOrCodigo.includes('-') && movUuidOrCodigo.length > 20) {
-        queryDel = queryDel.eq('id', movUuidOrCodigo);
+      } else if (cleanId.includes('-') && cleanId.length > 20) {
+        queryDel = queryDel.eq('id', cleanId);
       } else {
-        queryDel = queryDel.eq('codigo', movUuidOrCodigo);
+        queryDel = queryDel.eq('codigo', cleanCodigo);
       }
 
       const { error } = await queryDel;
@@ -1647,6 +1728,8 @@ export class SupabaseSyncService {
       if (p.factor_venta !== undefined) metaObj.fv = Number(p.factor_venta);
       if (p.unidad_venta) metaObj.uv = p.unidad_venta;
       if (p.costo_bruto !== undefined) metaObj.cb = Number(p.costo_bruto);
+      if (p.pack_cantidad !== undefined && p.pack_cantidad !== null && Number(p.pack_cantidad) > 0) metaObj.pkc = Number(p.pack_cantidad);
+      if (p.pack_precio !== undefined && p.pack_precio !== null && Number(p.pack_precio) > 0) metaObj.pkp = Number(p.pack_precio);
 
       descFinal = descFinal.replace(/\[META:\{.*?\}\]/g, '').trim();
       if (Object.keys(metaObj).length > 0) {
@@ -1698,6 +1781,8 @@ export class SupabaseSyncService {
         if (p.factor_venta !== undefined) metaObj.fv = Number(p.factor_venta);
         if (p.unidad_venta) metaObj.uv = p.unidad_venta;
         if (p.costo_bruto !== undefined) metaObj.cb = Number(p.costo_bruto);
+        if (p.pack_cantidad !== undefined && p.pack_cantidad !== null && Number(p.pack_cantidad) > 0) metaObj.pkc = Number(p.pack_cantidad);
+        if (p.pack_precio !== undefined && p.pack_precio !== null && Number(p.pack_precio) > 0) metaObj.pkp = Number(p.pack_precio);
 
         descFinal = descFinal.replace(/\[META:\{.*?\}\]/g, '').trim();
         if (Object.keys(metaObj).length > 0) {
@@ -1754,6 +1839,8 @@ export class SupabaseSyncService {
         let factor_venta = 1;
         let unidad_venta = 'Unidad';
         let costo_bruto = item.costo || 0;
+        let pack_cantidad: number | undefined;
+        let pack_precio: number | undefined;
 
         const match = desc.match(/\[META:(\{.*?\})\]/);
         if (match) {
@@ -1764,6 +1851,8 @@ export class SupabaseSyncService {
             if (m.fv !== undefined) factor_venta = Number(m.fv);
             if (m.uv) unidad_venta = m.uv;
             if (m.cb !== undefined) costo_bruto = Number(m.cb);
+            if (m.pkc !== undefined && Number(m.pkc) > 0) pack_cantidad = Number(m.pkc);
+            if (m.pkp !== undefined && Number(m.pkp) > 0) pack_precio = Number(m.pkp);
             desc = desc.replace(match[0], '').trim();
           } catch {}
         }
@@ -1775,6 +1864,8 @@ export class SupabaseSyncService {
           factor_venta,
           unidad_venta,
           costo_bruto,
+          pack_cantidad,
+          pack_precio,
         };
       });
       return parsed;

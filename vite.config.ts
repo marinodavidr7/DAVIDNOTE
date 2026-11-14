@@ -48,6 +48,56 @@ function pistolaLocalBridgePlugin() {
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.end(JSON.stringify({ messages, now: Date.now() }));
       });
+
+      server.middlewares.use('/api/colm-ia/chat', async (req: any, res: any) => {
+        if (req.method === 'POST') {
+          let body = '';
+          req.on('data', (chunk: any) => (body += chunk));
+          req.on('end', async () => {
+            try {
+              const data = JSON.parse(body || '{}');
+              const apiKey = process.env.OPENROUTER_API_KEY || '';
+              const model = data.model || process.env.OPENROUTER_MODEL || 'liquid/lfm-2.5-2.6b:free';
+              const messages = data.messages || [];
+
+              const controller = new AbortController();
+              const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+              const openRouterResp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${apiKey.trim()}`,
+                  'Content-Type': 'application/json',
+                  'HTTP-Referer': 'https://colmapp.app',
+                  'X-OpenRouter-Title': 'COLM IA - Analisis del Negocio'
+                },
+                body: JSON.stringify({
+                  model,
+                  messages,
+                  temperature: 0.2,
+                  max_tokens: 300
+                }),
+                signal: controller.signal
+              });
+              clearTimeout(timeoutId);
+
+              const resultText = await openRouterResp.text();
+              res.setHeader('Content-Type', 'application/json');
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              res.statusCode = openRouterResp.status;
+              res.end(resultText);
+            } catch (err: any) {
+              res.setHeader('Content-Type', 'application/json');
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              res.statusCode = 500;
+              res.end(JSON.stringify({ error: err?.message || 'Error al conectar con OpenRouter' }));
+            }
+          });
+          return;
+        }
+        res.statusCode = 405;
+        res.end();
+      });
     },
   };
 }

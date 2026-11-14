@@ -31,8 +31,9 @@ export const ClientMovementsSpreadsheet: React.FC<ClientMovementsSpreadsheetProp
 
   // Movimientos pendientes: Fiados no pagados en su totalidad
   const movimientosPendientes = useMemo(() => {
+    if (saldoActual <= 0) return [];
     return movimientos.filter((m) => m.tipo === 'Fiado' && !m.pagado);
-  }, [movimientos]);
+  }, [movimientos, saldoActual]);
 
   // Lista a mostrar según el filtro activo
   const movimientosParaMostrar = useMemo(() => {

@@ -11,6 +11,8 @@ export interface ErpProducto {
   marca?: string;
   precio: number;
   precio_mayorista?: number;
+  pack_cantidad?: number;
+  pack_precio?: number;
   costo: number;
   costo_bruto?: number;
   stock: number;
@@ -31,6 +33,21 @@ export interface ErpProducto {
   estado?: 'Activo' | 'Inactivo' | string;
   imagen?: string;
 }
+
+export const parsePrecioDecimal = (val: string | number | undefined): number => {
+  if (typeof val === 'number') return isNaN(val) ? 0 : val;
+  if (!val) return 0;
+  const clean = String(val).replace(/,/g, '.').trim();
+  const num = parseFloat(clean);
+  return isNaN(num) ? 0 : num;
+};
+
+export const formatPrecioVisual = (val: number | string | undefined): string => {
+  const num = typeof val === 'number' ? val : parsePrecioDecimal(val);
+  if (num === 0) return '0.00';
+  const tieneFraccionLarga = (num * 100) % 1 !== 0;
+  return tieneFraccionLarga ? String(num) : num.toFixed(2);
+};
 
 export interface ErpCategoriaConfig {
   id?: string | number;
@@ -65,13 +82,13 @@ interface ProductFormModalProps {
 
 const UNIDADES_MEDIDA = [
   'Unidad',
+  'Libra',
+  'Kg',
   'Caja',
   'Paquete',
   'Six Pack',
   'Fardo',
   'Saco',
-  'Libra',
-  'Kg',
   'Litro',
   'Galón',
 ];
@@ -127,6 +144,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [costoUnitario, setCostoUnitario] = useState('0');
   const [precioVenta, setPrecioVenta] = useState('0');
   const [precioCaja, setPrecioCaja] = useState('0');
+  const [packCantidad, setPackCantidad] = useState('');
+  const [packPrecio, setPackPrecio] = useState('');
 
   // 6. Imagen del Producto
   const [imagenUrl, setImagenUrl] = useState('');
@@ -166,14 +185,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const cUnit = Number(p.costo ?? 0);
     const fComp = Number(p.factor_compra ?? 1) || 1;
     const cBruto = Number(p.costo_bruto ?? cUnit * fComp);
-    setCostoUnitario(String(cUnit));
-    setCostoBruto(String(cBruto));
+    setCostoUnitario(formatPrecioVisual(cUnit));
+    setCostoBruto(formatPrecioVisual(cBruto));
 
     const pUnit = Number(p.precio ?? 0);
     const fVent = Number(p.factor_venta ?? 1) || 1;
     const pMay = Number(p.precio_mayorista ?? pUnit * fVent);
-    setPrecioVenta(String(pUnit));
-    setPrecioCaja(String(pMay));
+    setPrecioVenta(formatPrecioVisual(pUnit));
+    setPrecioCaja(formatPrecioVisual(pMay));
+
+    setPackCantidad(p.pack_cantidad ? String(p.pack_cantidad) : '');
+    setPackPrecio(p.pack_precio ? formatPrecioVisual(p.pack_precio) : '');
 
     setImagenUrl(p.imagen || '');
   };
@@ -213,6 +235,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setCostoUnitario('0');
       setPrecioVenta('0');
       setPrecioCaja('0');
+      setPackCantidad('');
+      setPackPrecio('');
       setImagenUrl('');
     }
   }, [open, initialProduct]);
@@ -239,25 +263,28 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   // Sincronización automática de Costo Bruto <-> Costo Unitario según Factor de Compra
   const handleCostoBrutoChange = (val: string) => {
     setCostoBruto(val);
-    const bruto = parseFloat(val) || 0;
-    const factor = Math.max(1, parseFloat(factorCompra) || 1);
-    setCostoUnitario((bruto / factor).toFixed(2));
+    const bruto = parsePrecioDecimal(val);
+    const factor = Math.max(1, parsePrecioDecimal(factorCompra) || 1);
+    const u = bruto / factor;
+    setCostoUnitario((u * 100) % 1 === 0 ? u.toFixed(2) : String(Math.round(u * 10000) / 10000));
   };
 
   const handleCostoUnitarioChange = (val: string) => {
     setCostoUnitario(val);
-    const unit = parseFloat(val) || 0;
-    const factor = Math.max(1, parseFloat(factorCompra) || 1);
-    setCostoBruto((unit * factor).toFixed(2));
+    const unit = parsePrecioDecimal(val);
+    const factor = Math.max(1, parsePrecioDecimal(factorCompra) || 1);
+    const b = unit * factor;
+    setCostoBruto((b * 100) % 1 === 0 ? b.toFixed(2) : String(Math.round(b * 10000) / 10000));
   };
 
   // Sincronización de Precio Venta <-> Precio Caja según Factor de Venta
   const handlePrecioVentaChange = (val: string) => {
     setPrecioVenta(val);
-    const unit = parseFloat(val) || 0;
-    const factor = Math.max(1, parseFloat(factorVenta) || 1);
+    const unit = parsePrecioDecimal(val);
+    const factor = Math.max(1, parsePrecioDecimal(factorVenta) || 1);
     if (factor > 1) {
-      setPrecioCaja((unit * factor).toFixed(2));
+      const m = unit * factor;
+      setPrecioCaja((m * 100) % 1 === 0 ? m.toFixed(2) : String(Math.round(m * 10000) / 10000));
     }
   };
 
@@ -281,8 +308,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
-  const costoNum = parseFloat(costoUnitario) || 0;
-  const precioNum = parseFloat(precioVenta) || 0;
+  const costoNum = parsePrecioDecimal(costoUnitario);
+  const precioNum = parsePrecioDecimal(precioVenta);
   const ganancia = precioNum - costoNum;
   const margenPct = precioNum > 0 ? Math.round(((precioNum - costoNum) / precioNum) * 100) : 0;
 
@@ -327,21 +354,23 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         unidad_medida: unidadMedida,
         usa_envase: usaEnvase ? 1 : 0,
         botellas_por_huacal: parseInt(botellasHuacal, 10) || 0,
-        costo_huacal: parseFloat(costoHuacal) || 0,
-        costo_botella: parseFloat(costoBotella) || 0,
+        costo_huacal: parsePrecioDecimal(costoHuacal),
+        costo_botella: parsePrecioDecimal(costoBotella),
         unidad_compra: unidadCompra,
-        factor_compra: parseFloat(factorCompra) || 1,
+        factor_compra: parsePrecioDecimal(factorCompra) || 1,
         unidad_venta: unidadVenta,
-        factor_venta: parseFloat(factorVenta) || 1,
-        stock: parseFloat(stock) || 0,
-        stock_minimo: parseFloat(stockMinimo) || 0,
-        stock_maximo: parseFloat(stockMaximo) || 0,
+        factor_venta: parsePrecioDecimal(factorVenta) || 1,
+        stock: stock.trim() === '' ? 0 : Math.max(0, parsePrecioDecimal(stock)),
+        stock_minimo: stockMinimo.trim() === '' ? 0 : Math.max(0, parsePrecioDecimal(stockMinimo)),
+        stock_maximo: stockMaximo.trim() === '' ? 0 : Math.max(0, parsePrecioDecimal(stockMaximo)),
         ubicacion: ubicacion.trim(),
         proveedor_default: proveedorDefault ? Number(proveedorDefault) : null,
-        costo_bruto: parseFloat(costoBruto) || 0,
+        costo_bruto: parsePrecioDecimal(costoBruto),
         costo: costoNum,
         precio: precioNum,
-        precio_mayorista: parseFloat(precioCaja) || 0,
+        precio_mayorista: parsePrecioDecimal(precioCaja),
+        pack_cantidad: parsePrecioDecimal(packCantidad) > 0 ? parsePrecioDecimal(packCantidad) : undefined,
+        pack_precio: parsePrecioDecimal(packPrecio) > 0 ? parsePrecioDecimal(packPrecio) : undefined,
         imagen: imagenUrl.trim(),
       });
       if (ok !== false) {
@@ -546,6 +575,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   ))}
                 </select>
                 <label className="floating-label select-lbl">Unidad de Medida Base</label>
+                {['libra', 'kg', 'lb', 'kilo'].includes(unidadMedida.toLowerCase()) && (
+                  <div style={{ fontSize: '0.74rem', color: '#38bdf8', marginTop: 4, fontWeight: 700 }}>
+                    ⚖️ Al vender por {unidadMedida}, el POS abrirá la Balanza Digital para pedir peso o dinero (RD$).
+                  </div>
+                )}
               </div>
             </div>
 
@@ -581,7 +615,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <div className="floating-group">
                       <input
                         type="number"
-                        step="0.01"
+                        step="any"
                         className="floating-input"
                         placeholder=" "
                         value={costoHuacal}
@@ -593,7 +627,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <div className="floating-group">
                       <input
                         type="number"
-                        step="0.01"
+                        step="any"
                         className="floating-input"
                         placeholder=" "
                         value={costoBotella}
@@ -689,14 +723,35 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               <div className="floating-group">
                 <input
                   type="number"
-                  step="0.01"
-                  required
+                  step="any"
+                  min="0"
                   className="floating-input"
                   placeholder=" "
                   value={stock}
                   onChange={(e) => setStock(e.target.value)}
                 />
-                <label className="floating-label">Stock Actual *</label>
+                <label className="floating-label">Stock Actual (puede ser 0)</label>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4, fontSize: '0.74rem', color: '#94a3b8' }}>
+                  <span>📦 Puedes dejar el stock en <strong>0</strong> si aún no tienes mercancía en el colmado.</span>
+                  {stock !== '0' && (
+                    <button
+                      type="button"
+                      onClick={() => setStock('0')}
+                      style={{
+                        background: 'rgba(255,255,255,0.08)',
+                        border: '1px solid rgba(255,255,255,0.15)',
+                        color: '#cbd5e1',
+                        borderRadius: 4,
+                        padding: '1px 6px',
+                        fontSize: '0.7rem',
+                        cursor: 'pointer',
+                        fontWeight: 700,
+                      }}
+                    >
+                      Poner en 0
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="pf-two-cols">
@@ -759,52 +814,120 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               <div className="pf-two-cols">
                 <div className="floating-group">
                   <input
-                    type="number"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     className="floating-input"
                     placeholder=" "
                     value={costoBruto}
-                    onChange={(e) => handleCostoBrutoChange(e.target.value)}
+                    onChange={(e) => handleCostoBrutoChange(e.target.value.replace(/[^0-9.,]/g, ''))}
                   />
                   <label className="floating-label">Costo Bruto ($)</label>
                 </div>
 
                 <div className="floating-group">
                   <input
-                    type="number"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     className="floating-input"
                     placeholder=" "
                     value={costoUnitario}
-                    onChange={(e) => handleCostoUnitarioChange(e.target.value)}
+                    onChange={(e) => handleCostoUnitarioChange(e.target.value.replace(/[^0-9.,]/g, ''))}
                   />
                   <label className="floating-label">Costo Unitario ($)</label>
                 </div>
 
                 <div className="floating-group">
                   <input
-                    type="number"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     required
                     className="floating-input"
                     placeholder=" "
                     value={precioVenta}
-                    onChange={(e) => handlePrecioVentaChange(e.target.value)}
+                    onChange={(e) => handlePrecioVentaChange(e.target.value.replace(/[^0-9.,]/g, ''))}
                   />
                   <label className="floating-label">Precio Venta ($) *</label>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block pl-1">
+                    Soporta decimales libres como 3.3333 o 3,3333
+                  </span>
                 </div>
 
                 <div className="floating-group">
                   <input
-                    type="number"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     className="floating-input"
                     placeholder=" "
                     value={precioCaja}
-                    onChange={(e) => setPrecioCaja(e.target.value)}
+                    onChange={(e) => setPrecioCaja(e.target.value.replace(/[^0-9.,]/g, ''))}
                   />
                   <label className="floating-label">Precio Caja / Mayorista ($)</label>
                 </div>
+              </div>
+
+              {/* OFERTA POR LOTE / CANTIDAD (ej: 3 por 10 pesos) */}
+              <div className="mt-3 p-3.5 bg-gradient-to-r from-purple-50/90 to-indigo-50/90 border border-purple-200 rounded-2xl">
+                <div className="flex items-center justify-between mb-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-base">🏷️</span>
+                    <span className="text-xs font-black text-purple-950 uppercase tracking-wide">
+                      Venta por Lote / Oferta (ej. 3 por RD$ 10)
+                    </span>
+                  </div>
+                  {parsePrecioDecimal(packCantidad) > 0 && parsePrecioDecimal(packPrecio) > 0 && (
+                    <span className="text-[10px] font-black text-purple-700 bg-purple-200/80 px-2 py-0.5 rounded-full shadow-xs">
+                      ✓ Activa en POS
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-purple-800 mb-2.5 leading-snug">
+                  Configura promociones como <strong>3 unidades por 10 pesos</strong>, <strong>2 por 15</strong>, etc. El POS aplicará automáticamente el precio exacto del lote al registrar esa cantidad.
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-extrabold text-purple-900 uppercase mb-1">
+                      Cantidad del Lote
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Ej: 3"
+                      value={packCantidad}
+                      onChange={(e) => setPackCantidad(e.target.value.replace(/[^0-9.,]/g, ''))}
+                      className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 shadow-2xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-extrabold text-purple-900 uppercase mb-1">
+                      Precio Total del Lote ($)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Ej: 10.00"
+                      value={packPrecio}
+                      onChange={(e) => setPackPrecio(e.target.value.replace(/[^0-9.,]/g, ''))}
+                      className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 shadow-2xs"
+                    />
+                  </div>
+                </div>
+                {parsePrecioDecimal(packCantidad) > 0 && parsePrecioDecimal(packPrecio) > 0 && (
+                  <div className="mt-2.5 pt-2 border-t border-purple-200/90 flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                    <span className="text-purple-900">
+                      Equivale a <strong>RD$ {(parsePrecioDecimal(packPrecio) / parsePrecioDecimal(packCantidad)).toFixed(4)}</strong> por unidad
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const unit = parsePrecioDecimal(packPrecio) / parsePrecioDecimal(packCantidad);
+                        handlePrecioVentaChange(unit.toFixed(4));
+                      }}
+                      className="text-[10px] font-black text-indigo-700 bg-white px-2 py-0.5 rounded-lg border border-indigo-200 hover:bg-indigo-50 shadow-2xs transition cursor-pointer"
+                    >
+                      Copiar a Precio Venta Unitario
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="margin-pill-preview">

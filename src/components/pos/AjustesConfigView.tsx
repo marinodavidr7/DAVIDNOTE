@@ -33,6 +33,8 @@ interface AjustesConfigViewProps {
   onUpdateItbis: (enabled: boolean, rate: number) => void;
   showToast: (titulo: string, msj?: string, tipo?: 'success' | 'error' | 'info' | 'warning') => void;
   onOpenCloudBackup?: () => void;
+  onOpenFiscalProfile?: () => void;
+  fiscalProfile?: any;
 }
 
 export const AjustesConfigView: React.FC<AjustesConfigViewProps> = ({
@@ -41,6 +43,8 @@ export const AjustesConfigView: React.FC<AjustesConfigViewProps> = ({
   onUpdateItbis,
   showToast,
   onOpenCloudBackup,
+  onOpenFiscalProfile,
+  fiscalProfile,
 }) => {
   // ITBIS State
   const [itbisEnabled, setItbisEnabled] = useState<boolean>(initialItbisEnabled);
@@ -374,6 +378,86 @@ export const AjustesConfigView: React.FC<AjustesConfigViewProps> = ({
               </div>
             </div>
           )}
+        </div>
+
+        {/* SECCIÓN: FACTURACIÓN ELECTRÓNICA e-CF DGII (LEY 32-23) */}
+        <div
+          style={{
+            background: 'var(--surface, #121727)',
+            border: '1px solid var(--border, #222d47)',
+            borderRadius: 16,
+            padding: '20px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 16,
+            boxSizing: 'border-box',
+            width: '100%',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border, #222d47)', paddingBottom: 12, flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ fontSize: '1.3rem' }}>🇩🇴</span>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#f8fafc' }}>
+                  Facturación Electrónica e-CF DGII (Ley 32-23)
+                </h3>
+                <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: '#94a3b8' }}>
+                  Emisión fiscal oficial: e-CF 31 (Crédito Fiscal), e-CF 32 (Consumo) y comprobantes electrónicos
+                </p>
+              </div>
+            </div>
+            {onOpenFiscalProfile && (
+              <button
+                type="button"
+                onClick={onOpenFiscalProfile}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '8px 14px',
+                  borderRadius: 10,
+                  border: '1px solid #10b981',
+                  background: 'rgba(16, 185, 129, 0.16)',
+                  color: '#34d399',
+                  fontWeight: 800,
+                  fontSize: '0.82rem',
+                  cursor: 'pointer',
+                }}
+              >
+                ⚙️ Configurar Perfil Fiscal e-CF
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
+            <div style={{ background: '#0a0f1d', padding: 12, borderRadius: 10, border: '1px solid #1e293b' }}>
+              <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700 }}>ESTADO EN DGII</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981', boxShadow: '0 0 8px #10b981' }} />
+                <span style={{ fontWeight: 800, color: '#34d399', fontSize: '0.9rem' }}>
+                  {fiscalProfile?.status === 'enabled' ? 'Habilitado (Activo)' : 'Listo para Emisión'}
+                </span>
+              </div>
+            </div>
+            <div style={{ background: '#0a0f1d', padding: 12, borderRadius: 10, border: '1px solid #1e293b' }}>
+              <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700 }}>RNC EMISOR</div>
+              <div style={{ fontWeight: 800, color: '#f8fafc', fontSize: '0.9rem', marginTop: 4 }}>
+                {fiscalProfile?.rnc || rnc || 'No configurado'}
+              </div>
+            </div>
+            <div style={{ background: '#0a0f1d', padding: 12, borderRadius: 10, border: '1px solid #1e293b' }}>
+              <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700 }}>RAZÓN SOCIAL / NOMBRE</div>
+              <div style={{ fontWeight: 800, color: '#f8fafc', fontSize: '0.9rem', marginTop: 4 }}>
+                {fiscalProfile?.legalName || nombreNegocio || 'Colmapp'}
+              </div>
+            </div>
+            <div style={{ background: '#0a0f1d', padding: 12, borderRadius: 10, border: '1px solid #1e293b' }}>
+              <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700 }}>PROVEEDOR PSFE</div>
+              <div style={{ fontWeight: 800, color: '#a5b4fc', fontSize: '0.9rem', marginTop: 4 }}>
+                DGII Sandbox (Desacoplado)
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* SECCIÓN 2: DATOS DEL COLMADO PARA TICKET / FACTURA */}

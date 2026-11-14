@@ -2359,22 +2359,28 @@
 /* ── Registrar Movimiento (100% ERP_MDRPOST_TSX) ── */
 .mdrpost-pos-scope .registrar-mov-page,
 .mdrpost-pos-scope .registrar-mov-content {
-  overflow: hidden !important;
-  overflow-y: hidden !important;
+  overflow-y: auto !important;
   overflow-x: hidden !important;
-  scrollbar-width: none !important;
+  scrollbar-width: thin !important;
+  scrollbar-color: #6366f1 rgba(255, 255, 255, 0.05) !important;
+  padding-bottom: 24px !important;
 }
 
 .mdrpost-pos-scope .registrar-mov-page::-webkit-scrollbar,
 .mdrpost-pos-scope .registrar-mov-content::-webkit-scrollbar {
-  display: none !important;
-  width: 0 !important;
-  height: 0 !important;
+  width: 6px !important;
+  display: block !important;
+}
+
+.mdrpost-pos-scope .registrar-mov-page::-webkit-scrollbar-thumb,
+.mdrpost-pos-scope .registrar-mov-content::-webkit-scrollbar-thumb {
+  background: #6366f1 !important;
+  border-radius: 999px !important;
 }
 
 .mdrpost-pos-scope .entry-layout-tsx {
   display: grid;
-  grid-template-columns: 1.4fr 1fr;
+  grid-template-columns: 1.45fr 1fr;
   gap: 18px;
   align-items: start;
 }
@@ -2388,6 +2394,11 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.mdrpost-pos-scope .entry-summary-card-tsx {
+  position: sticky;
+  top: 12px;
 }
 
 .mdrpost-pos-scope .entry-summary-card-tsx h3 {
@@ -3533,5 +3544,103 @@
 
   .mdrpost-pos-scope .pf-grid-tsx {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   REGLAS DE IMPRESIÓN LIMPIA PARA TICKETS Y FACTURAS FISCALES e-CF
+   ══════════════════════════════════════════════════════════════════ */
+@media print {
+  @page {
+    margin: 0;
+    size: 80mm auto;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html, body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+
+  /* Ocultar elementos de navegación, modales, barras laterales y botones */
+  .no-print,
+  .erp-pos-sidebar,
+  .erp-sidebar-nav,
+  .main-container,
+  .inv-topbar-tsx,
+  header,
+  footer,
+  button,
+  a {
+    display: none !important;
+  }
+
+  /* Desactivar fondo oscuro de modales, marcos y desenfoques */
+  .receipt-modal-backdrop,
+  .modal-backdrop,
+  .modal {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: block !important;
+    width: 100% !important;
+    box-shadow: none !important;
+  }
+
+  .receipt-modal-card,
+  .modal-content {
+    position: static !important;
+    background: #ffffff !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .receipt-scroll-container {
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  /* Alinear ticket térmico para rollo POS */
+  #colmapp-ecf-printable-ticket,
+  #colmapp-regular-ticket-printable,
+  .printable-receipt-area {
+    display: block !important;
+    position: static !important;
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 auto !important;
+    padding: 4mm 3mm 8mm 3mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 12px !important;
+  }
+
+  #colmapp-ecf-printable-ticket *,
+  #colmapp-regular-ticket-printable *,
+  .printable-receipt-area * {
+    color: #000000 !important;
+    box-shadow: none !important;
   }
 }

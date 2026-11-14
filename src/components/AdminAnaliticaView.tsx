@@ -16,7 +16,9 @@ import {
   ShieldAlert,
   Info,
   FileText,
-  Check
+  Check,
+  Bot,
+  Sparkles
 } from 'lucide-react';
 import { ClienteCalculado, Movimiento } from '../types';
 import { store } from '../services/storeService';
@@ -34,6 +36,11 @@ import { AnaliticaPatronSemanal } from './analitica/AnaliticaPatronSemanal';
 import { AnaliticaDistribucionCredito } from './analitica/AnaliticaDistribucionCredito';
 import { AnaliticaHorariosPico } from './analitica/AnaliticaHorariosPico';
 import { ReporteDeudaModal } from './ReporteDeudaModal';
+import { colmIaService } from '../services/colmIaService';
+import { ColmIaChatView } from './analitica/ColmIaChatView';
+import { ColmIaDiagnosticoView } from './analitica/ColmIaDiagnosticoView';
+import { ErpProducto } from './pos/ProductFormModal';
+import { OrdenCompra } from '../services/purchaseOrderService';
 
 interface AdminAnaliticaViewProps {
   clientes: ClienteCalculado[];
@@ -71,6 +78,9 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
   onVolver,
   vibrate
 }) => {
+  const [pestanaPrincipal, setPestanaPrincipal] = useState<'colm-ia' | 'diagnostico' | 'graficos'>('colm-ia');
+  const [productos] = useState<ErpProducto[]>(() => colmIaService.leerProductos());
+  const [ordenes] = useState<OrdenCompra[]>(() => colmIaService.leerOrdenesCompra());
   const [exportado, setExportado] = useState(false);
   const [isReporteModalOpen, setIsReporteModalOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<{ id: string; title: string; message: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
@@ -193,36 +203,110 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
       </div>
 
       <div className="w-full px-3 py-4 lg:px-6 xl:px-10 lg:py-6 pt-[calc(4.75rem+env(safe-area-inset-top))] lg:pt-6 space-y-5">
-        {/* TARJETA DESTACADA: REPORTE DE DEUDA MENSUAL */}
-        <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shrink-0 shadow-md shadow-blue-500/20">
-              <FileText className="w-6 h-6 text-yellow-300" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-base sm:text-lg font-black text-white leading-tight">
-                  Reporte de Deuda Mensual
-                </h3>
-                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-blue-500/30 text-blue-300 border border-blue-400/30">
-                  PDF & WhatsApp
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                Descarga el informe oficial en PDF con desglose contable o comparte el resumen formateado por WhatsApp para cobros y seguimiento de cartera.
-              </p>
-            </div>
-          </div>
+        {/* SELECTOR DE PESTAÑAS PRINCIPALES DEL MÓDULO ANÁLISIS DEL NEGOCIO */}
+        <div className="flex items-center gap-2 p-1.5 bg-slate-200/90 rounded-2xl w-full sm:w-fit overflow-x-auto shadow-inner">
+          <button
+            type="button"
+            onClick={() => { vibrate(10); setPestanaPrincipal('colm-ia'); }}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              pestanaPrincipal === 'colm-ia'
+                ? 'bg-gradient-to-r from-blue-700 via-indigo-700 to-purple-700 text-white shadow-md'
+                : 'text-slate-700 hover:text-slate-900 hover:bg-white/60'
+            }`}
+          >
+            <Bot className="w-4 h-4 text-yellow-300" />
+            <span>🤖 Consejero COLM IA</span>
+          </button>
 
           <button
             type="button"
-            onClick={() => { vibrate(15); setIsReporteModalOpen(true); }}
-            className="w-full md:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-black shadow-md shadow-blue-600/30 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer shrink-0"
+            onClick={() => { vibrate(10); setPestanaPrincipal('diagnostico'); }}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              pestanaPrincipal === 'diagnostico'
+                ? 'bg-gradient-to-r from-blue-700 via-indigo-700 to-purple-700 text-white shadow-md'
+                : 'text-slate-700 hover:text-slate-900 hover:bg-white/60'
+            }`}
           >
-            <FileText className="w-4 h-4" />
-            <span>Generar Reporte</span>
+            <Sparkles className="w-4 h-4 text-indigo-400" />
+            <span>🔍 Diagnóstico y Plan</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { vibrate(10); setPestanaPrincipal('graficos'); }}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              pestanaPrincipal === 'graficos'
+                ? 'bg-gradient-to-r from-blue-700 via-indigo-700 to-purple-700 text-white shadow-md'
+                : 'text-slate-700 hover:text-slate-900 hover:bg-white/60'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4 text-emerald-500" />
+            <span>📊 Cartera y Gráficos</span>
           </button>
         </div>
+
+        {/* 1. VISTA COLM IA (CONSEJERO ANALÍTICO-FINANCIERO) */}
+        {pestanaPrincipal === 'colm-ia' && (
+          <ColmIaChatView
+            productos={productos}
+            clientes={clientes}
+            movimientos={historial}
+            ordenes={ordenes}
+            nombreColmado={nombreColmado}
+            vibrate={vibrate}
+            onCambiarTabDiagnostico={() => setPestanaPrincipal('diagnostico')}
+          />
+        )}
+
+        {/* 2. VISTA DIAGNÓSTICO DETALLADO (FUNCIONES A - U) */}
+        {pestanaPrincipal === 'diagnostico' && (
+          <ColmIaDiagnosticoView
+            productos={productos}
+            clientes={clientes}
+            movimientos={historial}
+            ordenes={ordenes}
+            nombreColmado={nombreColmado}
+            vibrate={vibrate}
+            onConsultarIa={(q) => {
+              vibrate(10);
+              setPestanaPrincipal('colm-ia');
+            }}
+          />
+        )}
+
+        {/* 3. VISTA GRÁFICOS DE CARTERA Y REPORTES */}
+        {pestanaPrincipal === 'graficos' && (
+          <div className="space-y-5">
+            {/* TARJETA DESTACADA: REPORTE DE DEUDA MENSUAL */}
+            <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shrink-0 shadow-md shadow-blue-500/20">
+                  <FileText className="w-6 h-6 text-yellow-300" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-base sm:text-lg font-black text-white leading-tight">
+                      Reporte de Deuda Mensual
+                    </h3>
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-blue-500/30 text-blue-300 border border-blue-400/30">
+                      PDF & WhatsApp
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                    Descarga el informe oficial en PDF con desglose contable o comparte el resumen formateado por WhatsApp para cobros y seguimiento de cartera.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => { vibrate(15); setIsReporteModalOpen(true); }}
+                className="w-full md:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-black shadow-md shadow-blue-600/30 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer shrink-0"
+              >
+                <FileText className="w-4 h-4" />
+                <span>Generar Reporte</span>
+              </button>
+            </div>
         {sinDatos && (
           <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs text-center">
             <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3">
@@ -625,6 +709,8 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
               </div>
             </section>
           </>
+        )}
+          </div>
         )}
       </div>
 

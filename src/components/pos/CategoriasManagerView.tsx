@@ -6,65 +6,319 @@ import {
   Copy,
   Trash2,
   Search,
-  Filter,
   X,
   Check,
   Layers,
-  RotateCcw,
-  Sparkles,
   Bookmark,
-  FolderTree,
-  Edit2,
   Building2,
+  ChevronDown,
+  ChevronRight,
+  ChevronsUpDown,
+  MoreVertical,
+  Edit2,
+  FolderPlus,
+  GripVertical,
+  MoveRight,
   CheckCircle2,
   AlertCircle,
-  ChevronDown
+  RefreshCw
 } from 'lucide-react';
-import { ErpCategoriaConfig } from './ProductFormModal';
+import { ErpCategoriaConfig, ErpProducto } from './ProductFormModal';
 
 interface CategoriasManagerViewProps {
   categorias: ErpCategoriaConfig[];
   departamentos: string[];
+  products?: ErpProducto[];
   onSaveCategorias: (cats: ErpCategoriaConfig[]) => void;
   onSaveDepartamentos?: (deptos: string[]) => void;
   showToast: (titulo: string, msj?: string, tipo?: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
+// Fallback solo si no existe absolutamente ningún producto ni categoría en la app
+const DEFAULT_CATEGORIAS_EJEMPLO: Array<ErpCategoriaConfig & { activa?: boolean }> = [
+  {
+    id: 'cat-1',
+    nombre: 'Ace, Jabon, Cloro, Aromatizante',
+    departamento: 'DETERGENTE',
+    subcategorias: ['Grande', 'Mediano', 'Pequeño'],
+    marcas: ['Brillante', 'Hispano', 'Macier'],
+    activa: true,
+    estado: 'Activo',
+  },
+  {
+    id: 'cat-2',
+    nombre: 'Batidos',
+    departamento: 'ALIMENTOS Y BEBIDAS',
+    subcategorias: ['Frutas Naturales', 'Con Leche'],
+    marcas: ['MDRPost', 'Natural'],
+    activa: true,
+    estado: 'Activo',
+  },
+  {
+    id: 'cat-3',
+    nombre: 'Comidas',
+    departamento: 'ALIMENTOS Y BEBIDAS',
+    subcategorias: ['Hamburguesas', 'Hot Dogs', 'Combos'],
+    marcas: ['MDRPost', 'Artesanal'],
+    activa: true,
+    estado: 'Activo',
+  },
+  {
+    id: 'cat-4',
+    nombre: 'Bebidas',
+    departamento: 'ALIMENTOS Y BEBIDAS',
+    subcategorias: ['Jugos y Néctares', 'Refrescos', 'Agua'],
+    marcas: ['Petit', 'Country Club', 'Presidente'],
+    activa: true,
+    estado: 'Activo',
+  },
+  {
+    id: 'cat-5',
+    nombre: 'Granos y Cereales',
+    departamento: 'ABARROTES Y COLMADOS',
+    subcategorias: ['Arroz', 'Habichuelas', 'Azúcar'],
+    marcas: [],
+    activa: true,
+    estado: 'Activo',
+  },
+  {
+    id: 'cat-6',
+    nombre: 'Aceites y Grasas',
+    departamento: 'ABARROTES Y COLMADOS',
+    subcategorias: ['Aceite Vegetal', 'Margarina', 'Mantequilla'],
+    marcas: [],
+    activa: true,
+    estado: 'Activo',
+  },
+  {
+    id: 'cat-7',
+    nombre: 'Lácteos',
+    departamento: 'LÁCTEOS Y EMBUTIDOS',
+    subcategorias: ['Leche', 'Quesos', 'Huevos'],
+    marcas: ['Chuleta', 'Salami'],
+    activa: true,
+    estado: 'Activo',
+  },
+];
+
+const DEFAULT_DEPTOS_EJEMPLO = [
+  'ALIMENTOS Y BEBIDAS',
+  'ABARROTES Y COLMADOS',
+  'LÁCTEOS Y EMBUTIDOS',
+  'DETERGENTE',
+  'CUIDADO PERSONAL',
+  'GENERAL',
+];
+
+/**
+ * Unifica e integra la información REAL de categorías, departamentos, subcategorías y marcas
+ * extrayéndola directamente de:
+ * 1) Las props que pasa el POS (categorias, departamentos, products)
+ * 2) El almacenamiento local de productos (mdr_pos_real_products, mdr_pos_demo_products, etc.)
+ * 3) El almacenamiento de categorías de la app (mdr_categorias_tsx, mdr_departamentos_tsx)
+ */
+function getUnifiedCategoriesAndDeptos(
+  propCategorias: ErpCategoriaConfig[],
+  propDepartamentos: string[],
+  propProducts?: ErpProducto[]
+): {
+  unifiedCats: Array<ErpCategoriaConfig & { activa?: boolean }>;
+  unifiedDeptos: string[];
+} {
+  // 1. Recopilar todos los productos disponibles en el sistema
+  const allProds: ErpProducto[] = [];
+  if (Array.isArray(propProducts) && propProducts.length > 0) {
+    allProds.push(...propProducts);
+  }
+  try {
+    const rawReal = localStorage.getItem('mdr_pos_real_products');
+    if (rawReal) {
+      const parsed = JSON.parse(rawReal);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((p) => {
+          if (!allProds.some((ap) => ap.id === p.id && ap.nombre === p.nombre)) {
+            allProds.push(p);
+          }
+        });
+      }
+    }
+  } catch {}
+  try {
+    const rawDemo = localStorage.getItem('mdr_pos_demo_products');
+    if (rawDemo) {
+      const parsed = JSON.parse(rawDemo);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((p) => {
+          if (!allProds.some((ap) => ap.id === p.id && ap.nombre === p.nombre)) {
+            allProds.push(p);
+          }
+        });
+      }
+    }
+  } catch {}
+
+  // 2. Unificar Departamentos (usando Map con clave lowercase para deduplicar limpiamente)
+  const deptosMap = new Map<string, string>();
+
+  const addDepto = (d?: string) => {
+    if (!d) return;
+    const clean = d.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!deptosMap.has(key)) {
+      deptosMap.set(key, clean.toUpperCase());
+    }
+  };
+
+  // Departamentos por props
+  if (Array.isArray(propDepartamentos)) {
+    propDepartamentos.forEach(addDepto);
+  }
+  // Departamentos guardados en localStorage
+  try {
+    const rawDeptos = localStorage.getItem('mdr_departamentos_tsx');
+    if (rawDeptos) {
+      const parsed = JSON.parse(rawDeptos);
+      if (Array.isArray(parsed)) parsed.forEach(addDepto);
+    }
+  } catch {}
+
+  // Departamentos descubiertos en los productos reales
+  allProds.forEach((p) => addDepto(p.departamento));
+
+  // 3. Unificar Categorías
+  const catsMap = new Map<string, ErpCategoriaConfig & { activa?: boolean }>();
+
+  // Cargar categorías existentes (props y localStorage)
+  const rawSourceCats: ErpCategoriaConfig[] = [];
+  if (Array.isArray(propCategorias)) {
+    rawSourceCats.push(...propCategorias);
+  }
+  try {
+    const rawSaved = localStorage.getItem('mdr_categorias_tsx');
+    if (rawSaved) {
+      const parsed = JSON.parse(rawSaved);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((c) => {
+          if (!rawSourceCats.some((sc) => (sc.nombre || '').toLowerCase() === (c.nombre || '').toLowerCase())) {
+            rawSourceCats.push(c);
+          }
+        });
+      }
+    }
+  } catch {}
+
+  rawSourceCats.forEach((c) => {
+    if (!c.nombre) return;
+    const key = c.nombre.trim().toLowerCase();
+    const depto = (c.departamento || 'GENERAL').trim();
+    addDepto(depto);
+    catsMap.set(key, {
+      ...c,
+      nombre: c.nombre.trim(),
+      departamento: depto.toUpperCase(),
+      subcategorias: Array.from(new Set((c.subcategorias || []).filter(Boolean))),
+      marcas: Array.from(new Set((c.marcas || []).filter(Boolean))),
+      activa: c.activa !== undefined ? c.activa : c.estado !== 'Inactivo',
+      estado: c.estado || 'Activo',
+    });
+  });
+
+  // Extraer e integrar categorías, subcategorías y marcas desde los productos reales
+  allProds.forEach((p) => {
+    const catName = (p.categoria || '').trim();
+    if (!catName) return;
+    const catKey = catName.toLowerCase();
+    const pDepto = (p.departamento || 'GENERAL').trim().toUpperCase();
+    addDepto(pDepto);
+
+    const subTrim = (p.subcategoria || '').trim();
+    const marcaTrim = (p.marca || '').trim();
+
+    const existing = catsMap.get(catKey);
+    if (existing) {
+      // Si la categoría tiene departamento 'GENERAL' pero el producto tiene uno específico, asociarla a ese departamento
+      if (pDepto && (!existing.departamento || existing.departamento.toUpperCase() === 'GENERAL')) {
+        existing.departamento = pDepto;
+      }
+      // Añadir subcategoría del producto si aún no está en la categoría
+      if (subTrim && !existing.subcategorias?.some((s) => s.toLowerCase() === subTrim.toLowerCase())) {
+        existing.subcategorias = [...(existing.subcategorias || []), subTrim];
+      }
+      // Añadir marca del producto si aún no está en la categoría
+      if (marcaTrim && !existing.marcas?.some((m) => m.toLowerCase() === marcaTrim.toLowerCase())) {
+        existing.marcas = [...(existing.marcas || []), marcaTrim];
+      }
+    } else {
+      // Crear nueva categoría descubierta del catálogo de productos
+      catsMap.set(catKey, {
+        id: `cat-real-${catKey.replace(/\s+/g, '-')}`,
+        nombre: catName,
+        departamento: pDepto || 'GENERAL',
+        subcategorias: subTrim ? [subTrim] : [],
+        marcas: marcaTrim ? [marcaTrim] : [],
+        activa: true,
+        estado: 'Activo',
+      });
+    }
+  });
+
+  // Si no hay categorías en absoluto (base de datos vacía sin productos), aplicar catálogo inicial
+  if (catsMap.size === 0) {
+    DEFAULT_CATEGORIAS_EJEMPLO.forEach((c) => {
+      addDepto(c.departamento);
+      catsMap.set(c.nombre.toLowerCase(), { ...c, departamento: c.departamento?.toUpperCase() });
+    });
+  }
+
+  // Asegurar departamentos por defecto si aún estuviera vacío
+  if (deptosMap.size === 0) {
+    DEFAULT_DEPTOS_EJEMPLO.forEach(addDepto);
+  }
+
+  return {
+    unifiedCats: Array.from(catsMap.values()),
+    unifiedDeptos: Array.from(deptosMap.values()),
+  };
+}
+
 export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
   categorias,
   departamentos: initialDeptos,
+  products,
   onSaveCategorias,
   onSaveDepartamentos,
   showToast,
 }) => {
-  // Lista de categorías con estado de activa / inactiva
-  const [list, setList] = useState<Array<ErpCategoriaConfig & { activa?: boolean }>>(() =>
-    categorias.map((c) => ({
-      ...c,
-      activa: c.activa !== undefined ? c.activa : (c.estado !== 'Inactivo'),
-    }))
-  );
+  // Inicialización inteligente con unificación de productos reales
+  const initialUnified = useMemo(() => {
+    return getUnifiedCategoriesAndDeptos(categorias, initialDeptos, products);
+  }, []);
+
+  // Lista de categorías con estado activa/inactiva
+  const [list, setList] = useState<Array<ErpCategoriaConfig & { activa?: boolean }>>(initialUnified.unifiedCats);
 
   // Lista mutable de departamentos
-  const [deptos, setDeptos] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('mdr_departamentos_tsx');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return initialDeptos && initialDeptos.length > 0
-      ? initialDeptos
-      : ['Alimentos y Bebidas', 'Abarrotes y Colmado', 'Lácteos y Embutidos', 'Cuidado Personal', 'General'];
-  });
+  const [deptos, setDeptos] = useState<string[]>(initialUnified.unifiedDeptos);
 
-  // Estados de Búsqueda y los 4 Filtros
+  // Estado de cambios pendientes sin guardar
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+
+  // Sincronizar automáticamente cuando cambien las props (por ejemplo al cargar productos reales de Supabase o crear productos)
+  useEffect(() => {
+    if (!hasUnsavedChanges) {
+      const fresh = getUnifiedCategoriesAndDeptos(categorias, initialDeptos, products);
+      setList(fresh.unifiedCats);
+      setDeptos(fresh.unifiedDeptos);
+    }
+  }, [categorias, initialDeptos, products, hasUnsavedChanges]);
+
+  // Estados de barra de herramientas (Búsqueda y Filtro por estado)
   const [search, setSearch] = useState('');
-  const [selectedDepto, setSelectedDepto] = useState('all');
-  const [selectedCat, setSelectedCat] = useState('all');
-  const [selectedMarca, setSelectedMarca] = useState('all');
-  const [selectedSubcat, setSelectedSubcat] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'activa' | 'inactiva'>('all');
+
+  // Estado de secciones colapsadas por departamento { [deptoName]: boolean }
+  const [collapsedDeptos, setCollapsedDeptos] = useState<Record<string, boolean>>({});
 
   // Modales
   const [modalNewOpen, setModalNewOpen] = useState(false);
@@ -73,7 +327,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
 
   // Formulario nueva categoría
   const [newNombre, setNewNombre] = useState('');
-  const [newDepto, setNewDepto] = useState(deptos[0] || 'General');
+  const [newDepto, setNewDepto] = useState(deptos[0] || 'GENERAL');
   const [newSubcats, setNewSubcats] = useState('');
   const [newMarcas, setNewMarcas] = useState('');
 
@@ -82,12 +336,34 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
   const [editingDeptoOld, setEditingDeptoOld] = useState<string | null>(null);
   const [editingDeptoNew, setEditingDeptoNew] = useState('');
 
-  // Estados para añadir subcategoría / marca inline en tarjeta
+  // Menú contextual "⋯" en tarjeta
+  const [openMenuCatId, setOpenMenuCatId] = useState<string | number | null>(null);
+
+  // Edición inline de chips: añadir subcat o marca
   const [addingSubcatForId, setAddingSubcatForId] = useState<string | number | null>(null);
   const [tempSubcatInput, setTempSubcatInput] = useState('');
-
   const [addingMarcaForId, setAddingMarcaForId] = useState<string | number | null>(null);
   const [tempMarcaInput, setTempMarcaInput] = useState('');
+
+  // Expansión de chips (+N más)
+  const [expandedSubcats, setExpandedSubcats] = useState<Record<string, boolean>>({});
+  const [expandedMarcas, setExpandedMarcas] = useState<Record<string, boolean>>({});
+
+  // Estado para el modal personalizado de confirmación (reemplaza los window.confirm nativos)
+  const [confirmDialog, setConfirmDialog] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    detail?: string;
+    confirmLabel: string;
+    cancelLabel?: string;
+    danger?: boolean;
+    onConfirm: () => void;
+  } | null>(null);
+
+  // Drag and Drop entre departamentos
+  const [draggedCatId, setDraggedCatId] = useState<string | number | null>(null);
+  const [dragOverDepto, setDragOverDepto] = useState<string | null>(null);
 
   // Sincronizar cambios de departamentos a localStorage y padre
   const persistDeptos = (newDeptosList: string[]) => {
@@ -100,21 +376,39 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
     }
   };
 
+  // Forzar sincronización manual directa con los productos reales del POS
+  const handleSyncWithProducts = () => {
+    const fresh = getUnifiedCategoriesAndDeptos(categorias, deptos, products);
+    setList(fresh.unifiedCats);
+    setDeptos(fresh.unifiedDeptos);
+    persistDeptos(fresh.unifiedDeptos);
+    onSaveCategorias(fresh.unifiedCats);
+    try {
+      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(fresh.unifiedCats));
+      localStorage.setItem('mdr_departamentos_tsx', JSON.stringify(fresh.unifiedDeptos));
+      window.dispatchEvent(new CustomEvent('colmapp_categorias_updated'));
+      window.dispatchEvent(new CustomEvent('mdr_categorias_updated'));
+    } catch {}
+    setHasUnsavedChanges(false);
+    showToast('Sincronizado', 'Categorías y departamentos sincronizados con los productos reales del POS', 'success');
+  };
+
   // Crear nuevo departamento
   const handleCreateDepto = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = newDeptoInput.trim();
+    const cleanName = newDeptoInput.trim().toUpperCase();
     if (!cleanName) {
       showToast('Nombre requerido', 'Ingresa el nombre del departamento', 'warning');
       return;
     }
-    const exists = deptos.some((d) => d.toLowerCase() === cleanName.toLowerCase());
+    const exists = deptos.some((d) => d.toUpperCase() === cleanName);
     if (exists) {
       showToast('Ya existe', `El departamento "${cleanName}" ya está registrado`, 'warning');
       return;
     }
     const updated = [...deptos, cleanName];
     persistDeptos(updated);
+    setHasUnsavedChanges(true);
     setNewDeptoInput('');
     showToast('Departamento creado', `"${cleanName}" añadido con éxito`, 'success');
   };
@@ -123,133 +417,149 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
   const handleRenameDepto = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingDeptoOld) return;
-    const cleanNew = editingDeptoNew.trim();
+    const cleanNew = editingDeptoNew.trim().toUpperCase();
     if (!cleanNew) {
       showToast('Nombre requerido', 'El nombre no puede estar vacío', 'warning');
       return;
     }
-    if (cleanNew.toLowerCase() === editingDeptoOld.toLowerCase()) {
+    if (cleanNew === editingDeptoOld.toUpperCase()) {
       setEditingDeptoOld(null);
       return;
     }
 
-    // Actualizar lista de departamentos
-    const updatedDeptos = deptos.map((d) => (d === editingDeptoOld ? cleanNew : d));
+    const updatedDeptos = deptos.map((d) => (d.toUpperCase() === editingDeptoOld.toUpperCase() ? cleanNew : d));
     persistDeptos(updatedDeptos);
 
-    // Actualizar todas las categorías que tenían este departamento
     const updatedCats = list.map((c) => {
-      if (c.departamento === editingDeptoOld) {
+      if ((c.departamento || '').toUpperCase() === editingDeptoOld.toUpperCase()) {
         return { ...c, departamento: cleanNew };
       }
       return c;
     });
     setList(updatedCats);
-    onSaveCategorias(updatedCats);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updatedCats));
-    } catch {}
+    setHasUnsavedChanges(true);
 
     setEditingDeptoOld(null);
     setEditingDeptoNew('');
     showToast('Departamento renombrado', `Cambiado a "${cleanNew}" y categorías actualizadas`, 'success');
   };
 
-  // Eliminar departamento
+  // Eliminar departamento con modal personalizado
   const handleDeleteDepto = (deptoName: string) => {
     if (deptos.length <= 1) {
       showToast('No permitido', 'Debe existir al menos un departamento', 'warning');
       return;
     }
 
-    const countAssigned = list.filter((c) => c.departamento === deptoName).length;
-    const confirmMsg =
+    const countAssigned = list.filter((c) => (c.departamento || '').toUpperCase() === deptoName.toUpperCase()).length;
+    const detailMsg =
       countAssigned > 0
-        ? `¿Eliminar "${deptoName}"? Las ${countAssigned} categorías asignadas pasarán a "General".`
-        : `¿Eliminar el departamento "${deptoName}"?`;
+        ? `Las ${countAssigned} categorías que están asignadas a este departamento pasarán automáticamente a "GENERAL".`
+        : 'Esta acción no se puede deshacer.';
 
-    if (window.confirm(confirmMsg)) {
-      const updatedDeptos = deptos.filter((d) => d !== deptoName);
-      if (!updatedDeptos.includes('General')) {
-        updatedDeptos.push('General');
-      }
-      persistDeptos(updatedDeptos);
-
-      // Reasignar categorías huérfanas
-      const updatedCats = list.map((c) => {
-        if (c.departamento === deptoName) {
-          return { ...c, departamento: 'General' };
+    setConfirmDialog({
+      isOpen: true,
+      title: '¿Eliminar departamento?',
+      message: `¿Deseas eliminar el departamento "${deptoName}"?`,
+      detail: detailMsg,
+      confirmLabel: 'Eliminar departamento',
+      cancelLabel: 'Cancelar',
+      danger: true,
+      onConfirm: () => {
+        const updatedDeptos = deptos.filter((d) => d.toUpperCase() !== deptoName.toUpperCase());
+        if (!updatedDeptos.some((d) => d.toUpperCase() === 'GENERAL')) {
+          updatedDeptos.push('GENERAL');
         }
-        return c;
-      });
-      setList(updatedCats);
-      onSaveCategorias(updatedCats);
-      try {
-        localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updatedCats));
-      } catch {}
+        persistDeptos(updatedDeptos);
 
-      showToast('Departamento eliminado', `"${deptoName}" fue removido`, 'info');
-    }
+        const updatedCats = list.map((c) => {
+          if ((c.departamento || '').toUpperCase() === deptoName.toUpperCase()) {
+            return { ...c, departamento: 'GENERAL' };
+          }
+          return c;
+        });
+        setList(updatedCats);
+        setHasUnsavedChanges(true);
+        setConfirmDialog(null);
+        showToast('Departamento eliminado', `"${deptoName}" fue removido`, 'info');
+      },
+    });
   };
-
-  // Listas únicas para los 4 selects
-  const allCategoriasNames = useMemo(() => {
-    return Array.from(new Set(list.map((c) => c.nombre).filter(Boolean))).sort();
-  }, [list]);
-
-  const allMarcas = useMemo(() => {
-    const setM = new Set<string>();
-    list.forEach((c) => (c.marcas || []).forEach((m) => m && setM.add(m)));
-    return Array.from(setM).sort();
-  }, [list]);
-
-  const allSubcats = useMemo(() => {
-    const setS = new Set<string>();
-    list.forEach((c) => (c.subcategorias || []).forEach((s) => s && setS.add(s)));
-    return Array.from(setS).sort();
-  }, [list]);
 
   // Totalizadores para KPIs
   const totalSubcatsCount = useMemo(() => {
     return list.reduce((acc, c) => acc + (c.subcategorias?.length || 0), 0);
   }, [list]);
 
-  const totalMarcasCount = useMemo(() => {
-    return list.reduce((acc, c) => acc + (c.marcas?.length || 0), 0);
+  const uniqueSubcatsCount = useMemo(() => {
+    const s = new Set<string>();
+    list.forEach((c) => (c.subcategorias || []).forEach((item) => item && s.add(item.toLowerCase().trim())));
+    return s.size;
   }, [list]);
 
   const activasCount = useMemo(() => {
     return list.filter((c) => c.activa !== false).length;
   }, [list]);
 
-  // Filtrado combinado
-  const filtered = useMemo(() => {
+  // Filtrado de categorías por texto y estado
+  const filteredList = useMemo(() => {
     const q = search.toLowerCase().trim();
     return list.filter((c) => {
-      if (selectedDepto !== 'all' && c.departamento !== selectedDepto) return false;
-      if (selectedCat !== 'all' && c.nombre !== selectedCat) return false;
-      if (selectedMarca !== 'all' && !(c.marcas || []).includes(selectedMarca)) return false;
-      if (selectedSubcat !== 'all' && !(c.subcategorias || []).includes(selectedSubcat)) return false;
+      if (statusFilter === 'activa' && c.activa === false) return false;
+      if (statusFilter === 'inactiva' && c.activa !== false) return false;
 
       if (!q) return true;
-      const matchName = c.nombre.toLowerCase().includes(q);
-      const matchDep = (c.departamento || '').toLowerCase().includes(q);
+      const matchName = (c.nombre || '').toLowerCase().includes(q);
+      const matchDepto = (c.departamento || '').toLowerCase().includes(q);
       const matchSub = (c.subcategorias || []).some((s) => s.toLowerCase().includes(q));
-      const matchMar = (c.marcas || []).some((m) => m.toLowerCase().includes(q));
-      return matchName || matchDep || matchSub || matchMar;
+      const matchMarca = (c.marcas || []).some((m) => m.toLowerCase().includes(q));
+      return matchName || matchDepto || matchSub || matchMarca;
     });
-  }, [list, search, selectedDepto, selectedCat, selectedMarca, selectedSubcat]);
+  }, [list, search, statusFilter]);
 
-  // Reset de todos los filtros
-  const handleResetFilters = () => {
-    setSearch('');
-    setSelectedDepto('all');
-    setSelectedCat('all');
-    setSelectedMarca('all');
-    setSelectedSubcat('all');
+  // Agrupación de categorías por departamento con coincidencia insensible a mayúsculas
+  const categoriesByDepto = useMemo(() => {
+    const map = new Map<string, Array<ErpCategoriaConfig & { activa?: boolean }>>();
+
+    // Inicializar departamentos
+    deptos.forEach((d) => map.set(d.trim().toUpperCase(), []));
+
+    // Distribuir categorías filtradas
+    filteredList.forEach((cat) => {
+      const depKey = (cat.departamento || 'GENERAL').trim().toUpperCase();
+      if (!map.has(depKey)) {
+        map.set(depKey, []);
+      }
+      map.get(depKey)!.push(cat);
+    });
+
+    return map;
+  }, [deptos, filteredList]);
+
+  // Colapsar / Expandir todos los departamentos
+  const areAllCollapsed = useMemo(() => {
+    if (deptos.length === 0) return false;
+    return deptos.every((d) => !!collapsedDeptos[d.trim().toUpperCase()]);
+  }, [deptos, collapsedDeptos]);
+
+  const handleToggleCollapseAll = () => {
+    const nextState = !areAllCollapsed;
+    const newCollapsed: Record<string, boolean> = {};
+    deptos.forEach((d) => {
+      newCollapsed[d.trim().toUpperCase()] = nextState;
+    });
+    setCollapsedDeptos(newCollapsed);
   };
 
-  // Toggle Activa / Inactiva con guardado inmediato
+  const handleToggleDepto = (deptoName: string) => {
+    const key = deptoName.trim().toUpperCase();
+    setCollapsedDeptos((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
+
+  // Toggle Activa / Inactiva
   const handleToggleActiva = (id?: string | number) => {
     try { navigator.vibrate?.(15); } catch {}
     const updated = list.map((c) => {
@@ -264,44 +574,40 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
       return c;
     });
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
 
     const target = updated.find((c) => c.id === id);
     if (target) {
       if (target.activa) {
         showToast('Categoría Activada', `"${target.nombre}" visible en POS`, 'success');
       } else {
-        showToast('Categoría Desactivada', `"${target.nombre}" y sus productos se ocultaron del POS`, 'info');
+        showToast('Categoría Desactivada', `"${target.nombre}" oculta del POS`, 'info');
       }
     }
   };
 
-  // Modificar departamento de una categoría directamente
-  const handleChangeCategoryDepto = (catId?: string | number, newDeptoVal?: string) => {
-    if (!catId || !newDeptoVal) return;
-    const updated = list.map((c) => (c.id === catId ? { ...c, departamento: newDeptoVal } : c));
+  // Reasignar departamento (Mover de departamento)
+  const handleMoveCategoryDepto = (catId?: string | number, targetDepto?: string) => {
+    if (!catId || !targetDepto) return;
+    const updated = list.map((c) => (c.id === catId ? { ...c, departamento: targetDepto.toUpperCase() } : c));
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
+    setOpenMenuCatId(null);
+
+    const catObj = updated.find((c) => c.id === catId);
+    showToast('Categoría movida', `"${catObj?.nombre}" ahora está en ${targetDepto}`, 'success');
   };
 
-  // Modificar nombre de una categoría directamente
+  // Renombrar categoría inline
   const handleRenameCategory = (catId?: string | number, newName?: string) => {
     if (!catId || !newName?.trim()) return;
-    const updated = list.map((c) => (c.id === catId ? { ...c, nombre: newName.trim() } : c));
+    const clean = newName.trim();
+    const updated = list.map((c) => (c.id === catId ? { ...c, nombre: clean } : c));
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
   };
 
-  // Eliminar subcategoría de una tarjeta
+  // Eliminar subcategoría
   const handleRemoveSubcat = (catId?: string | number, subcatIdx?: number) => {
     const updated = list.map((c) => {
       if (c.id === catId) {
@@ -312,13 +618,10 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
       return c;
     });
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
   };
 
-  // Agregar subcategoría inline
+  // Añadir subcategoría inline
   const handleAddSubcatInline = (catId?: string | number) => {
     const val = tempSubcatInput.trim();
     if (!val) {
@@ -328,22 +631,19 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
     const updated = list.map((c) => {
       if (c.id === catId) {
         const subs = c.subcategorias || [];
-        if (!subs.includes(val)) {
+        if (!subs.some((s) => s.toLowerCase() === val.toLowerCase())) {
           return { ...c, subcategorias: [...subs, val] };
         }
       }
       return c;
     });
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
     setTempSubcatInput('');
     setAddingSubcatForId(null);
   };
 
-  // Eliminar marca de una tarjeta
+  // Eliminar marca
   const handleRemoveMarca = (catId?: string | number, marcaIdx?: number) => {
     const updated = list.map((c) => {
       if (c.id === catId) {
@@ -354,13 +654,10 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
       return c;
     });
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
   };
 
-  // Agregar marca inline
+  // Añadir marca inline
   const handleAddMarcaInline = (catId?: string | number) => {
     const val = tempMarcaInput.trim();
     if (!val) {
@@ -370,26 +667,24 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
     const updated = list.map((c) => {
       if (c.id === catId) {
         const marcas = c.marcas || [];
-        if (!marcas.includes(val)) {
+        if (!marcas.some((m) => m.toLowerCase() === val.toLowerCase())) {
           return { ...c, marcas: [...marcas, val] };
         }
       }
       return c;
     });
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
     setTempMarcaInput('');
     setAddingMarcaForId(null);
   };
 
   // Duplicar categoría
   const handleDuplicate = (cat: ErpCategoriaConfig) => {
+    setOpenMenuCatId(null);
     const duplicated: ErpCategoriaConfig & { activa?: boolean } = {
       ...cat,
-      id: Date.now(),
+      id: `cat-copy-${Date.now()}`,
       nombre: `${cat.nombre} (Copia)`,
       subcategorias: [...(cat.subcategorias || [])],
       marcas: [...(cat.marcas || [])],
@@ -398,27 +693,32 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
     };
     const updated = [duplicated, ...list];
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
     showToast('Categoría duplicada', `Se creó una copia de "${cat.nombre}"`, 'success');
   };
 
-  // Eliminar categoría
+  // Eliminar categoría con modal personalizado de confirmación
   const handleDelete = (id?: string | number, nombre?: string) => {
-    if (window.confirm(`¿Seguro que deseas eliminar la categoría "${nombre}"?`)) {
-      const updated = list.filter((c) => c.id !== id);
-      setList(updated);
-      onSaveCategorias(updated);
-      try {
-        localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-      } catch {}
-      showToast('Categoría eliminada', `"${nombre}" fue removida`, 'info');
-    }
+    setOpenMenuCatId(null);
+    setConfirmDialog({
+      isOpen: true,
+      title: '¿Eliminar categoría?',
+      message: `¿Estás seguro de que deseas eliminar la categoría "${nombre}"?`,
+      detail: 'Esta acción no se puede deshacer. Los productos asignados a esta categoría se mantendrán en el inventario.',
+      confirmLabel: 'Sí, eliminar',
+      cancelLabel: 'Cancelar',
+      danger: true,
+      onConfirm: () => {
+        const updated = list.filter((c) => c.id !== id);
+        setList(updated);
+        setHasUnsavedChanges(true);
+        setConfirmDialog(null);
+        showToast('Categoría eliminada', `"${nombre}" fue removida`, 'info');
+      },
+    });
   };
 
-  // Guardar Todo manual
+  // Guardar Todo manual y persistir a toda la app
   const handleSaveAll = () => {
     setIsSaving(true);
     try {
@@ -426,6 +726,12 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
       onSaveCategorias(list);
       persistDeptos(deptos);
       localStorage.setItem('mdr_categorias_tsx', JSON.stringify(list));
+      localStorage.setItem('mdr_departamentos_tsx', JSON.stringify(deptos));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('colmapp_categorias_updated'));
+        window.dispatchEvent(new CustomEvent('mdr_categorias_updated'));
+      }
+      setHasUnsavedChanges(false);
       showToast('Configuración guardada', 'Categorías y departamentos sincronizados con éxito', 'success');
     } catch {
       showToast('Error', 'No se pudieron guardar los datos', 'error');
@@ -434,7 +740,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
     }
   };
 
-  // Crear nueva categoría desde el modal
+  // Crear nueva categoría desde modal
   const handleCreateNew = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newNombre.trim()) {
@@ -452,9 +758,9 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
       .filter(Boolean);
 
     const newCat: ErpCategoriaConfig & { activa?: boolean } = {
-      id: Date.now(),
+      id: `cat-${Date.now()}`,
       nombre: newNombre.trim(),
-      departamento: newDepto,
+      departamento: (newDepto || 'GENERAL').trim().toUpperCase(),
       subcategorias: subArr,
       marcas: marArr,
       activa: true,
@@ -463,10 +769,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
 
     const updated = [newCat, ...list];
     setList(updated);
-    onSaveCategorias(updated);
-    try {
-      localStorage.setItem('mdr_categorias_tsx', JSON.stringify(updated));
-    } catch {}
+    setHasUnsavedChanges(true);
 
     setNewNombre('');
     setNewSubcats('');
@@ -475,21 +778,91 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
     showToast('Categoría creada', `"${newCat.nombre}" agregada a ${newCat.departamento}`, 'success');
   };
 
+  // Drag and Drop Handlers
+  const handleDragStart = (e: React.DragEvent, catId: string | number) => {
+    setDraggedCatId(catId);
+    e.dataTransfer.setData('text/plain', String(catId));
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleDragOver = (e: React.DragEvent, depto: string) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverDepto !== depto) {
+      setDragOverDepto(depto);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+  };
+
+  const handleDrop = (e: React.DragEvent, targetDepto: string) => {
+    e.preventDefault();
+    setDragOverDepto(null);
+    const catId = e.dataTransfer.getData('text/plain') || draggedCatId;
+    if (catId) {
+      handleMoveCategoryDepto(catId, targetDepto);
+    }
+    setDraggedCatId(null);
+  };
+
   return (
     <div
       style={{
         width: '100%',
         maxWidth: '100%',
-        height: '100%',
-        overflowY: 'auto',
-        WebkitOverflowScrolling: 'touch',
-        boxSizing: 'border-box',
+        minHeight: '100%',
+        background: '#090d16',
         color: '#f8fafc',
+        boxSizing: 'border-box',
         paddingBottom: 110,
+        position: 'relative',
       }}
     >
+      <style>{`
+        .cat-dept-grid {
+          display: grid;
+          grid-template-columns: 1fr;
+          gap: 12px;
+        }
+        @media (min-width: 640px) {
+          .cat-dept-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+        }
+        @media (min-width: 1080px) {
+          .cat-dept-grid {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+          }
+        }
+        @keyframes pulseGlow {
+          0%, 100% {
+            box-shadow: 0 4px 18px rgba(16, 185, 129, 0.4), 0 0 0 0 rgba(16, 185, 129, 0.4);
+          }
+          50% {
+            box-shadow: 0 4px 26px rgba(16, 185, 129, 0.7), 0 0 0 6px rgba(16, 185, 129, 0.15);
+          }
+        }
+      `}</style>
+
+      {/* Backdrop para cerrar menú contextual "⋯" */}
+      {openMenuCatId !== null && (
+        <div
+          onClick={() => {
+            setOpenMenuCatId(null);
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 90,
+            background: 'transparent',
+          }}
+        />
+      )}
+
       {/* ══════════════════════════════════════════════════════════════════════
-          TOPBAR SUPERIOR: Título, Botón Gestionar Deptos y Nueva Categoría
+          1. HEADER SUPERIOR
           ══════════════════════════════════════════════════════════════════════ */}
       <div
         style={{
@@ -499,7 +872,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
           flexWrap: 'wrap',
           gap: 12,
           padding: '16px 20px',
-          background: 'linear-gradient(180deg, #121829 0%, #0c101d 100%)',
+          background: 'linear-gradient(180deg, #111728 0%, #0c101d 100%)',
           borderBottom: '1px solid #1e293b',
           marginBottom: 16,
         }}
@@ -530,8 +903,33 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
         </div>
 
         {/* Botones de Cabecera */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* Botón Gestión de Departamentos */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {/* Botón Sincronizar catálogo real */}
+          <button
+            type="button"
+            onClick={handleSyncWithProducts}
+            title="Sincronizar categorías y departamentos con los productos del catálogo"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
+              background: '#161e33',
+              border: '1px solid #334155',
+              color: '#cbd5e1',
+              borderRadius: 10,
+              padding: '10px 14px',
+              fontSize: '0.84rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              minHeight: 42,
+              transition: 'all 0.15s ease',
+            }}
+          >
+            <RefreshCw size={15} color="#38bdf8" />
+            <span>Sincronizar</span>
+          </button>
+
+          {/* Botón Departamentos */}
           <button
             type="button"
             onClick={() => setModalDeptosOpen(true)}
@@ -539,7 +937,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
               display: 'flex',
               alignItems: 'center',
               gap: 8,
-              background: '#182035',
+              background: '#161e33',
               border: '1px solid #3b82f6',
               color: '#60a5fa',
               borderRadius: 10,
@@ -548,6 +946,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
               fontWeight: 800,
               cursor: 'pointer',
               minHeight: 42,
+              transition: 'background 0.15s ease',
             }}
           >
             <Building2 size={16} />
@@ -557,7 +956,10 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
           {/* Botón Nueva Categoría */}
           <button
             type="button"
-            onClick={() => setModalNewOpen(true)}
+            onClick={() => {
+              setNewDepto(deptos[0] || 'GENERAL');
+              setModalNewOpen(true);
+            }}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -571,18 +973,18 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
               fontWeight: 800,
               cursor: 'pointer',
               minHeight: 42,
-              boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
+              boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)',
             }}
           >
             <Plus size={18} strokeWidth={2.8} />
-            <span>Nueva Categoría</span>
+            <span>+ Nueva Categoría</span>
           </button>
         </div>
       </div>
 
-      <div style={{ padding: '0 16px', maxWidth: 1440, margin: '0 auto' }}>
+      <div style={{ padding: '0 18px', maxWidth: 1440, margin: '0 auto' }}>
         {/* ══════════════════════════════════════════════════════════════════════
-            3 TARJETAS DE ESTADÍSTICAS / KPIS
+            2. TRES TARJETAS DE RESUMEN (KPIS)
             ══════════════════════════════════════════════════════════════════════ */}
         <div
           style={{
@@ -643,11 +1045,11 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
                 width: 42,
                 height: 42,
                 borderRadius: 10,
-                background: 'rgba(56, 189, 248, 0.15)',
+                background: 'rgba(168, 85, 247, 0.15)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#38bdf8',
+                color: '#c084fc',
               }}
             >
               <Bookmark size={20} />
@@ -656,7 +1058,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
               <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600 }}>Total Subcategorías</div>
               <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#f8fafc' }}>
                 {totalSubcatsCount}{' '}
-                <span style={{ fontSize: '0.75rem', color: '#64748b' }}>({allSubcats.length} únicas)</span>
+                <span style={{ fontSize: '0.75rem', color: '#a855f7' }}>({uniqueSubcatsCount} únicas)</span>
               </div>
             </div>
           </div>
@@ -678,620 +1080,975 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
                 width: 42,
                 height: 42,
                 borderRadius: 10,
-                background: 'rgba(99, 102, 241, 0.15)',
+                background: 'rgba(59, 130, 246, 0.15)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#818cf8',
+                color: '#60a5fa',
               }}
             >
               <Building2 size={20} />
             </div>
             <div>
               <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600 }}>Departamentos</div>
-              <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#818cf8' }}>
+              <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#60a5fa' }}>
                 {deptos.length} <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>secciones</span>
               </div>
             </div>
           </div>
         </div>
 
-
-
         {/* ══════════════════════════════════════════════════════════════════════
-            GRID DE TARJETAS DE CATEGORÍAS
+            3. BARRA DE HERRAMIENTAS: Buscador, Filtro por Estado y Colapsar Todo
             ══════════════════════════════════════════════════════════════════════ */}
-        {filtered.length === 0 ? (
-          <div
-            style={{
-              background: '#101524',
-              border: '1px dashed #1e293b',
-              borderRadius: 14,
-              padding: '50px 20px',
-              textAlign: 'center',
-              color: '#94a3b8',
-            }}
-          >
-            <Layers size={42} style={{ color: '#475569', marginBottom: 10 }} />
-            <h3 style={{ margin: '0 0 6px', color: '#f8fafc' }}>No se encontraron categorías</h3>
-            <p style={{ margin: '0 0 16px', fontSize: '0.85rem' }}>Prueba ajustando los filtros o crea una nueva categoría.</p>
-            <button
-              type="button"
-              onClick={() => setModalNewOpen(true)}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            background: '#101524',
+            border: '1px solid #1e293b',
+            borderRadius: 12,
+            padding: '10px 14px',
+            marginBottom: 16,
+          }}
+        >
+          {/* Buscador */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 240 }}>
+            <Search size={16} color="#64748b" />
+            <input
+              type="text"
+              placeholder="Buscar categoría, subcategoría, marca o departamento..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
               style={{
-                background: '#10b981',
-                color: '#fff',
+                flex: 1,
+                background: 'transparent',
                 border: 'none',
-                borderRadius: 8,
-                padding: '10px 18px',
-                fontWeight: 700,
-                cursor: 'pointer',
+                color: '#f8fafc',
+                fontSize: '0.86rem',
+                outline: 'none',
               }}
-            >
-              + Nueva Categoría
-            </button>
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                style={{ background: 'transparent', border: 'none', color: '#64748b', cursor: 'pointer', padding: 2 }}
+              >
+                <X size={15} />
+              </button>
+            )}
           </div>
-        ) : (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
-              gap: 16,
-            }}
-          >
-            {filtered.map((cat) => {
-              const isCatActive = cat.activa !== false;
-              const subcatsList = cat.subcategorias || [];
-              const marcasList = cat.marcas || [];
+
+          {/* Filtros de Estado */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600 }}>Estado:</span>
+            {(['all', 'activa', 'inactiva'] as const).map((st) => {
+              const isSelected = statusFilter === st;
+              const label = st === 'all' ? 'Todas' : st === 'activa' ? 'Activas' : 'Inactivas';
+              const count =
+                st === 'all'
+                  ? list.length
+                  : st === 'activa'
+                  ? activasCount
+                  : list.length - activasCount;
 
               return (
-                <div
-                  key={cat.id || cat.nombre}
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
                   style={{
-                    background: isCatActive
-                      ? 'linear-gradient(180deg, #131b2e 0%, #0d1322 100%)'
-                      : 'linear-gradient(180deg, #0e1422 0%, #0a0e18 100%)',
-                    border: isCatActive ? '1px solid #1e293b' : '1px dashed #334155',
-                    borderRadius: 16,
-                    padding: '16px 18px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    opacity: isCatActive ? 1 : 0.65,
-                    position: 'relative',
-                    boxShadow: isCatActive ? '0 4px 20px -2px rgba(0, 0, 0, 0.35)' : 'none',
-                    transition: 'border-color 0.2s, box-shadow 0.2s',
+                    background: isSelected ? 'rgba(16, 185, 129, 0.15)' : '#161e33',
+                    border: isSelected ? '1px solid #10b981' : '1px solid #1e293b',
+                    color: isSelected ? '#34d399' : '#94a3b8',
+                    borderRadius: 8,
+                    padding: '5px 10px',
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
                   }}
                 >
-                  <div>
-                    {/* ENCABEZADO: Selector de Departamento + Badge de Estado Activa */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                      {/* Departamento con Dropdown Estilizado en Modo Oscuro */}
-                      <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', maxWidth: '65%' }}>
-                        <Building2
-                          size={12}
-                          style={{
-                            position: 'absolute',
-                            left: 8,
-                            color: '#38bdf8',
-                            pointerEvents: 'none',
-                            zIndex: 1,
-                          }}
-                        />
-                        <select
-                          value={cat.departamento || 'General'}
-                          onChange={(e) => handleChangeCategoryDepto(cat.id, e.target.value)}
-                          title="Cambiar departamento asignado"
-                          style={{
-                            WebkitAppearance: 'none',
-                            MozAppearance: 'none',
-                            appearance: 'none',
-                            background: 'rgba(56, 189, 248, 0.08)',
-                            border: '1px solid rgba(56, 189, 248, 0.25)',
-                            borderRadius: 8,
-                            color: '#38bdf8',
-                            fontSize: '0.68rem',
-                            fontWeight: 800,
-                            letterSpacing: '0.04em',
-                            padding: '4px 24px 4px 24px',
-                            textTransform: 'uppercase',
-                            cursor: 'pointer',
-                            outline: 'none',
-                            colorScheme: 'dark',
-                            width: '100%',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                          }}
-                        >
-                          {deptos.map((d) => (
-                            <option key={d} value={d} style={{ background: '#0a0d18', color: '#f8fafc' }}>
-                              {d}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown
-                          size={12}
-                          style={{
-                            position: 'absolute',
-                            right: 7,
-                            color: '#38bdf8',
-                            pointerEvents: 'none',
-                          }}
-                        />
-                      </div>
-
-                      {/* Botón Switch de Estado Activa/Inactiva */}
-                      <button
-                        type="button"
-                        onClick={() => handleToggleActiva(cat.id)}
-                        title={isCatActive ? 'Categoría activa en POS (clic para ocultar)' : 'Categoría inactiva (clic para activar en POS)'}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          background: isCatActive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(100, 116, 139, 0.14)',
-                          border: isCatActive ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(100, 116, 139, 0.25)',
-                          borderRadius: 20,
-                          padding: '3px 9px 3px 7px',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <span
-                          style={{
-                            width: 7,
-                            height: 7,
-                            borderRadius: '50%',
-                            background: isCatActive ? '#10b981' : '#64748b',
-                            boxShadow: isCatActive ? '0 0 6px #10b981' : 'none',
-                          }}
-                        />
-                        <span
-                          style={{
-                            fontSize: '0.66rem',
-                            fontWeight: 800,
-                            color: isCatActive ? '#34d399' : '#94a3b8',
-                            letterSpacing: '0.02em',
-                            textTransform: 'uppercase',
-                          }}
-                        >
-                          {isCatActive ? 'Activa' : 'Inactiva'}
-                        </span>
-                      </button>
-                    </div>
-
-                    {/* Fila Nombre de la Categoría con Ícono */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, marginBottom: 14 }}>
-                      <div
-                        style={{
-                          width: 34,
-                          height: 34,
-                          borderRadius: 9,
-                          background: isCatActive ? 'rgba(124, 92, 255, 0.12)' : 'rgba(100, 116, 139, 0.12)',
-                          border: isCatActive ? '1px solid rgba(124, 92, 255, 0.25)' : '1px solid rgba(100, 116, 139, 0.2)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: isCatActive ? '#a78bfa' : '#64748b',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <Tag size={16} />
-                      </div>
-                      <input
-                        type="text"
-                        defaultValue={cat.nombre}
-                        onBlur={(e) => handleRenameCategory(cat.id, e.target.value)}
-                        title="Haz clic para editar el nombre de la categoría"
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          background: 'transparent',
-                          border: 'none',
-                          borderBottom: '1px dashed transparent',
-                          color: '#f8fafc',
-                          fontSize: '1.05rem',
-                          fontWeight: 800,
-                          padding: '3px 4px',
-                          outline: 'none',
-                          fontFamily: 'inherit',
-                          borderRadius: 4,
-                          transition: 'all 0.15s ease',
-                        }}
-                        onFocus={(e) => {
-                          e.target.style.background = 'rgba(255, 255, 255, 0.04)';
-                          e.target.style.borderBottom = '1px dashed #7c5cff';
-                        }}
-                        onBlurCapture={(e) => {
-                          e.target.style.background = 'transparent';
-                          e.target.style.borderBottom = '1px dashed transparent';
-                        }}
-                      />
-                    </div>
-
-                    {/* SECCIÓN 1: SUBCATEGORÍAS */}
-                    <div style={{ marginBottom: 12 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                          <span style={{ fontSize: '0.7rem', color: '#c084fc', fontWeight: 800, letterSpacing: '0.03em' }}>
-                            SUBCATEGORÍAS
-                          </span>
-                          <span
-                            style={{
-                              fontSize: '0.65rem',
-                              color: '#a855f7',
-                              background: 'rgba(168, 85, 247, 0.12)',
-                              padding: '1px 5px',
-                              borderRadius: 10,
-                              fontWeight: 700,
-                            }}
-                          >
-                            {subcatsList.length}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAddingSubcatForId(cat.id || null);
-                            setTempSubcatInput('');
-                          }}
-                          style={{
-                            background: 'rgba(192, 132, 252, 0.1)',
-                            border: '1px solid rgba(192, 132, 252, 0.25)',
-                            borderRadius: 6,
-                            color: '#d8b4fe',
-                            fontSize: '0.68rem',
-                            fontWeight: 700,
-                            padding: '2px 7px',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 3,
-                          }}
-                        >
-                          <Plus size={11} />
-                          <span>Añadir</span>
-                        </button>
-                      </div>
-
-                      {/* Lista de subcategorías o placeholder sutil si está vacío */}
-                      {subcatsList.length === 0 && addingSubcatForId !== cat.id ? (
-                        <div
-                          onClick={() => {
-                            setAddingSubcatForId(cat.id || null);
-                            setTempSubcatInput('');
-                          }}
-                          style={{
-                            padding: '6px 10px',
-                            borderRadius: 8,
-                            border: '1px dashed rgba(148, 163, 184, 0.15)',
-                            background: 'rgba(15, 23, 42, 0.3)',
-                            color: '#64748b',
-                            fontSize: '0.72rem',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: 5,
-                            cursor: 'pointer',
-                            transition: 'all 0.15s ease',
-                          }}
-                        >
-                          <Plus size={11} />
-                          <span>Sin subcategorías · Clic para añadir</span>
-                        </div>
-                      ) : (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                          {subcatsList.map((s, sIdx) => (
-                            <span
-                              key={sIdx}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 4,
-                                background: 'rgba(192, 132, 252, 0.1)',
-                                color: '#e9d5ff',
-                                border: '1px solid rgba(192, 132, 252, 0.22)',
-                                borderRadius: 7,
-                                padding: '2px 8px',
-                                fontSize: '0.73rem',
-                                fontWeight: 600,
-                              }}
-                            >
-                              <span>{s}</span>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveSubcat(cat.id, sIdx)}
-                                title={`Eliminar ${s}`}
-                                style={{
-                                  background: 'transparent',
-                                  border: 'none',
-                                  color: '#c084fc',
-                                  cursor: 'pointer',
-                                  padding: 0,
-                                  lineHeight: 1,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                }}
-                              >
-                                <X size={11} />
-                              </button>
-                            </span>
-                          ))}
-
-                          {addingSubcatForId === cat.id && (
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <input
-                                type="text"
-                                autoFocus
-                                placeholder="Nombre..."
-                                value={tempSubcatInput}
-                                onChange={(e) => setTempSubcatInput(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleAddSubcatInline(cat.id);
-                                  if (e.key === 'Escape') setAddingSubcatForId(null);
-                                }}
-                                style={{
-                                  width: 95,
-                                  background: '#0a0d18',
-                                  border: '1px solid #c084fc',
-                                  borderRadius: 6,
-                                  padding: '2px 6px',
-                                  color: '#fff',
-                                  fontSize: '0.75rem',
-                                  outline: 'none',
-                                }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleAddSubcatInline(cat.id)}
-                                style={{
-                                  background: '#c084fc',
-                                  color: '#000',
-                                  border: 'none',
-                                  borderRadius: 5,
-                                  padding: '2px 6px',
-                                  fontSize: '0.7rem',
-                                  fontWeight: 800,
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                OK
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* SECCIÓN 2: MARCAS */}
-                    <div style={{ marginBottom: 14 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                          <span style={{ fontSize: '0.7rem', color: '#fbbf24', fontWeight: 800, letterSpacing: '0.03em' }}>
-                            MARCAS
-                          </span>
-                          <span
-                            style={{
-                              fontSize: '0.65rem',
-                              color: '#d97706',
-                              background: 'rgba(251, 191, 36, 0.12)',
-                              padding: '1px 5px',
-                              borderRadius: 10,
-                              fontWeight: 700,
-                            }}
-                          >
-                            {marcasList.length}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAddingMarcaForId(cat.id || null);
-                            setTempMarcaInput('');
-                          }}
-                          style={{
-                            background: 'rgba(251, 191, 36, 0.1)',
-                            border: '1px solid rgba(251, 191, 36, 0.25)',
-                            borderRadius: 6,
-                            color: '#fde68a',
-                            fontSize: '0.68rem',
-                            fontWeight: 700,
-                            padding: '2px 7px',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 3,
-                          }}
-                        >
-                          <Plus size={11} />
-                          <span>Añadir</span>
-                        </button>
-                      </div>
-
-                      {/* Lista de marcas o placeholder sutil si está vacío */}
-                      {marcasList.length === 0 && addingMarcaForId !== cat.id ? (
-                        <div
-                          onClick={() => {
-                            setAddingMarcaForId(cat.id || null);
-                            setTempMarcaInput('');
-                          }}
-                          style={{
-                            padding: '6px 10px',
-                            borderRadius: 8,
-                            border: '1px dashed rgba(148, 163, 184, 0.15)',
-                            background: 'rgba(15, 23, 42, 0.3)',
-                            color: '#64748b',
-                            fontSize: '0.72rem',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: 5,
-                            cursor: 'pointer',
-                            transition: 'all 0.15s ease',
-                          }}
-                        >
-                          <Plus size={11} />
-                          <span>Sin marcas · Clic para añadir</span>
-                        </div>
-                      ) : (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                          {marcasList.map((m, mIdx) => (
-                            <span
-                              key={mIdx}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 4,
-                                background: 'rgba(251, 191, 36, 0.1)',
-                                color: '#fef3c7',
-                                border: '1px solid rgba(251, 191, 36, 0.22)',
-                                borderRadius: 7,
-                                padding: '2px 8px',
-                                fontSize: '0.73rem',
-                                fontWeight: 600,
-                              }}
-                            >
-                              <span>{m}</span>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveMarca(cat.id, mIdx)}
-                                title={`Eliminar ${m}`}
-                                style={{
-                                  background: 'transparent',
-                                  border: 'none',
-                                  color: '#fbbf24',
-                                  cursor: 'pointer',
-                                  padding: 0,
-                                  lineHeight: 1,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                }}
-                              >
-                                <X size={11} />
-                              </button>
-                            </span>
-                          ))}
-
-                          {addingMarcaForId === cat.id && (
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <input
-                                type="text"
-                                autoFocus
-                                placeholder="Marca..."
-                                value={tempMarcaInput}
-                                onChange={(e) => setTempMarcaInput(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleAddMarcaInline(cat.id);
-                                  if (e.key === 'Escape') setAddingMarcaForId(null);
-                                }}
-                                style={{
-                                  width: 95,
-                                  background: '#0a0d18',
-                                  border: '1px solid #fbbf24',
-                                  borderRadius: 6,
-                                  padding: '2px 6px',
-                                  color: '#fff',
-                                  fontSize: '0.75rem',
-                                  outline: 'none',
-                                }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleAddMarcaInline(cat.id)}
-                                style={{
-                                  background: '#fbbf24',
-                                  color: '#000',
-                                  border: 'none',
-                                  borderRadius: 5,
-                                  padding: '2px 6px',
-                                  fontSize: '0.7rem',
-                                  fontWeight: 800,
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                OK
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* PIE DE TARJETA: Acciones compactas y limpias */}
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      borderTop: '1px solid rgba(30, 41, 59, 0.7)',
-                      paddingTop: 10,
-                      marginTop: 4,
-                    }}
-                  >
-                    <span style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: 600 }}>
-                      {subcatsList.length} sub · {marcasList.length} marcas
-                    </span>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <button
-                        type="button"
-                        onClick={() => handleDuplicate(cat)}
-                        title="Duplicar categoría"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          background: 'rgba(255, 255, 255, 0.04)',
-                          border: '1px solid rgba(148, 163, 184, 0.15)',
-                          color: '#cbd5e1',
-                          borderRadius: 7,
-                          padding: '4px 9px',
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease',
-                        }}
-                      >
-                        <Copy size={12} />
-                        <span>Duplicar</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(cat.id, cat.nombre)}
-                        title="Eliminar categoría"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          background: 'rgba(239, 68, 68, 0.08)',
-                          border: '1px solid rgba(239, 68, 68, 0.2)',
-                          color: '#f87171',
-                          borderRadius: 7,
-                          padding: '4px 9px',
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease',
-                        }}
-                      >
-                        <Trash2 size={12} />
-                        <span>Eliminar</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                  {label} ({count})
+                </button>
               );
             })}
           </div>
-        )}
+
+          {/* Botón Colapsar todo / Expandir todo */}
+          <button
+            type="button"
+            onClick={handleToggleCollapseAll}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              background: '#161e33',
+              border: '1px solid #1e293b',
+              color: '#cbd5e1',
+              borderRadius: 8,
+              padding: '6px 12px',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <ChevronsUpDown size={14} color="#94a3b8" />
+            <span>{areAllCollapsed ? 'Expandir todo' : 'Colapsar todo'}</span>
+          </button>
+        </div>
+
+        {/* ══════════════════════════════════════════════════════════════════════
+            4. AGRUPACIÓN DE CATEGORÍAS POR DEPARTAMENTO
+            ══════════════════════════════════════════════════════════════════════ */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {deptos.map((deptoName) => {
+            const deptoKey = deptoName.trim().toUpperCase();
+            const catsInDepto = categoriesByDepto.get(deptoKey) || [];
+            const isCollapsed = !!collapsedDeptos[deptoKey];
+            const isDragOver = dragOverDepto === deptoKey;
+
+            return (
+              <div
+                key={deptoName}
+                onDragOver={(e) => handleDragOver(e, deptoKey)}
+                onDragLeave={handleDragLeave}
+                onDrop={(e) => handleDrop(e, deptoName)}
+                style={{
+                  background: '#0d1322',
+                  border: isDragOver ? '2px dashed #10b981' : '1px solid #1e293b',
+                  borderRadius: 14,
+                  overflow: 'hidden',
+                  transition: 'border 0.2s ease, background 0.2s ease',
+                }}
+              >
+                {/* ENCABEZADO DE DEPARTAMENTO */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '12px 16px',
+                    background: 'linear-gradient(90deg, #131b2e 0%, #0e1424 100%)',
+                    borderBottom: isCollapsed ? 'none' : '1px solid #1e293b',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                  }}
+                  onClick={() => handleToggleDepto(deptoName)}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div
+                      style={{
+                        color: '#60a5fa',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {isCollapsed ? <ChevronRight size={18} /> : <ChevronDown size={18} />}
+                    </div>
+
+                    <div
+                      style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 8,
+                        background: 'rgba(59, 130, 246, 0.12)',
+                        border: '1px solid rgba(59, 130, 246, 0.25)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#60a5fa',
+                      }}
+                    >
+                      <Building2 size={16} />
+                    </div>
+
+                    <div>
+                      <span
+                        style={{
+                          fontSize: '0.88rem',
+                          fontWeight: 900,
+                          letterSpacing: '0.04em',
+                          color: '#f8fafc',
+                          textTransform: 'uppercase',
+                        }}
+                      >
+                        {deptoName}
+                      </span>
+                      <span
+                        style={{
+                          marginLeft: 8,
+                          fontSize: '0.75rem',
+                          color: '#94a3b8',
+                          fontWeight: 600,
+                        }}
+                      >
+                        · {catsInDepto.length} {catsInDepto.length === 1 ? 'categoría' : 'categorías'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Acciones del encabezado de departamento */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewDepto(deptoName);
+                        setModalNewOpen(true);
+                      }}
+                      title={`Añadir categoría a ${deptoName}`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        background: 'rgba(16, 185, 129, 0.12)',
+                        border: '1px solid rgba(16, 185, 129, 0.3)',
+                        color: '#34d399',
+                        borderRadius: 8,
+                        padding: '5px 10px',
+                        fontSize: '0.74rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Plus size={13} />
+                      <span>+ Añadir aquí</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* CUERPO: LISTA DE CATEGORÍAS (CUADRÍCULA COMPACTA) */}
+                {!isCollapsed && (
+                  <div style={{ padding: 14 }}>
+                    {catsInDepto.length === 0 ? (
+                      /* Estado vacío de departamento */
+                      <div
+                        style={{
+                          border: '1px dashed #243048',
+                          borderRadius: 10,
+                          padding: '24px 16px',
+                          textAlign: 'center',
+                          background: 'rgba(15, 23, 42, 0.3)',
+                        }}
+                      >
+                        <FolderPlus size={28} color="#475569" style={{ marginBottom: 6 }} />
+                        <div style={{ fontSize: '0.84rem', color: '#94a3b8', marginBottom: 10 }}>
+                          No hay categorías en este departamento
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewDepto(deptoName);
+                            setModalNewOpen(true);
+                          }}
+                          style={{
+                            background: '#161e33',
+                            border: '1px solid #10b981',
+                            color: '#34d399',
+                            borderRadius: 8,
+                            padding: '6px 14px',
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          + Añadir categoría aquí
+                        </button>
+                      </div>
+                    ) : (
+                      /* Grid de tarjetas compactas */
+                      <div className="cat-dept-grid">
+                        {catsInDepto.map((cat) => {
+                          const isCatActive = cat.activa !== false;
+                          const subcatsList = cat.subcategorias || [];
+                          const marcasList = cat.marcas || [];
+
+                          const isSubExpanded = !!expandedSubcats[String(cat.id)];
+                          const isMarcaExpanded = !!expandedMarcas[String(cat.id)];
+
+                          const visibleSubcats = isSubExpanded ? subcatsList : subcatsList.slice(0, 3);
+                          const hiddenSubCount = subcatsList.length - 3;
+
+                          const visibleMarcas = isMarcaExpanded ? marcasList : marcasList.slice(0, 3);
+                          const hiddenMarcaCount = marcasList.length - 3;
+
+                          const isMenuOpen = openMenuCatId === cat.id;
+
+                          return (
+                            <div
+                              key={cat.id || cat.nombre}
+                              draggable
+                              onDragStart={(e) => handleDragStart(e, cat.id || cat.nombre)}
+                              style={{
+                                background: isCatActive
+                                  ? 'linear-gradient(180deg, #131b2e 0%, #0d1322 100%)'
+                                  : 'linear-gradient(180deg, #0e1422 0%, #0a0e18 100%)',
+                                border: isCatActive ? '1px solid #1e293b' : '1px dashed #334155',
+                                borderRadius: 12,
+                                padding: '12px 14px',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                justifyContent: 'space-between',
+                                opacity: isCatActive ? 1 : 0.65,
+                                position: 'relative',
+                                boxShadow: isCatActive ? '0 2px 10px rgba(0, 0, 0, 0.25)' : 'none',
+                                transition: 'opacity 0.2s ease, border-color 0.2s ease',
+                              }}
+                            >
+                              {/* ── FILA 1: NOMBRE CATEGORÍA + BADGE ESTADO + MENÚ ⋯ ── */}
+                              <div>
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 8,
+                                    marginBottom: 10,
+                                  }}
+                                >
+                                  {/* Nombre con tooltip si es largo */}
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: 6,
+                                      flex: 1,
+                                      minWidth: 0,
+                                    }}
+                                    title={cat.nombre}
+                                  >
+                                    <div
+                                      style={{
+                                        width: 24,
+                                        height: 24,
+                                        borderRadius: 6,
+                                        background: isCatActive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(100, 116, 139, 0.12)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        color: isCatActive ? '#10b981' : '#64748b',
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      <Tag size={13} />
+                                    </div>
+
+                                    {/* Input editable de nombre truncado con ellipsis */}
+                                    <input
+                                      type="text"
+                                      defaultValue={cat.nombre}
+                                      onBlur={(e) => handleRenameCategory(cat.id, e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') e.currentTarget.blur();
+                                      }}
+                                      title={cat.nombre}
+                                      style={{
+                                        flex: 1,
+                                        minWidth: 0,
+                                        background: 'transparent',
+                                        border: 'none',
+                                        borderBottom: '1px dashed transparent',
+                                        color: isCatActive ? '#f8fafc' : '#94a3b8',
+                                        fontSize: '0.92rem',
+                                        fontWeight: 800,
+                                        padding: '2px 3px',
+                                        outline: 'none',
+                                        fontFamily: 'inherit',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                        borderRadius: 4,
+                                      }}
+                                      onFocus={(e) => {
+                                        e.target.style.background = 'rgba(255, 255, 255, 0.05)';
+                                        e.target.style.borderBottom = '1px dashed #10b981';
+                                      }}
+                                      onBlurCapture={(e) => {
+                                        e.target.style.background = 'transparent';
+                                        e.target.style.borderBottom = '1px dashed transparent';
+                                      }}
+                                    />
+                                  </div>
+
+                                  {/* Badge Estado (ACTIVA / INACTIVA) + Menú ⋯ */}
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleActiva(cat.id)}
+                                      title={isCatActive ? 'Categoría activa en POS (clic para desactivar)' : 'Categoría inactiva (clic para activar)'}
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 5,
+                                        background: isCatActive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(100, 116, 139, 0.15)',
+                                        border: isCatActive ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(100, 116, 139, 0.25)',
+                                        borderRadius: 20,
+                                        padding: '2px 8px',
+                                        cursor: 'pointer',
+                                        transition: 'all 0.15s ease',
+                                      }}
+                                    >
+                                      <span
+                                        style={{
+                                          width: 6,
+                                          height: 6,
+                                          borderRadius: '50%',
+                                          background: isCatActive ? '#10b981' : '#64748b',
+                                          boxShadow: isCatActive ? '0 0 5px #10b981' : 'none',
+                                        }}
+                                      />
+                                      <span
+                                        style={{
+                                          fontSize: '0.64rem',
+                                          fontWeight: 800,
+                                          color: isCatActive ? '#34d399' : '#94a3b8',
+                                          letterSpacing: '0.03em',
+                                          textTransform: 'uppercase',
+                                        }}
+                                      >
+                                        {isCatActive ? 'ACTIVA' : 'INACTIVA'}
+                                      </span>
+                                    </button>
+
+                                    {/* Botón Menú ⋯ */}
+                                    <button
+                                      type="button"
+                                      onClick={() => setOpenMenuCatId(isMenuOpen ? null : cat.id || null)}
+                                      style={{
+                                        background: isMenuOpen ? '#1e293b' : 'transparent',
+                                        border: 'none',
+                                        color: '#94a3b8',
+                                        borderRadius: 6,
+                                        padding: '4px',
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                      }}
+                                    >
+                                      <MoreVertical size={16} />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* MENÚ DESPLEGABLE CONTEXTUAL "⋯" */}
+                                {isMenuOpen && (
+                                  <div
+                                    style={{
+                                      position: 'absolute',
+                                      top: 42,
+                                      right: 10,
+                                      zIndex: 100,
+                                      background: '#101524',
+                                      border: '1px solid #1e293b',
+                                      borderRadius: 10,
+                                      boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
+                                      width: 220,
+                                      padding: '6px 0',
+                                    }}
+                                  >
+                                    {/* Mover a departamento */}
+                                    <div style={{ padding: '4px 10px', fontSize: '0.7rem', color: '#64748b', fontWeight: 800 }}>
+                                      MOVER A DEPARTAMENTO:
+                                    </div>
+                                    <div style={{ maxHeight: 140, overflowY: 'auto' }}>
+                                      {deptos.map((d) => {
+                                        const isCurrent = (cat.departamento || '').toUpperCase() === d.toUpperCase();
+                                        return (
+                                          <div
+                                            key={d}
+                                            onClick={() => {
+                                              if (!isCurrent) handleMoveCategoryDepto(cat.id, d);
+                                            }}
+                                            style={{
+                                              padding: '6px 12px',
+                                              fontSize: '0.74rem',
+                                              color: isCurrent ? '#10b981' : '#cbd5e1',
+                                              fontWeight: isCurrent ? 800 : 600,
+                                              cursor: isCurrent ? 'default' : 'pointer',
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                              justifyContent: 'space-between',
+                                              background: isCurrent ? 'rgba(16, 185, 129, 0.08)' : 'transparent',
+                                            }}
+                                            onMouseEnter={(e) => {
+                                              if (!isCurrent) e.currentTarget.style.background = '#182035';
+                                            }}
+                                            onMouseLeave={(e) => {
+                                              if (!isCurrent) e.currentTarget.style.background = 'transparent';
+                                            }}
+                                          >
+                                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                              {d}
+                                            </span>
+                                            {isCurrent && <Check size={12} color="#10b981" />}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+
+                                    <div style={{ borderTop: '1px solid #1e293b', margin: '4px 0' }} />
+
+                                    {/* Duplicar */}
+                                    <div
+                                      onClick={() => handleDuplicate(cat)}
+                                      style={{
+                                        padding: '7px 12px',
+                                        fontSize: '0.76rem',
+                                        color: '#cbd5e1',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 8,
+                                        cursor: 'pointer',
+                                      }}
+                                      onMouseEnter={(e) => (e.currentTarget.style.background = '#182035')}
+                                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                                    >
+                                      <Copy size={13} color="#60a5fa" />
+                                      <span>Duplicar categoría</span>
+                                    </div>
+
+                                    {/* Eliminar */}
+                                    <div
+                                      onClick={() => handleDelete(cat.id, cat.nombre)}
+                                      style={{
+                                        padding: '7px 12px',
+                                        fontSize: '0.76rem',
+                                        color: '#f87171',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 8,
+                                        cursor: 'pointer',
+                                      }}
+                                      onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(239, 68, 68, 0.12)')}
+                                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                                    >
+                                      <Trash2 size={13} color="#f87171" />
+                                      <span>Eliminar categoría</span>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* ── FILA 2: SUBCATEGORÍAS EN UNA SOLA FILA COMPACTA ── */}
+                                <div style={{ marginBottom: 8 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <span style={{ fontSize: '0.64rem', color: '#c084fc', fontWeight: 800, letterSpacing: '0.04em' }}>
+                                      SUB:
+                                    </span>
+
+                                    {subcatsList.length === 0 && addingSubcatForId !== cat.id ? (
+                                      <span
+                                        onClick={() => {
+                                          setAddingSubcatForId(cat.id || null);
+                                          setTempSubcatInput('');
+                                        }}
+                                        style={{
+                                          fontSize: '0.68rem',
+                                          color: '#64748b',
+                                          cursor: 'pointer',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 2,
+                                        }}
+                                      >
+                                        <Plus size={10} /> Añadir subcat
+                                      </span>
+                                    ) : (
+                                      visibleSubcats.map((s, sIdx) => (
+                                        <span
+                                          key={sIdx}
+                                          style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 3,
+                                            background: 'rgba(168, 85, 247, 0.12)',
+                                            color: '#e9d5ff',
+                                            border: '1px solid rgba(168, 85, 247, 0.25)',
+                                            borderRadius: 6,
+                                            padding: '1px 6px',
+                                            fontSize: '0.68rem',
+                                            fontWeight: 600,
+                                          }}
+                                        >
+                                          <span>{s}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveSubcat(cat.id, sIdx)}
+                                            style={{
+                                              background: 'transparent',
+                                              border: 'none',
+                                              color: '#c084fc',
+                                              cursor: 'pointer',
+                                              padding: 0,
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                            }}
+                                          >
+                                            <X size={10} />
+                                          </button>
+                                        </span>
+                                      ))
+                                    )}
+
+                                    {/* Chip +N más para expandir */}
+                                    {hiddenSubCount > 0 && !isSubExpanded && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedSubcats((prev) => ({ ...prev, [String(cat.id)]: true }))
+                                        }
+                                        style={{
+                                          background: 'rgba(168, 85, 247, 0.18)',
+                                          border: '1px dashed #a855f7',
+                                          color: '#d8b4fe',
+                                          borderRadius: 6,
+                                          padding: '1px 5px',
+                                          fontSize: '0.65rem',
+                                          fontWeight: 700,
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        +{hiddenSubCount} más
+                                      </button>
+                                    )}
+
+                                    {isSubExpanded && subcatsList.length > 3 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedSubcats((prev) => ({ ...prev, [String(cat.id)]: false }))
+                                        }
+                                        style={{
+                                          background: 'transparent',
+                                          border: 'none',
+                                          color: '#a855f7',
+                                          fontSize: '0.64rem',
+                                          fontWeight: 700,
+                                          cursor: 'pointer',
+                                          textDecoration: 'underline',
+                                        }}
+                                      >
+                                        Menos
+                                      </button>
+                                    )}
+
+                                    {/* Botón "+ Añadir" inline */}
+                                    {addingSubcatForId !== cat.id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setAddingSubcatForId(cat.id || null);
+                                          setTempSubcatInput('');
+                                        }}
+                                        style={{
+                                          background: 'transparent',
+                                          border: 'none',
+                                          color: '#c084fc',
+                                          cursor: 'pointer',
+                                          padding: '0 2px',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                        }}
+                                        title="Añadir subcategoría"
+                                      >
+                                        <Plus size={12} />
+                                      </button>
+                                    )}
+
+                                    {/* Input inline para añadir subcategoría */}
+                                    {addingSubcatForId === cat.id && (
+                                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                        <input
+                                          type="text"
+                                          autoFocus
+                                          placeholder="Subcat..."
+                                          value={tempSubcatInput}
+                                          onChange={(e) => setTempSubcatInput(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') handleAddSubcatInline(cat.id);
+                                            if (e.key === 'Escape') setAddingSubcatForId(null);
+                                          }}
+                                          style={{
+                                            width: 80,
+                                            background: '#090d16',
+                                            border: '1px solid #c084fc',
+                                            borderRadius: 5,
+                                            padding: '1px 5px',
+                                            color: '#fff',
+                                            fontSize: '0.68rem',
+                                            outline: 'none',
+                                          }}
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => handleAddSubcatInline(cat.id)}
+                                          style={{
+                                            background: '#c084fc',
+                                            color: '#000',
+                                            border: 'none',
+                                            borderRadius: 4,
+                                            padding: '1px 5px',
+                                            fontSize: '0.64rem',
+                                            fontWeight: 800,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          OK
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* ── FILA 3: MARCAS EN UNA SOLA FILA COMPACTA ── */}
+                                <div style={{ marginBottom: 10 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <span style={{ fontSize: '0.64rem', color: '#fbbf24', fontWeight: 800, letterSpacing: '0.04em' }}>
+                                      MARCAS:
+                                    </span>
+
+                                    {marcasList.length === 0 && addingMarcaForId !== cat.id ? (
+                                      <span
+                                        onClick={() => {
+                                          setAddingMarcaForId(cat.id || null);
+                                          setTempMarcaInput('');
+                                        }}
+                                        style={{
+                                          fontSize: '0.68rem',
+                                          color: '#64748b',
+                                          cursor: 'pointer',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 2,
+                                        }}
+                                      >
+                                        <Plus size={10} /> Añadir marca
+                                      </span>
+                                    ) : (
+                                      visibleMarcas.map((m, mIdx) => (
+                                        <span
+                                          key={mIdx}
+                                          style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 3,
+                                            background: 'rgba(251, 191, 36, 0.12)',
+                                            color: '#fef3c7',
+                                            border: '1px solid rgba(251, 191, 36, 0.25)',
+                                            borderRadius: 6,
+                                            padding: '1px 6px',
+                                            fontSize: '0.68rem',
+                                            fontWeight: 600,
+                                          }}
+                                        >
+                                          <span>{m}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveMarca(cat.id, mIdx)}
+                                            style={{
+                                              background: 'transparent',
+                                              border: 'none',
+                                              color: '#fbbf24',
+                                              cursor: 'pointer',
+                                              padding: 0,
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                            }}
+                                          >
+                                            <X size={10} />
+                                          </button>
+                                        </span>
+                                      ))
+                                    )}
+
+                                    {/* Chip +N más para marcas */}
+                                    {hiddenMarcaCount > 0 && !isMarcaExpanded && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedMarcas((prev) => ({ ...prev, [String(cat.id)]: true }))
+                                        }
+                                        style={{
+                                          background: 'rgba(251, 191, 36, 0.18)',
+                                          border: '1px dashed #fbbf24',
+                                          color: '#fde68a',
+                                          borderRadius: 6,
+                                          padding: '1px 5px',
+                                          fontSize: '0.65rem',
+                                          fontWeight: 700,
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        +{hiddenMarcaCount} más
+                                      </button>
+                                    )}
+
+                                    {isMarcaExpanded && marcasList.length > 3 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedMarcas((prev) => ({ ...prev, [String(cat.id)]: false }))
+                                        }
+                                        style={{
+                                          background: 'transparent',
+                                          border: 'none',
+                                          color: '#fbbf24',
+                                          fontSize: '0.64rem',
+                                          fontWeight: 700,
+                                          cursor: 'pointer',
+                                          textDecoration: 'underline',
+                                        }}
+                                      >
+                                        Menos
+                                      </button>
+                                    )}
+
+                                    {/* Botón "+ Añadir" inline marcas */}
+                                    {addingMarcaForId !== cat.id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setAddingMarcaForId(cat.id || null);
+                                          setTempMarcaInput('');
+                                        }}
+                                        style={{
+                                          background: 'transparent',
+                                          border: 'none',
+                                          color: '#fbbf24',
+                                          cursor: 'pointer',
+                                          padding: '0 2px',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                        }}
+                                        title="Añadir marca"
+                                      >
+                                        <Plus size={12} />
+                                      </button>
+                                    )}
+
+                                    {/* Input inline para añadir marca */}
+                                    {addingMarcaForId === cat.id && (
+                                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                        <input
+                                          type="text"
+                                          autoFocus
+                                          placeholder="Marca..."
+                                          value={tempMarcaInput}
+                                          onChange={(e) => setTempMarcaInput(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') handleAddMarcaInline(cat.id);
+                                            if (e.key === 'Escape') setAddingMarcaForId(null);
+                                          }}
+                                          style={{
+                                            width: 80,
+                                            background: '#090d16',
+                                            border: '1px solid #fbbf24',
+                                            borderRadius: 5,
+                                            padding: '1px 5px',
+                                            color: '#fff',
+                                            fontSize: '0.68rem',
+                                            outline: 'none',
+                                          }}
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => handleAddMarcaInline(cat.id)}
+                                          style={{
+                                            background: '#fbbf24',
+                                            color: '#000',
+                                            border: 'none',
+                                            borderRadius: 4,
+                                            padding: '1px 5px',
+                                            fontSize: '0.64rem',
+                                            fontWeight: 800,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          OK
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* ── PIE DE TARJETA: CONTADOR + ACCIONES SECUNDARIAS COMPACTAS ── */}
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  borderTop: '1px solid rgba(30, 41, 59, 0.6)',
+                                  paddingTop: 8,
+                                  marginTop: 4,
+                                }}
+                              >
+                                <span style={{ fontSize: '0.66rem', color: '#64748b', fontWeight: 600 }}>
+                                  {subcatsList.length} sub · {marcasList.length} marcas
+                                </span>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                  {/* Duplicar con tooltip */}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDuplicate(cat)}
+                                    title="Duplicar categoría"
+                                    style={{
+                                      background: 'rgba(255, 255, 255, 0.04)',
+                                      border: '1px solid rgba(148, 163, 184, 0.12)',
+                                      color: '#94a3b8',
+                                      borderRadius: 6,
+                                      padding: '4px 6px',
+                                      cursor: 'pointer',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                    }}
+                                  >
+                                    <Copy size={12} />
+                                  </button>
+
+                                  {/* Eliminar con confirmación */}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(cat.id, cat.nombre)}
+                                    title="Eliminar categoría"
+                                    style={{
+                                      background: 'rgba(239, 68, 68, 0.08)',
+                                      border: '1px solid rgba(239, 68, 68, 0.2)',
+                                      color: '#f87171',
+                                      borderRadius: 6,
+                                      padding: '4px 6px',
+                                      cursor: 'pointer',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                    }}
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* ══════════════════════════════════════════════════════════════════════
-          MODAL: GESTIÓN DE DEPARTAMENTOS (Crear, Renombrar, Eliminar)
+          5. MODAL: GESTIÓN DE DEPARTAMENTOS
           ══════════════════════════════════════════════════════════════════════ */}
       {modalDeptosOpen && (
         <div
@@ -1356,7 +2113,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
                 <div style={{ display: 'flex', gap: 8 }}>
                   <input
                     type="text"
-                    placeholder="Ej. Bebidas Alcohólicas, Farmacia, etc."
+                    placeholder="Ej. LIMPIEZA Y DESECHABLES, FARMACIA, ETC."
                     value={newDeptoInput}
                     onChange={(e) => setNewDeptoInput(e.target.value)}
                     style={{
@@ -1388,7 +2145,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
                 </div>
               </form>
 
-              {/* Formulario para renombrar departamento si está activo */}
+              {/* Formulario renombrar departamento */}
               {editingDeptoOld && (
                 <form
                   onSubmit={handleRenameDepto}
@@ -1452,13 +2209,13 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
                 </form>
               )}
 
-              {/* Lista de departamentos existentes */}
+              {/* Lista de departamentos */}
               <div style={{ fontSize: '0.78rem', color: '#94a3b8', fontWeight: 800, marginBottom: 8 }}>
                 Departamentos Actuales:
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {deptos.map((d) => {
-                  const assignedCount = list.filter((c) => c.departamento === d).length;
+                  const assignedCount = list.filter((c) => (c.departamento || '').toUpperCase() === d.toUpperCase()).length;
                   return (
                     <div
                       key={d}
@@ -1548,7 +2305,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
       )}
 
       {/* ══════════════════════════════════════════════════════════════════════
-          MODAL: NUEVA CATEGORÍA
+          6. MODAL: NUEVA CATEGORÍA
           ══════════════════════════════════════════════════════════════════════ */}
       {modalNewOpen && (
         <div
@@ -1606,7 +2363,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
                 <input
                   type="text"
                   required
-                  placeholder="Ej. Cervezas, Abarrotes, Snacks"
+                  placeholder="Ej. Limpieza, Abarrotes, Snacks"
                   value={newNombre}
                   onChange={(e) => setNewNombre(e.target.value)}
                   style={{
@@ -1658,7 +2415,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  placeholder="Ej. Grande, Mediana, Pequeña"
+                  placeholder="Ej. Cloro, Desinfectante, Detergente"
                   value={newSubcats}
                   onChange={(e) => setNewSubcats(e.target.value)}
                   style={{
@@ -1682,7 +2439,7 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  placeholder="Ej. Presidente, Bohemia, Corona"
+                  placeholder="Ej. bona, Brillante, Macier"
                   value={newMarcas}
                   onChange={(e) => setNewMarcas(e.target.value)}
                   style={{
@@ -1736,41 +2493,197 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
       )}
 
       {/* ══════════════════════════════════════════════════════════════════════
-          FOOTER FIJO NATIVO: Botón "Guardar Todo"
+          6.5. MODAL PERSONALIZADO DE CONFIRMACIÓN (DARK THEME)
           ══════════════════════════════════════════════════════════════════════ */}
-      <div
-        className="erp-native-bottom-bar"
-        style={{
-          position: 'fixed',
-          bottom: 0,
-          left: 0,
-          right: 0,
-          background: 'rgba(10, 13, 24, 0.96)',
-          backdropFilter: 'blur(12px)',
-          WebkitBackdropFilter: 'blur(12px)',
-          borderTop: '1px solid #1e293b',
-          padding: '10px 16px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          zIndex: 40,
-          boxSizing: 'border-box',
-        }}
-      >
+      {confirmDialog && confirmDialog.isOpen && (
         <div
           style={{
-            fontSize: '0.8rem',
-            color: '#94a3b8',
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(3, 7, 18, 0.82)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
+            zIndex: 10000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
           }}
         >
-          <span style={{ color: '#e2e8f0', fontWeight: 600 }}>{list.length}</span> categorías ·{' '}
-          <span style={{ color: '#34d399', fontWeight: 600 }}>{activasCount}</span> activas en el POS
+          <div
+            style={{
+              background: 'linear-gradient(180deg, #131b2e 0%, #0d1322 100%)',
+              border: '1px solid #243048',
+              borderRadius: 16,
+              width: '100%',
+              maxWidth: 440,
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255,255,255,0.05)',
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{ padding: '22px 24px 20px' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
+                <div
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 12,
+                    background: confirmDialog.danger
+                      ? 'rgba(239, 68, 68, 0.14)'
+                      : 'rgba(59, 130, 246, 0.14)',
+                    border: confirmDialog.danger
+                      ? '1px solid rgba(239, 68, 68, 0.3)'
+                      : '1px solid rgba(59, 130, 246, 0.3)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: confirmDialog.danger ? '#f87171' : '#60a5fa',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Trash2 size={22} strokeWidth={2.3} />
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <h3
+                    style={{
+                      margin: '0 0 6px',
+                      fontSize: '1.08rem',
+                      fontWeight: 900,
+                      color: '#f8fafc',
+                    }}
+                  >
+                    {confirmDialog.title}
+                  </h3>
+                  <p
+                    style={{
+                      margin: '0 0 8px',
+                      fontSize: '0.88rem',
+                      color: '#e2e8f0',
+                      lineHeight: 1.45,
+                      fontWeight: 500,
+                    }}
+                  >
+                    {confirmDialog.message}
+                  </p>
+                  {confirmDialog.detail && (
+                    <p
+                      style={{
+                        margin: 0,
+                        fontSize: '0.78rem',
+                        color: '#94a3b8',
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      {confirmDialog.detail}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                gap: 10,
+                padding: '14px 20px',
+                background: '#090d18',
+                borderTop: '1px solid #1e293b',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setConfirmDialog(null)}
+                style={{
+                  background: '#161e33',
+                  border: '1px solid #2d3b55',
+                  color: '#cbd5e1',
+                  borderRadius: 10,
+                  padding: '10px 18px',
+                  fontSize: '0.84rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  transition: 'background 0.15s ease',
+                }}
+              >
+                {confirmDialog.cancelLabel || 'Cancelar'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  try { navigator.vibrate?.(20); } catch {}
+                  confirmDialog.onConfirm();
+                }}
+                style={{
+                  background: confirmDialog.danger
+                    ? 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)'
+                    : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                  border: 'none',
+                  color: '#ffffff',
+                  borderRadius: 10,
+                  padding: '10px 20px',
+                  fontSize: '0.84rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  boxShadow: confirmDialog.danger
+                    ? '0 4px 14px rgba(239, 68, 68, 0.4)'
+                    : '0 4px 14px rgba(16, 185, 129, 0.4)',
+                  transition: 'opacity 0.15s ease',
+                }}
+              >
+                {confirmDialog.confirmLabel}
+              </button>
+            </div>
+          </div>
         </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════════
+          7. BOTÓN FLOTANTE FIJO: GUARDAR TODO CON INDICADOR DE CAMBIOS
+          ══════════════════════════════════════════════════════════════════════ */}
+      <div
+        style={{
+          position: 'fixed',
+          bottom: 20,
+          right: 20,
+          zIndex: 80,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
+        }}
+      >
+        {hasUnsavedChanges && (
+          <div
+            style={{
+              background: 'rgba(15, 23, 42, 0.95)',
+              border: '1px solid #f59e0b',
+              color: '#fbbf24',
+              borderRadius: 20,
+              padding: '6px 12px',
+              fontSize: '0.74rem',
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+              backdropFilter: 'blur(8px)',
+            }}
+          >
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                background: '#f59e0b',
+                boxShadow: '0 0 6px #f59e0b',
+              }}
+            />
+            <span>Cambios pendientes</span>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={handleSaveAll}
@@ -1780,23 +2693,28 @@ export const CategoriasManagerView: React.FC<CategoriasManagerViewProps> = ({
             alignItems: 'center',
             justifyContent: 'center',
             gap: 8,
-            background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-            border: 'none',
-            color: '#fff',
-            borderRadius: 12,
-            padding: '10px 18px',
-            fontSize: '0.88rem',
+            background: hasUnsavedChanges
+              ? 'linear-gradient(135deg, #10b981 0%, #047857 100%)'
+              : 'linear-gradient(135deg, #1f293d 0%, #111827 100%)',
+            border: hasUnsavedChanges ? '1px solid #34d399' : '1px solid #334155',
+            color: hasUnsavedChanges ? '#ffffff' : '#94a3b8',
+            borderRadius: 14,
+            padding: '12px 20px',
+            fontSize: '0.9rem',
             fontWeight: 800,
             cursor: isSaving ? 'not-allowed' : 'pointer',
             opacity: isSaving ? 0.75 : 1,
-            boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)',
+            boxShadow: hasUnsavedChanges
+              ? '0 6px 20px rgba(16, 185, 129, 0.45)'
+              : '0 4px 12px rgba(0, 0, 0, 0.4)',
+            animation: hasUnsavedChanges ? 'pulseGlow 2s infinite' : 'none',
             whiteSpace: 'nowrap',
-            flexShrink: 0,
-            minHeight: 44,
+            minHeight: 46,
+            transition: 'all 0.2s ease',
           }}
         >
-          <Save size={18} style={{ flexShrink: 0 }} />
-          <span style={{ whiteSpace: 'nowrap' }}>{isSaving ? 'Guardando...' : 'Guardar Todo'}</span>
+          <Save size={18} />
+          <span>{isSaving ? 'Guardando...' : 'Guardar Todo'}</span>
         </button>
       </div>
     </div>

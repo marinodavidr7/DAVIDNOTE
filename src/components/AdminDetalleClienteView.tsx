@@ -109,8 +109,9 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
   const [mostrarOpcionesSeguridad, setMostrarOpcionesSeguridad] = useState(false);
 
   const totalPendientesClientDetail = useMemo(() => {
+    if (selectedClientDetail.saldo <= 0) return 0;
     return selectedClientHistory.filter(m => m.tipo === 'Fiado' && !m.pagado).length;
-  }, [selectedClientHistory]);
+  }, [selectedClientHistory, selectedClientDetail.saldo]);
 
   const totalAbonosCount = useMemo(() => {
     return selectedClientHistory.filter(m => m.tipo === 'Abono').length;
@@ -135,10 +136,14 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
       list = list.filter(m => obtenerFechaLocalIso(m.fechaHora).slice(0, 7) === selectedClientMesFiltro);
     }
     if (selectedClientEstadoFiltro === 'pendientes') {
-      list = list.filter(m => m.tipo === 'Fiado' && !m.pagado);
+      if (selectedClientDetail.saldo <= 0) {
+        list = [];
+      } else {
+        list = list.filter(m => m.tipo === 'Fiado' && !m.pagado);
+      }
     }
     return list;
-  }, [selectedClientHistory, selectedClientMesFiltro, selectedClientEstadoFiltro]);
+  }, [selectedClientHistory, selectedClientMesFiltro, selectedClientEstadoFiltro, selectedClientDetail.saldo]);
 
   const formatearMesAnioMov = (ym: string) => {
     const [y, mm] = ym.split('-');

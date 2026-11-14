@@ -811,6 +811,7 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
                       <thead>
                         <tr style={{ background: '#121a2c', color: '#94a3b8', borderBottom: '1px solid #1f2b45', position: 'sticky', top: 0 }}>
                           <th style={{ padding: '8px 10px' }}>Tipo</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'center' }}>Img</th>
                           <th style={{ padding: '8px 10px' }}>Producto</th>
                           <th style={{ padding: '8px 10px' }}>Código</th>
                           <th style={{ padding: '8px 10px' }}>Categoría</th>
@@ -842,6 +843,18 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
                               >
                                 {it.tipo === 'nuevo' ? 'NUEVO' : 'EXISTENTE'}
                               </span>
+                            </td>
+                            <td style={{ padding: '7px 10px', textAlign: 'center' }}>
+                              {it.datos.imagen ? (
+                                <img
+                                  src={it.datos.imagen}
+                                  alt=""
+                                  style={{ width: 24, height: 24, objectFit: 'cover', borderRadius: 4, display: 'inline-block', border: '1px solid #334155' }}
+                                  onError={(e) => { (e.currentTarget as any).style.display = 'none'; }}
+                                />
+                              ) : (
+                                <span style={{ color: '#475569', fontSize: '0.75rem' }}>—</span>
+                              )}
                             </td>
                             <td style={{ padding: '7px 10px', color: '#f8fafc', fontWeight: 600 }}>
                               {it.datos.nombre}
@@ -1150,6 +1163,24 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
                       <strong style={{ color: '#f8fafc' }}>Precio de Venta (RD$):</strong> Precio individual (RD$ 30.00 por afeitadora)
                     </li>
                   </ul>
+                </div>
+
+                <div
+                  style={{
+                    background: '#121a2d',
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    border: '1px solid #1e2a44',
+                    fontSize: '0.8rem',
+                    color: '#e2e8f0',
+                  }}
+                >
+                  <p style={{ margin: '0 0 4px', color: '#38bdf8', fontWeight: 800 }}>
+                    🖼️ <strong>Nueva Columna: "URL de la Imagen"</strong>
+                  </p>
+                  <p style={{ margin: 0, color: '#94a3b8', fontSize: '0.8rem', lineHeight: 1.5 }}>
+                    La plantilla ahora incluye la columna <strong style={{ color: '#f8fafc' }}>URL de la Imagen</strong> al final. Puedes pegar enlaces web (ej: <em>https://images.unsplash.com/...</em> o <em>/assets/products/...</em>) para que las fotos de tus productos aparezcan directamente en el Punto de Venta al importar.
+                  </p>
                 </div>
               </div>
 

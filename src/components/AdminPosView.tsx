@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import jsQR from 'jsqr';
 import {
   ShoppingCart,
@@ -50,9 +50,11 @@ import { EnvasesManagerView } from './pos/EnvasesManagerView';
 import { CombosManagerView, ErpCombo, ComboItemComponente } from './pos/CombosManagerView';
 import { FinanzasManagerView } from './pos/FinanzasManagerView';
 import { ReabastecimientoManagerView } from './pos/ReabastecimientoManagerView';
+import { OrdenesCompraManagerView } from './pos/OrdenesCompraManagerView';
 import { HistorialPreciosModal } from './pos/HistorialPreciosModal';
 import { InventarioDashboardVisual } from './pos/InventarioDashboardVisual';
 import { ExcelImportExportModal } from './pos/ExcelImportExportModal';
+import { BalanzaDigitalModal, esProductoPorPeso, BalanzaConfirmData } from './pos/BalanzaDigitalModal';
 import { cloudBackupService } from '../services/cloudBackupService';
 import { PistolaReceiverModal } from './pos/PistolaReceiverModal';
 import {
@@ -61,6 +63,16 @@ import {
   PistolaScanPayload,
   PistolaScanAck,
 } from '../services/pistolaRemoteService';
+import {
+  einvoiceService,
+  FiscalProfile,
+  StoredEInvoice,
+  validateRncOrCedula,
+  CanonicalInvoice,
+} from '../lib/einvoice';
+import { FiscalProfileModal } from './pos/FiscalProfileModal';
+import { FiscalInvoiceModal } from './pos/FiscalInvoiceModal';
+import { printReceiptById } from '../utils/receiptPrinter';
 
 export interface CartItem {
   producto: ErpProducto;
@@ -115,6 +127,9 @@ export interface ErpVenta {
     cantidad: number;
     precio_unitario: number;
   }>;
+  einvoice_id?: string;
+  e_ncf?: string;
+  ecf_tipo?: string;
 }
 
 export type PosModuleTab =
@@ -193,7 +208,7 @@ const DEFAULT_PROVEEDORES: ErpProveedor[] = [
   { id: 3, nombre: 'Cervecería Nacional', rnc: '101-00000-3', telefono: '809-555-0103', estado: 'Activo' },
 ];
 
-const DEFAULT_ERP_PRODUCTS: ErpProducto[] = [
+export const DEFAULT_ERP_PRODUCTS: ErpProducto[] = [
   {
     id: 0,
     nombre: 'Batida de Guineo',
@@ -553,7 +568,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     return [];
   });
 
-  // Escuchar sincronización y creación de kits y combos en tiempo real
+  // Escuchar sincronización y creación de kits, combos, categorías y departamentos en tiempo real
   useEffect(() => {
     const handleCombosUpdated = () => {
       try {
@@ -561,11 +576,25 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         if (raw) setCombosCatalogo(JSON.parse(raw));
       } catch {}
     };
+    const handleCatsUpdated = () => {
+      try {
+        const rawCats = localStorage.getItem('mdr_categorias_tsx');
+        if (rawCats) setCategorias(JSON.parse(rawCats));
+        const rawDeptos = localStorage.getItem('mdr_departamentos_tsx');
+        if (rawDeptos) setDepartamentos(JSON.parse(rawDeptos));
+      } catch {}
+    };
     window.addEventListener('mdr_combos_updated', handleCombosUpdated);
+    window.addEventListener('colmapp_categorias_updated', handleCatsUpdated);
+    window.addEventListener('mdr_categorias_updated', handleCatsUpdated);
     window.addEventListener('storage', handleCombosUpdated);
+    window.addEventListener('storage', handleCatsUpdated);
     return () => {
       window.removeEventListener('mdr_combos_updated', handleCombosUpdated);
+      window.removeEventListener('colmapp_categorias_updated', handleCatsUpdated);
+      window.removeEventListener('mdr_categorias_updated', handleCatsUpdated);
       window.removeEventListener('storage', handleCombosUpdated);
+      window.removeEventListener('storage', handleCatsUpdated);
     };
   }, []);
 
@@ -690,20 +719,26 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
 
   const handleSaveProveedor = (prov: ErpProveedor) => {
     setProveedores((prev) => {
-      const exists = prev.some((p) => p.id === prov.id);
-      const updated = exists ? prev.map((p) => (p.id === prov.id ? prov : p)) : [prov, ...prev];
+      const exists = prev.some((p) => String(p.id) === String(prov.id));
+      const updated = exists ? prev.map((p) => (String(p.id) === String(prov.id) ? prov : p)) : [prov, ...prev];
       try {
         localStorage.setItem('mdr_proveedores_tsx', JSON.stringify(updated));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('colmapp_proveedores_updated', { detail: updated }));
+        }
       } catch {}
       return updated;
     });
   };
 
-  const handleDeleteProveedor = (id: number) => {
+  const handleDeleteProveedor = (id: number | string) => {
     setProveedores((prev) => {
-      const updated = prev.filter((p) => p.id !== id);
+      const updated = prev.filter((p) => String(p.id) !== String(id));
       try {
         localStorage.setItem('mdr_proveedores_tsx', JSON.stringify(updated));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('colmapp_proveedores_updated', { detail: updated }));
+        }
       } catch {}
       return updated;
     });
@@ -820,6 +855,27 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
 
   // Carrito y Ticket
   const [cart, setCart] = useState<CartItem[]>([]);
+  const cartRef = useRef<CartItem[]>(cart);
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  // Cobro Exprés con Tarjeta de Cliente (QR / Barcode / NFC - Opción B con cuenta atrás de 2s)
+  interface ExpressCheckoutState {
+    client: ClienteCalculado;
+    total: number;
+    itemsCount: number;
+    startTime: number;
+    durationMs: number;
+    timeLeftMs: number;
+  }
+  const [expressCheckout, setExpressCheckout] = useState<ExpressCheckoutState | null>(null);
+  const expressTimerRef = useRef<any>(null);
+  const handleFinalizeSaleRef = useRef<
+    (overrideClient?: ClienteCalculado | React.MouseEvent, overridePayMethod?: 'Efectivo' | 'Tarjeta' | 'Transferencia' | 'Crédito') => Promise<void>
+  >(async () => {});
+  const triggerExpressCheckoutRef = useRef<(client: ClienteCalculado) => void>(() => {});
+
   const [selectedClient, setSelectedClient] = useState<ClienteCalculado | null>(() => {
     if (initialClienteId) {
       return clientes.find((c) => c.id === initialClienteId) || null;
@@ -905,6 +961,44 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   const [cashReceived, setCashReceived] = useState<string>('');
   const [processingSale, setProcessingSale] = useState(false);
 
+  // Estados para Facturación Electrónica e-CF DGII (Ley 32-23)
+  const [fiscalProfileModalOpen, setFiscalProfileModalOpen] = useState(false);
+  const [fiscalInvoiceModalOpen, setFiscalInvoiceModalOpen] = useState(false);
+  const [selectedFiscalInvoice, setSelectedFiscalInvoice] = useState<StoredEInvoice | null>(null);
+  const [ecfDocType, setEcfDocType] = useState<'32' | '31' | 'NONE'>('32');
+  const [ecfBuyerRnc, setEcfBuyerRnc] = useState('');
+  const [ecfBuyerName, setEcfBuyerName] = useState('');
+  const [fiscalProfile, setFiscalProfile] = useState<FiscalProfile | null>(null);
+
+  useEffect(() => {
+    const tenantId = datosColmado.rnc || store.getDatosColmado().rnc || 'colmado-principal';
+    void einvoiceService.getFiscalProfile(tenantId).then((prof) => {
+      if (prof) {
+        setFiscalProfile(prof);
+      } else {
+        const defaultProf: FiscalProfile = {
+          tenantId,
+          rnc: datosColmado.rnc || '131-00000-0',
+          legalName: datosColmado.nombre || 'Colmapp Store',
+          tradeName: datosColmado.nombre || 'Colmapp',
+          address: datosColmado.direccion || 'República Dominicana',
+          economicActivity: 'Venta al por menor en colmados y minimarkets',
+          status: 'enabled',
+          provider: 'mock',
+        };
+        void einvoiceService.saveFiscalProfile(defaultProf).then(() => {
+          setFiscalProfile(defaultProf);
+        });
+      }
+    });
+  }, [datosColmado]);
+
+  useEffect(() => {
+    if (selectedClient) {
+      setEcfBuyerName(selectedClient.nombre || '');
+    }
+  }, [selectedClient]);
+
   // Estados y referencias para Escáner QR de Clientes y Lector NFC en POS
   const [qrCameraActive, setQrCameraActive] = useState(false);
   const [qrCameraError, setQrCameraError] = useState<string | null>(null);
@@ -936,6 +1030,10 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   const [priceHistoryModalOpen, setPriceHistoryModalOpen] = useState(false);
   const [priceHistoryProduct, setPriceHistoryProduct] = useState<ErpProducto | null>(null);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
+
+  // Balanza Digital para productos por Libra / Peso / Dinero
+  const [balanzaModalOpen, setBalanzaModalOpen] = useState(false);
+  const [balanzaProducto, setBalanzaProducto] = useState<ErpProducto | null>(null);
 
   // Modo Pistola Móvil (Receptor Inalámbrico)
   const [pistolaModalOpen, setPistolaModalOpen] = useState(false);
@@ -1061,6 +1159,104 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     }
   }, [initialClienteId, clientes]);
 
+  // Efectos de sonido y bips para escáner y cobro exprés (100% offline con Web Audio API)
+  const playExpressBeep = (freq = 880, duration = 0.12, type: OscillatorType = 'sine') => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, ctx.currentTime);
+      gain.gain.setValueAtTime(0.18, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + duration);
+    } catch {}
+  };
+
+  const playSuccessChime = () => {
+    try {
+      playExpressBeep(659, 0.1, 'sine');
+      setTimeout(() => playExpressBeep(880, 0.18, 'sine'), 100);
+    } catch {}
+  };
+
+  // Buscar cliente por código QR, código de barras, número de cuenta (CU-...), ID, o identificador registrado
+  const findClientByCode = (rawCode: string): ClienteCalculado | undefined => {
+    const clean = (rawCode || '').trim();
+    if (!clean) return undefined;
+    const pool = clientesRef.current;
+    const norm = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const cuentaDe = (c: ClienteCalculado) => c.numeroCuenta || generarNumeroCuentaCliente(c.id);
+
+    // 1. Si es formato JSON (tarjeta VIP digital o QR estructurado)
+    try {
+      const parsed = JSON.parse(clean);
+      const cuentaJson = parsed?.numeroCuenta || parsed?.numero_cuenta || parsed?.cuenta;
+      if (cuentaJson) {
+        const normC = norm(String(cuentaJson));
+        const match = pool.find((c) => norm(cuentaDe(c)) === normC);
+        if (match) return match;
+      }
+      if (parsed?.id) {
+        const match = pool.find((c) => c.id === Number(parsed.id));
+        if (match) return match;
+      }
+      if (parsed?.telefono) {
+        const tel = String(parsed.telefono).replace(/[^0-9]/g, '');
+        const match = pool.find((c) => c.telefono.replace(/[^0-9]/g, '') === tel);
+        if (match) return match;
+      }
+    } catch {}
+
+    const cleanNorm = norm(clean);
+
+    // 2. Coincidencia por Número de Cuenta (CU-27001-161001 o sin guiones)
+    const porCuenta = pool.find((c) => {
+      const cuentaNorm = norm(cuentaDe(c));
+      return !!cuentaNorm && (cleanNorm === cuentaNorm || (cuentaNorm.length >= 6 && cleanNorm.includes(cuentaNorm)));
+    });
+    if (porCuenta) return porCuenta;
+
+    // 3. Coincidencia por Identificadores asignados (QR / Barcode / NFC vinculados al cliente)
+    const porIdent = pool.find((c) =>
+      c.identificadores?.some((it) => {
+        const itNorm = norm(it.valor);
+        return itNorm && (cleanNorm === itNorm || cleanNorm.includes(itNorm));
+      })
+    );
+    if (porIdent) return porIdent;
+
+    // 4. Coincidencia por campo codigoQR del cliente
+    const porCodigoQR = pool.find((c) => c.codigoQR && norm(c.codigoQR) === cleanNorm);
+    if (porCodigoQR) return porCodigoQR;
+
+    // 5. Prefijo explícito (#id, CLIENTE:id, QR-id, CLIENTE-id)
+    const porPrefijo = pool.find((c) => {
+      const idStr = String(c.id);
+      return (
+        clean === `#${idStr}` ||
+        clean.toUpperCase() === `CLIENTE:${idStr}` ||
+        clean.toUpperCase().includes(`QR-${idStr}`) ||
+        clean.toUpperCase().includes(`CLIENTE-${idStr}`)
+      );
+    });
+    if (porPrefijo) return porPrefijo;
+
+    // 6. Teléfono exacto (solo si tiene al menos 10 dígitos para evitar colisiones con IDs cortos)
+    const telDigits = clean.replace(/[^0-9]/g, '');
+    if (telDigits.length >= 10) {
+      const porTel = pool.find((c) => (c.telefono || '').replace(/[^0-9]/g, '') === telDigits);
+      if (porTel) return porTel;
+    }
+
+    return undefined;
+  };
+
   // Asignar cliente identificado por QR o NFC
   const handleAssignDetectedClient = (cli: ClienteCalculado, source: 'qr' | 'nfc') => {
     vibrate(40);
@@ -1075,63 +1271,20 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     );
   };
 
-  // Buscar cliente por código QR (cuenta, JSON, ID, teléfono, código QR, nombre o apodo)
+  // Buscar cliente por código QR (cámara o archivo)
   const processClientQrCode = (rawQr: string) => {
     const clean = (rawQr || '').trim();
     if (!clean) return;
-    const pool = clientesRef.current;
-    const normCuenta = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const cuentaDe = (c: ClienteCalculado) => c.numeroCuenta || generarNumeroCuentaCliente(c.id);
-
-    let encontrado: ClienteCalculado | undefined;
-
-    try {
-      const parsed = JSON.parse(clean);
-      const cuentaJson = parsed?.numeroCuenta || parsed?.numero_cuenta || parsed?.cuenta;
-      if (cuentaJson) {
-        const normC = normCuenta(String(cuentaJson));
-        encontrado = pool.find((c) => normCuenta(cuentaDe(c)) === normC);
-      }
-      if (!encontrado && parsed?.id) {
-        encontrado = pool.find((c) => c.id === Number(parsed.id));
-      }
-      if (!encontrado && parsed?.telefono) {
-        const tel = String(parsed.telefono).replace(/[^0-9]/g, '');
-        encontrado = pool.find((c) => c.telefono.replace(/[^0-9]/g, '') === tel);
-      }
-    } catch {
-      // Texto plano
-    }
-
-    if (!encontrado) {
-      const cleanNorm = normCuenta(clean);
-      encontrado = pool.find((c) => {
-        const cuenta = normCuenta(cuentaDe(c));
-        return !!cuenta && (cleanNorm === cuenta || (cuenta.length >= 6 && cleanNorm.includes(cuenta)));
-      });
-    }
-
-    if (!encontrado) {
-      encontrado = pool.find((c) => {
-        const idStr = String(c.id);
-        const telLimpio = (c.telefono || '').replace(/[^0-9]/g, '');
-        return (
-          clean === idStr ||
-          clean === `#${idStr}` ||
-          clean.toUpperCase() === `CLIENTE:${idStr}` ||
-          clean.toUpperCase().includes(`QR-${idStr}`) ||
-          clean.toUpperCase().includes(`CLIENTE-${idStr}`) ||
-          (c.codigoQR && clean.toLowerCase() === c.codigoQR.toLowerCase()) ||
-          (telLimpio.length >= 7 && clean.includes(telLimpio)) ||
-          clean.toLowerCase() === c.nombre.toLowerCase() ||
-          (c.apodo && clean.toLowerCase() === c.apodo.toLowerCase())
-        );
-      });
-    }
+    const encontrado = findClientByCode(clean);
 
     if (encontrado) {
       stopClientQrCamera();
-      handleAssignDetectedClient(encontrado, 'qr');
+      if (cartRef.current.length > 0) {
+        setClientModalOpen(false);
+        triggerExpressCheckoutRef.current(encontrado);
+      } else {
+        handleAssignDetectedClient(encontrado, 'qr');
+      }
     } else {
       setQrCameraError(`QR leído ("${clean.slice(0, 28)}"), pero no coincide con ningún cliente.`);
       triggerPosToast('Código QR no corresponde a ningún cliente', 'error');
@@ -1188,7 +1341,12 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     }
 
     if (encontrado) {
-      handleAssignDetectedClient(encontrado, 'nfc');
+      if (cartRef.current.length > 0) {
+        setClientModalOpen(false);
+        triggerExpressCheckoutRef.current(encontrado);
+      } else {
+        handleAssignDetectedClient(encontrado, 'nfc');
+      }
     } else {
       const tagDisplay = (serialNumber || payload).slice(0, 22);
       setNfcError(`Tag NFC (${tagDisplay}) no está vinculado a ningún cliente.`);
@@ -1356,6 +1514,35 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   const fmt = (n: number) =>
     'RD$ ' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+  const fmtUnitPrice = (n: number) => {
+    const num = Number(n || 0);
+    const hasLongDecimals = (num * 100) % 1 !== 0;
+    return (
+      'RD$ ' +
+      num.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: hasLongDecimals ? 4 : 2,
+      })
+    );
+  };
+
+  const calcularSubtotalLinea = (item: CartItem): number => {
+    const qty = Number(item.cantidad) || 0;
+    const unit = Number(item.precioUnitario) || 0;
+    const p = item.producto;
+    const packQty = p.pack_cantidad ? Number(p.pack_cantidad) : 0;
+    const packPrice = p.pack_precio ? Number(p.pack_precio) : 0;
+
+    if (packQty > 1 && packPrice > 0 && qty >= packQty) {
+      const lotes = Math.floor(qty / packQty);
+      const sueltos = qty % packQty;
+      const precioSuelto = unit > 0 ? unit : (packPrice / packQty);
+      return Math.round((lotes * packPrice + sueltos * precioSuelto) * 100) / 100;
+    }
+
+    return Math.round(qty * unit * 100) / 100;
+  };
+
   // Generar productos POS para los kits y combos activos con validación dinámica de stock según sus componentes
   const comboProducts = useMemo(() => {
     return combosCatalogo
@@ -1473,9 +1660,11 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     return Array.from(set).sort();
   }, [activeCategorias, activeProducts, inactiveCategoryNames]);
 
-  // Productos filtrados para la grilla POS (oculta automáticamente productos de categorías inactivas)
+  // Productos filtrados para la grilla POS:
+  // 1. Oculta automáticamente productos de categorías inactivas
+  // 2. Prioriza los productos CON STOCK delante (> 0) y coloca los agotados (stock 0) al final.
   const filteredProducts = useMemo(() => {
-    return activeProducts.filter((p) => {
+    const list = activeProducts.filter((p) => {
       const catName = (p.categoria || '').trim().toLowerCase();
       if (catName && inactiveCategoryNames.has(catName)) {
         return false;
@@ -1493,11 +1682,83 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       }
       return true;
     });
+
+    // Ordenar: productos con stock (> 0) siempre DELANTE de los agotados (stock 0)
+    return [...list].sort((a, b) => {
+      const stockA = Number(a.stock || 0);
+      const stockB = Number(b.stock || 0);
+      const hasStockA = stockA > 0;
+      const hasStockB = stockB > 0;
+
+      // Prioridad 1: Los que tienen stock van primero
+      if (hasStockA && !hasStockB) return -1;
+      if (!hasStockA && hasStockB) return 1;
+
+      // Prioridad 2: Si ambos tienen stock o ambos están en 0, combos activos primero
+      const isComboA = (a as any).es_combo ? 1 : 0;
+      const isComboB = (b as any).es_combo ? 1 : 0;
+      if (isComboA !== isComboB) return isComboB - isComboA;
+
+      // Prioridad 3: Entre productos con stock, orden alfabético por nombre
+      return (a.nombre || '').localeCompare(b.nombre || '', 'es', { sensitivity: 'base' });
+    });
   }, [activeProducts, inactiveCategoryNames, deptoFilter, catFilter, marcaFilter, subFilter, search]);
 
-  // Agregar al carrito (Soporta cantidad personalizada desde Pistola Móvil)
-  const addToCart = (prod: ErpProducto, qtyToAdd = 1) => {
-    const qToAdd = Math.max(1, qtyToAdd);
+  // Balanza Digital Helpers para productos por Libra / Peso / Dinero
+  const pesoActualEnCarrito = useMemo(() => {
+    if (!balanzaProducto) return 0;
+    const item = cart.find((i) => i.producto.id === balanzaProducto.id);
+    return item ? item.cantidad : 0;
+  }, [cart, balanzaProducto]);
+
+  const openBalanzaModal = (prod: ErpProducto) => {
+    setBalanzaProducto(prod);
+    setBalanzaModalOpen(true);
+  };
+
+  const handleBalanzaConfirm = (data: BalanzaConfirmData) => {
+    const { producto, peso, total, modoAdicion } = data;
+    vibrate(15);
+    setCart((prev) => {
+      const idx = prev.findIndex((item) => item.producto.id === producto.id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        const newQty = modoAdicion === 'reemplazar' ? peso : copy[idx].cantidad + peso;
+        const roundedQty = Math.round(newQty * 10000) / 10000;
+        copy[idx] = {
+          ...copy[idx],
+          cantidad: roundedQty,
+          precioUnitario: Number(producto.precio || 0),
+        };
+        return copy;
+      }
+      const roundedQty = Math.round(peso * 10000) / 10000;
+      return [
+        ...prev,
+        {
+          producto,
+          cantidad: roundedQty,
+          precioUnitario: Number(producto.precio || 0),
+        },
+      ];
+    });
+    setBalanzaModalOpen(false);
+    setBalanzaProducto(null);
+    triggerPosToast(`⚖️ ${data.peso.toFixed(3)} ${producto.unidad_medida || 'lb'} (${fmt(data.total)}) agregado al ticket`, 'success');
+  };
+
+  // Agregar al carrito (Soporta ofertas automáticas X por RD$, balanza digital por libra/dinero y control de stock)
+  const addToCart = (prod: ErpProducto, qtyToAdd?: number) => {
+    const packQty = prod.pack_cantidad ? Number(prod.pack_cantidad) : 0;
+    const packPrice = prod.pack_precio ? Number(prod.pack_precio) : 0;
+    const hasPromoPack = packQty > 1 && packPrice > 0;
+
+    // Si tiene oferta de lote (ej: 3 x 10) y no se especificó otra cantidad,
+    // se agrega por defecto la cantidad de unidades de la oferta (ej: 3 unidades)
+    const defaultQty = hasPromoPack ? packQty : 1;
+    const effectiveQty = qtyToAdd !== undefined && qtyToAdd > 0 ? qtyToAdd : defaultQty;
+    const qToAdd = effectiveQty > 0 ? effectiveQty : 1;
+
     if (Number(prod.stock || 0) <= 0) {
       triggerPosToast(`"${prod.nombre}" sin stock disponible`, 'error');
       return;
@@ -1508,16 +1769,53 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       if (idx >= 0) {
         const currentQty = prev[idx].cantidad;
         if (currentQty + qToAdd > Number(prod.stock || 0)) {
+          const rem = Number(prod.stock || 0) - currentQty;
+          if (rem > 0) {
+            triggerPosToast(`Stock limitado: agregadas ${rem} unid. restantes (${prod.stock} total)`, 'info');
+            const copy = [...prev];
+            copy[idx] = { ...copy[idx], cantidad: Number(prod.stock || 0) };
+            return copy;
+          }
           triggerPosToast(`Stock máximo alcanzado (${prod.stock})`, 'error');
           return prev;
         }
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], cantidad: currentQty + qToAdd };
+        const roundedNewQty = Math.round((currentQty + qToAdd) * 10000) / 10000;
+        copy[idx] = { ...copy[idx], cantidad: roundedNewQty };
+        if (hasPromoPack) {
+          triggerPosToast(`🎉 Oferta agregada: +${qToAdd} unid. (${prod.nombre})`, 'success');
+        }
         return copy;
       }
+      if (qToAdd > Number(prod.stock || 0)) {
+        triggerPosToast(`Stock disponible insuficiente para oferta completa (${prod.stock} disp.)`, 'info');
+      }
       const initialQty = Math.min(qToAdd, Number(prod.stock || 0));
-      return [...prev, { producto: prod, cantidad: initialQty, precioUnitario: Number(prod.precio || 0) }];
+      const roundedInitialQty = Math.round(initialQty * 10000) / 10000;
+      if (hasPromoPack && initialQty >= packQty) {
+        triggerPosToast(`🎉 Oferta aplicada: ${packQty} unid. por ${fmt(packPrice)}`, 'success');
+      }
+      return [...prev, { producto: prod, cantidad: roundedInitialQty, precioUnitario: Number(prod.precio || 0) }];
     });
+  };
+
+  const setCartItemExactQty = (productId: number, qty: number) => {
+    vibrate(8);
+    const validQty = Math.round(Math.max(0, qty) * 10000) / 10000;
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (item.producto.id !== productId) return item;
+          if (validQty <= 0) return null;
+          const maxStock = Number(item.producto.stock || 0);
+          if (validQty > maxStock) {
+            triggerPosToast(`Stock máximo: ${maxStock}`, 'error');
+            return { ...item, cantidad: maxStock };
+          }
+          return { ...item, cantidad: validQty };
+        })
+        .filter(Boolean) as CartItem[]
+    );
   };
 
   const updateCartQty = (productId: number, delta: number) => {
@@ -1526,7 +1824,11 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       prev
         .map((item) => {
           if (item.producto.id !== productId) return item;
-          const nextQty = item.cantidad + delta;
+          const isPesable = esProductoPorPeso(item.producto);
+          // Para productos pesables, el ajuste con botón es de 0.25 lb
+          const step = isPesable ? (delta > 0 ? 0.25 : -0.25) : delta;
+          const rawNext = item.cantidad + step;
+          const nextQty = Math.round(rawNext * 10000) / 10000;
           if (nextQty <= 0) return null;
           if (nextQty > Number(item.producto.stock || 0)) {
             triggerPosToast(`Stock máximo: ${item.producto.stock}`, 'error');
@@ -1543,9 +1845,9 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     setCart((prev) => prev.filter((i) => i.producto.id !== productId));
   };
 
-  // Totales financieros
+  // Totales financieros (con soporte para precios unitarios de alta precisión y lotes promocionales ej. 3 x 10)
   const subtotal = useMemo(
-    () => cart.reduce((acc, item) => acc + item.cantidad * item.precioUnitario, 0),
+    () => cart.reduce((acc, item) => acc + calcularSubtotalLinea(item), 0),
     [cart]
   );
 
@@ -1562,25 +1864,224 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   const grandTotal = taxableBase + taxAmount;
   const totalItemsCount = cart.reduce((acc, i) => acc + i.cantidad, 0);
 
-  // Escanear código de barras en POS (Modo continuo: no se cierra salvo que sea para el formulario)
+  const grandTotalRef = useRef(grandTotal);
+  grandTotalRef.current = grandTotal;
+  const totalItemsCountRef = useRef(totalItemsCount);
+  totalItemsCountRef.current = totalItemsCount;
+
+  // Iniciar Cobro Exprés con Tarjeta de Cliente (Opción B: con cuenta atrás de 2 segundos)
+  const triggerExpressCheckout = (client: ClienteCalculado) => {
+    if (cartRef.current.length === 0) {
+      triggerPosToast('El carrito está vacío. Escanea productos primero.', 'info');
+      setSelectedClient(client);
+      setPayMethod('Crédito');
+      return;
+    }
+
+    // Regla de seguridad 1: Cuenta bloqueada
+    if (client.bloqueada) {
+      vibrate(120);
+      playExpressBeep(330, 0.25, 'sawtooth');
+      triggerPosToast(`⛔ CUENTA BLOQUEADA: ${client.nombre} tiene crédito bloqueado.`, 'error');
+      return;
+    }
+
+    const currentTotal = grandTotalRef.current;
+
+    // Regla de seguridad 2: Límite de crédito
+    if (client.limite > 0 && (client.saldo || 0) + currentTotal > client.limite) {
+      vibrate(120);
+      playExpressBeep(330, 0.25, 'sawtooth');
+      triggerPosToast(
+        `⚠️ SUPERA LÍMITE: Disponible ${fmt(client.disponible)}, total de venta ${fmt(currentTotal)}.`,
+        'error'
+      );
+      setSelectedClient(client);
+      setPayMethod('Crédito');
+      setPaymentModalOpen(true);
+      return;
+    }
+
+    // Confirmación sonora y vibración al detectar la tarjeta de crédito del cliente
+    playExpressBeep(880, 0.12, 'sine');
+    vibrate(40);
+
+    setSelectedClient(client);
+    setPayMethod('Crédito');
+
+    const DURATION = 2000; // 2.0 segundos de seguro (Opción B)
+    setExpressCheckout({
+      client,
+      total: currentTotal,
+      itemsCount: totalItemsCountRef.current,
+      startTime: Date.now(),
+      durationMs: DURATION,
+      timeLeftMs: DURATION,
+    });
+  };
+
+  useEffect(() => {
+    triggerExpressCheckoutRef.current = triggerExpressCheckout;
+  });
+
+  const cancelExpressCheckout = useCallback(() => {
+    if (expressTimerRef.current) {
+      clearInterval(expressTimerRef.current);
+      expressTimerRef.current = null;
+    }
+    setExpressCheckout(null);
+    triggerPosToast('Cobro exprés cancelado. Cliente asignado a la venta.', 'info');
+  }, []);
+
+  const confirmExpressNow = useCallback(() => {
+    if (!expressCheckout) return;
+    if (expressTimerRef.current) {
+      clearInterval(expressTimerRef.current);
+      expressTimerRef.current = null;
+    }
+    const targetClient = expressCheckout.client;
+    setExpressCheckout(null);
+    playSuccessChime();
+    void handleFinalizeSaleRef.current(targetClient, 'Crédito');
+  }, [expressCheckout]);
+
+  // Manejo de la cuenta atrás de 2 segundos (Opción B)
+  useEffect(() => {
+    if (!expressCheckout) return;
+
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - expressCheckout.startTime;
+      const remaining = Math.max(0, expressCheckout.durationMs - elapsed);
+
+      if (remaining <= 0) {
+        clearInterval(interval);
+        const targetClient = expressCheckout.client;
+        setExpressCheckout(null);
+        playSuccessChime();
+        void handleFinalizeSaleRef.current(targetClient, 'Crédito');
+      } else {
+        setExpressCheckout((prev) => (prev ? { ...prev, timeLeftMs: remaining } : null));
+      }
+    }, 40);
+
+    expressTimerRef.current = interval;
+
+    return () => {
+      clearInterval(interval);
+      expressTimerRef.current = null;
+    };
+  }, [expressCheckout?.startTime, expressCheckout?.client]);
+
+  // Teclado para el Cobro Exprés: Escape cancela, Enter o Espacio cobra de inmediato
+  useEffect(() => {
+    if (!expressCheckout) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelExpressCheckout();
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        confirmExpressNow();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [expressCheckout, cancelExpressCheckout, confirmExpressNow]);
+
+  // Escanear código de barras en POS (pistola USB / Bluetooth / teclado / cámara)
   const handleBarcodeScan = (code: string) => {
     const clean = code.trim();
+    if (!clean) return;
+
     if (scannerTarget === 'form') {
       setScannerOpen(false);
       formScannerCallback(clean);
       return;
     }
+
+    // 1. ¿Es una tarjeta de cliente? (QR, número de cuenta CU-..., código o identificador registrado)
+    const clientMatch = findClientByCode(clean);
+    if (clientMatch) {
+      setSearch('');
+      if (cartRef.current.length > 0) {
+        triggerExpressCheckout(clientMatch);
+      } else {
+        setSelectedClient(clientMatch);
+        setPayMethod('Crédito');
+        triggerPosToast(
+          `👤 Cliente seleccionado: ${clientMatch.nombre} (${clientMatch.numeroCuenta || generarNumeroCuentaCliente(clientMatch.id)})`,
+          'success'
+        );
+      }
+      return;
+    }
+
+    // 2. Si no es un cliente, buscar en el catálogo de productos
     const match = activeProducts.find(
       (p) => String(p.codigo_barras || '').trim() === clean || String(p.id) === clean
     );
     if (match) {
-      addToCart(match);
-      triggerPosToast(`+1 ${match.nombre} agregado`, 'success');
+      setSearch('');
+      if (esProductoPorPeso(match)) {
+        openBalanzaModal(match);
+      } else {
+        addToCart(match);
+        triggerPosToast(`+1 ${match.nombre} agregado`, 'success');
+      }
     } else {
       setSearch(clean);
-      triggerPosToast(`Código "${clean}" no encontrado en catálogo`, 'info');
+      triggerPosToast(`Código "${clean}" no encontrado en productos ni clientes`, 'info');
     }
   };
+
+  // Escáner Global por Teclado / Pistola USB y Bluetooth (Keystroke Wedge)
+  useEffect(() => {
+    if (activeModule !== 'pos') return;
+
+    let buffer = '';
+    let lastKeyTime = Date.now();
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (expressCheckout || paymentModalOpen || fiscalInvoiceModalOpen || fiscalProfileModalOpen) return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isInput =
+        activeEl &&
+        (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+
+      // Si está enfocado en otro input que no sea el buscador general del POS, no interceptar
+      if (isInput && activeEl?.id !== 'searchInput') {
+        return;
+      }
+
+      const now = Date.now();
+      const diff = now - lastKeyTime;
+      lastKeyTime = now;
+
+      if (diff > 120) {
+        buffer = '';
+      }
+
+      if (e.key === 'Enter') {
+        const candidate = buffer.trim();
+        buffer = '';
+        if (candidate.length >= 2) {
+          e.preventDefault();
+          handleBarcodeScan(candidate);
+          setSearch('');
+        }
+      } else if (e.key.length === 1) {
+        buffer += e.key;
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [activeModule, expressCheckout, paymentModalOpen, fiscalInvoiceModalOpen, fiscalProfileModalOpen]);
 
   // Receptor Inalámbrico de Pistola Móvil (Supabase Realtime + BroadcastChannel)
   useEffect(() => {
@@ -1624,6 +2125,34 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
 
         // 2. CONTEXTO: Punto de Venta (Ventas en caja)
         if (currentModule === 'pos') {
+          // ¿Es tarjeta de cliente? (QR / cuenta CU-... / barcode de cliente)
+          const clientMatch = findClientByCode(cleanCode);
+          if (clientMatch) {
+            if (cartRef.current.length > 0) {
+              triggerExpressCheckoutRef.current(clientMatch);
+              return {
+                scanId: scan.scanId,
+                success: true,
+                code: cleanCode,
+                cantidad: 1,
+                contexto: 'pos',
+                mensaje: `⚡ Cobro Exprés iniciado para ${clientMatch.nombre}`,
+              };
+            } else {
+              setSelectedClient(clientMatch);
+              setPayMethod('Crédito');
+              triggerPosToast(`👤 [Pistola] Cliente seleccionado: ${clientMatch.nombre}`, 'success');
+              return {
+                scanId: scan.scanId,
+                success: true,
+                code: cleanCode,
+                cantidad: 1,
+                contexto: 'pos',
+                mensaje: `Cliente ${clientMatch.nombre} asignado`,
+              };
+            }
+          }
+
           if (match) {
             addToCart(match, qty);
             const unitPrice = Number(match.precio) || 0;
@@ -1827,29 +2356,56 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     }
   };
 
-  // Finalizar Cobro (Integrado con Colmapp para ventas a Crédito / Fiado)
-  const handleFinalizeSale = async () => {
+  // Finalizar Cobro (Integrado con Colmapp para ventas a Crédito / Fiado y e-CF DGII)
+  const handleFinalizeSale = async (
+    overrideClient?: ClienteCalculado | React.MouseEvent,
+    overridePayMethod?: 'Efectivo' | 'Tarjeta' | 'Transferencia' | 'Crédito'
+  ) => {
     if (cart.length === 0) return;
+    const isClientObj =
+      overrideClient &&
+      typeof overrideClient === 'object' &&
+      'id' in overrideClient &&
+      'nombre' in overrideClient;
+    const clientToCharge: ClienteCalculado | null = isClientObj
+      ? (overrideClient as ClienteCalculado)
+      : selectedClient;
+    const methodToUse = overridePayMethod ?? payMethod;
+
     const received = cashReceived ? Number(cashReceived) : grandTotal;
-    if (payMethod === 'Efectivo' && received < grandTotal) {
+    if (methodToUse === 'Efectivo' && received < grandTotal) {
       triggerPosToast('El monto recibido es menor al total', 'error');
       return;
     }
-    if (payMethod === 'Crédito') {
-      if (!selectedClient) {
+    if (methodToUse === 'Crédito') {
+      if (!clientToCharge) {
         triggerPosToast('Debes asignar un cliente para ventas a Crédito', 'error');
         setClientModalOpen(true);
         return;
       }
-      if (selectedClient.bloqueada) {
+      if (clientToCharge.bloqueada) {
         triggerPosToast('El cliente seleccionado tiene la cuenta bloqueada', 'error');
         return;
       }
-      if (selectedClient.limite > 0 && selectedClient.saldo + grandTotal > selectedClient.limite) {
+      if (clientToCharge.limite > 0 && clientToCharge.saldo + grandTotal > clientToCharge.limite) {
         triggerPosToast(
-          `Supera el límite de crédito disponible (${fmt(selectedClient.disponible)})`,
+          `Supera el límite de crédito disponible (${fmt(clientToCharge.disponible)})`,
           'error'
         );
+        return;
+      }
+    }
+
+    // Validación de comprobante e-CF 31 (Crédito Fiscal)
+    if (ecfDocType === '31') {
+      const cleanRnc = (ecfBuyerRnc || '').replace(/\D/g, '');
+      const validCheck = validateRncOrCedula(cleanRnc);
+      if (!validCheck.valid) {
+        triggerPosToast(validCheck.error || 'RNC/Cédula del comprador inválido para Crédito Fiscal (31)', 'error');
+        return;
+      }
+      if (!ecfBuyerName.trim()) {
+        triggerPosToast('La Razón Social del comprador es obligatoria para e-CF 31', 'error');
         return;
       }
     }
@@ -1858,7 +2414,12 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     try {
       const numTicketStr = `T-${String(ticketNum).padStart(4, '0')}`;
       const detalleProductos = cart
-        .map((i) => `${i.cantidad}x ${i.producto.nombre} (${fmt(i.cantidad * i.precioUnitario)})`)
+        .map((i) => {
+          const lineaSub = calcularSubtotalLinea(i);
+          const hasPack = i.producto.pack_cantidad && i.producto.pack_precio && i.cantidad >= i.producto.pack_cantidad;
+          const promoNota = hasPack ? ` [Lote ${i.producto.pack_cantidad}x${fmt(Number(i.producto.pack_precio || 0))}]` : '';
+          return `${i.cantidad}x ${i.producto.nombre}${promoNota} (${fmt(lineaSub)})`;
+        })
         .join(', ');
 
       const itemsCompra = cart.map((c) => ({
@@ -1866,11 +2427,12 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         nombre: c.producto.nombre,
         cantidad: c.cantidad,
         precio_unitario: c.precioUnitario,
+        subtotal_linea: calcularSubtotalLinea(c),
       }));
 
       const posMeta = {
         ticketNumero: numTicketStr,
-        metodoPago: payMethod,
+        metodoPago: methodToUse,
         subtotal,
         impuesto: taxAmount,
         descuento: discountAmount,
@@ -1880,10 +2442,10 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       };
 
       // Si hay un cliente asignado en la venta, registrarla en su cuenta/historial con su recibo detallado
-      if (selectedClient) {
-        const obs = `POS [${numTicketStr}] (${payMethod}) - ${detalleProductos}`;
-        if (payMethod === 'Crédito') {
-          const res = await store.registrarFiado(selectedClient.id, 0, grandTotal, obs, posMeta);
+      if (clientToCharge) {
+        const obs = `POS [${numTicketStr}] (${methodToUse}) - ${detalleProductos}`;
+        if (methodToUse === 'Crédito') {
+          const res = await store.registrarFiado(clientToCharge.id, 0, grandTotal, obs, posMeta);
           if (!res.success) {
             triggerPosToast(res.message || 'No se pudo registrar el fiado', 'error');
             setProcessingSale(false);
@@ -1892,19 +2454,19 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
           // Notificación al cliente y al colmadero
           void notificationService
             .notifyConsumoCliente({
-              clienteId: selectedClient.id,
-              clienteNombre: selectedClient.nombre,
+              clienteId: clientToCharge.id,
+              clienteNombre: clientToCharge.nombre,
               monto: grandTotal,
-              quienCompro: `${selectedClient.nombre} (POS #${numTicketStr})`,
-              nuevoSaldo: (selectedClient.saldo || 0) + grandTotal,
-              limite: selectedClient.limite || 0,
+              quienCompro: `${clientToCharge.nombre} (POS #${numTicketStr})`,
+              nuevoSaldo: (clientToCharge.saldo || 0) + grandTotal,
+              limite: clientToCharge.limite || 0,
               idMov: res.idMov,
             })
             .catch(() => {});
         } else {
           // Venta de contado (Efectivo, Tarjeta, Transferencia) asignada a un cliente:
           // se guarda en sus movimientos como pagada con su recibo sin aumentar su deuda
-          await store.registrarCompraContadoPos(selectedClient.id, grandTotal, obs, posMeta);
+          await store.registrarCompraContadoPos(clientToCharge.id, grandTotal, obs, posMeta);
         }
       }
 
@@ -1927,7 +2489,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
           if (totalDeduction === 0) return prod;
           return {
             ...prod,
-            stock: Math.max(0, Number(prod.stock || 0) - totalDeduction),
+            stock: Math.round(Math.max(0, Number(prod.stock || 0) - totalDeduction) * 10000) / 10000,
           };
         });
         try {
@@ -1977,14 +2539,51 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         triggerPosToast(`Venta finalizada: Stock y cupo de ${combosVendidos.length} kit(s) descontados`, 'success');
       }
 
+      // Emisión Asíncrona de Comprobante Fiscal Electrónico e-CF DGII (Ley 32-23)
+      let einvEmitido: StoredEInvoice | null = null;
+      if (ecfDocType === '31' || ecfDocType === '32') {
+        try {
+          const tenantId = fiscalProfile?.rnc || datosColmado.rnc || 'colmado-principal';
+          const canonInv: CanonicalInvoice = {
+            tenantId,
+            orderId: numTicketStr,
+            docType: ecfDocType,
+            issueDate: new Date().toISOString(),
+            currency: 'DOP',
+            buyer:
+              ecfDocType === '31'
+                ? {
+                    rnc: ecfBuyerRnc.replace(/\D/g, ''),
+                    legalName: ecfBuyerName.trim(),
+                    phone: clientToCharge?.telefono,
+                  }
+                : {
+                    legalName: clientToCharge?.nombre || 'Consumidor Final',
+                    phone: clientToCharge?.telefono,
+                  },
+            items: cart.map((c) => ({
+              id: c.producto.id,
+              description: c.producto.nombre,
+              quantity: c.cantidad,
+              unitPriceCents: Math.round(Number(c.precioUnitario || 0) * 100),
+              itbis: itbisEnabled ? '18' : 'exento',
+            })),
+            paymentMethod: (methodToUse.toLowerCase() === 'crédito' ? 'credito' : methodToUse.toLowerCase()) as any,
+          };
+          einvEmitido = await einvoiceService.requestEmission(canonInv);
+        } catch (e) {
+          console.warn('[e-CF] Emisión encolada/asíncrona:', e);
+        }
+      }
+
       // Registrar en Historial de Ventas POS
       const nuevaVenta: ErpVenta = {
         id: Date.now(),
         numero_ticket: numTicketStr,
         fecha: new Date().toISOString(),
-        cliente_id: selectedClient?.id || null,
-        cliente_nombre: selectedClient?.nombre || 'Consumidor Final',
-        metodo_pago: payMethod,
+        cliente_id: clientToCharge?.id || null,
+        cliente_nombre: clientToCharge?.nombre || (ecfDocType === '31' ? ecfBuyerName : 'Consumidor Final'),
+        metodo_pago: methodToUse,
         subtotal,
         impuesto: taxAmount,
         descuento: discountAmount,
@@ -1997,6 +2596,9 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
           cantidad: c.cantidad,
           precio_unitario: c.precioUnitario,
         })),
+        einvoice_id: einvEmitido?.id,
+        e_ncf: einvEmitido?.eNcf,
+        ecf_tipo: ecfDocType !== 'NONE' ? ecfDocType : undefined,
       };
       const updatedVentas = [nuevaVenta, ...ventasHistory];
       setVentasHistory(updatedVentas);
@@ -2017,13 +2619,23 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       setTicketNum(nextSeq);
       localStorage.setItem('colmapp_pos_ticket_seq', String(nextSeq));
 
-      triggerPosToast(`✅ Venta completada (${fmt(grandTotal)})`, 'success');
+      const ecfMsg = einvEmitido?.eNcf ? ` · e-CF: ${einvEmitido.eNcf}` : '';
+      triggerPosToast(`✅ Venta completada (${fmt(grandTotal)})${ecfMsg}`, 'success');
       setPaymentModalOpen(false);
       setCart([]);
       setSelectedClient(null);
+      setExpressCheckout(null);
       setDiscountVal(0);
       setCashReceived('');
-      setSelectedVentaModal(nuevaVenta);
+      setEcfBuyerRnc('');
+      setEcfBuyerName('');
+
+      if (einvEmitido) {
+        setSelectedFiscalInvoice(einvEmitido);
+        setFiscalInvoiceModalOpen(true);
+      } else {
+        setSelectedVentaModal(nuevaVenta);
+      }
 
       if (onVentaCompletada) onVentaCompletada();
     } catch {
@@ -2033,8 +2645,68 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    handleFinalizeSaleRef.current = handleFinalizeSale;
+  });
+
+  // Auto-registrar clasificación de producto si contiene departamentos, categorías, subcats o marcas nuevas
+  const autoRegisterClassification = (prod: Partial<ErpProducto>) => {
+    const depTrim = (prod.departamento || '').trim();
+    const catTrim = (prod.categoria || '').trim();
+    const subTrim = (prod.subcategoria || '').trim();
+    const marcaTrim = (prod.marca || '').trim();
+
+    if (depTrim && !departamentos.some((d) => d.toLowerCase() === depTrim.toLowerCase())) {
+      const nextDeptos = [...departamentos, depTrim];
+      setDepartamentos(nextDeptos);
+      try { localStorage.setItem('mdr_departamentos_tsx', JSON.stringify(nextDeptos)); } catch {}
+    }
+
+    if (catTrim) {
+      const existing = categorias.find((c) => (c.nombre || '').toLowerCase() === catTrim.toLowerCase());
+      let nextCats = [...categorias];
+      if (existing) {
+        let changed = false;
+        const subs = [...(existing.subcategorias || [])];
+        if (subTrim && !subs.some((s) => s.toLowerCase() === subTrim.toLowerCase())) {
+          subs.push(subTrim);
+          changed = true;
+        }
+        const marcas = [...(existing.marcas || [])];
+        if (marcaTrim && !marcas.some((m) => m.toLowerCase() === marcaTrim.toLowerCase())) {
+          marcas.push(marcaTrim);
+          changed = true;
+        }
+        if (depTrim && (!existing.departamento || existing.departamento.toLowerCase() === 'general')) {
+          existing.departamento = depTrim;
+          changed = true;
+        }
+        if (changed) {
+          existing.subcategorias = subs;
+          existing.marcas = marcas;
+          setCategorias(nextCats);
+          try { localStorage.setItem('mdr_categorias_tsx', JSON.stringify(nextCats)); } catch {}
+        }
+      } else {
+        const newCat: ErpCategoriaConfig = {
+          id: `cat-${Date.now()}`,
+          nombre: catTrim,
+          departamento: depTrim || 'General',
+          subcategorias: subTrim ? [subTrim] : [],
+          marcas: marcaTrim ? [marcaTrim] : [],
+          activa: true,
+          estado: 'Activo',
+        };
+        nextCats = [...nextCats, newCat];
+        setCategorias(nextCats);
+        try { localStorage.setItem('mdr_categorias_tsx', JSON.stringify(nextCats)); } catch {}
+      }
+    }
+  };
+
   // Guardar Producto desde ProductFormModal y sincronizar con Google Sheets
   const handleSaveProduct = async (data: Partial<ErpProducto>) => {
+    autoRegisterClassification(data);
     if (data.id) {
       const existing = products.find((p) => p.id === data.id);
       if (existing) {
@@ -2088,7 +2760,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         factor_compra: data.factor_compra || 1,
         unidad_venta: data.unidad_venta || 'Unidad',
         factor_venta: data.factor_venta || 1,
-        stock: Number(data.stock ?? 0),
+        stock: data.stock !== undefined && !isNaN(Number(data.stock)) ? Math.max(0, Number(data.stock)) : 0,
         stock_minimo: Number(data.stock_minimo ?? 5),
         stock_maximo: Number(data.stock_maximo ?? 0),
         ubicacion: data.ubicacion || '',
@@ -2097,6 +2769,8 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         costo: Number(data.costo ?? 0),
         precio: Number(data.precio ?? 0),
         precio_mayorista: Number(data.precio_mayorista ?? 0),
+        pack_cantidad: data.pack_cantidad ? Number(data.pack_cantidad) : undefined,
+        pack_precio: data.pack_precio ? Number(data.pack_precio) : undefined,
         imagen: data.imagen || '',
       };
       setProducts((prev) => [nuevo, ...prev]);
@@ -2207,7 +2881,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     {
       key: 'cotizaciones' as PosModuleTab,
       label: 'Órdenes de Compra',
-      icon: ShoppingCart,
+      icon: FileText,
       highlight: false,
     },
     {
@@ -2406,24 +3080,62 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         />
       )}
 
-      {/* TOAST FLOTANTE DE POSVIEW.TSX */}
+      {/* TOAST FLOTANTE MODERNO Y ELEGANTE */}
       {toastMsg && (
         <div
           style={{
             position: 'fixed',
-            bottom: 20,
-            right: 20,
+            top: 24,
+            left: '50%',
+            transform: 'translateX(-50%)',
             zIndex: 99999,
-            background:
-              toastMsg.type === 'error' ? '#ef4444' : toastMsg.type === 'info' ? '#3b82f6' : '#10b981',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: 12,
-            fontWeight: 700,
-            boxShadow: '0 10px 25px rgba(0,0,0,0.4)',
+            background: 'rgba(13, 19, 34, 0.96)',
+            backdropFilter: 'blur(12px)',
+            WebkitBackdropFilter: 'blur(12px)',
+            border:
+              toastMsg.type === 'error'
+                ? '1px solid rgba(239, 68, 68, 0.45)'
+                : toastMsg.type === 'info'
+                ? '1px solid rgba(59, 130, 246, 0.45)'
+                : '1px solid rgba(16, 185, 129, 0.45)',
+            boxShadow:
+              toastMsg.type === 'error'
+                ? '0 12px 30px rgba(0,0,0,0.6), 0 0 16px rgba(239, 68, 68, 0.25)'
+                : toastMsg.type === 'info'
+                ? '0 12px 30px rgba(0,0,0,0.6), 0 0 16px rgba(59, 130, 246, 0.25)'
+                : '0 12px 30px rgba(0,0,0,0.6), 0 0 16px rgba(16, 185, 129, 0.25)',
+            color: '#f8fafc',
+            padding: '10px 22px',
+            borderRadius: 30,
+            fontWeight: 800,
+            fontSize: '0.88rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            maxWidth: '90vw',
+            pointerEvents: 'none',
           }}
         >
-          {toastMsg.text}
+          <span
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              background:
+                toastMsg.type === 'error'
+                  ? '#ef4444'
+                  : toastMsg.type === 'info'
+                  ? '#3b82f6'
+                  : '#10b981',
+              boxShadow:
+                toastMsg.type === 'error'
+                  ? '0 0 8px #ef4444'
+                  : toastMsg.type === 'info'
+                  ? '0 0 8px #3b82f6'
+                  : '0 0 8px #10b981',
+            }}
+          />
+          <span>{toastMsg.text}</span>
         </div>
       )}
 
@@ -2783,18 +3495,30 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                           key={p.id}
                           className={`product-card ${isOut ? 'out-of-stock' : ''} ${flashProductId === p.id ? 'product-card-added' : ''}`}
                           onClick={() => {
-                            if (!isOut) {
-                              setFlashProductId(null);
-                              requestAnimationFrame(() => setFlashProductId(p.id));
-                              if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
-                              flashTimerRef.current = window.setTimeout(() => setFlashProductId(null), 650);
-                              try { navigator.vibrate?.(25); } catch {}
+                            if (isOut) return;
+                            if (esProductoPorPeso(p)) {
+                              openBalanzaModal(p);
+                              return;
                             }
-                            addToCart(p);
+                            setFlashProductId(null);
+                            requestAnimationFrame(() => setFlashProductId(p.id));
+                            if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+                            flashTimerRef.current = window.setTimeout(() => setFlashProductId(null), 650);
+                            try { navigator.vibrate?.(25); } catch {}
+                            const packQty = p.pack_cantidad ? Number(p.pack_cantidad) : 0;
+                            const packPrice = p.pack_precio ? Number(p.pack_precio) : 0;
+                            const hasPromoPack = packQty > 1 && packPrice > 0;
+                            addToCart(p, hasPromoPack ? packQty : 1);
                           }}
                           style={{ cursor: isOut ? 'not-allowed' : 'pointer' }}
                         >
-                          {flashProductId === p.id && <span className="product-added-badge">+1 ✓</span>}
+                          {flashProductId === p.id && (
+                            <span className="product-added-badge">
+                              +{Boolean(p.pack_cantidad && Number(p.pack_cantidad) > 1 && p.pack_precio && Number(p.pack_precio) > 0)
+                                ? `${p.pack_cantidad} ✓ (Oferta)`
+                                : '1 ✓'}
+                            </span>
+                          )}
                           {/* Contenedor blanco con imagen amplia y pastillas */}
                           <div className="product-img-box" style={{ height: `${imgHeight}px`, minHeight: `${imgHeight}px` }}>
                             {/* Pastilla superior izquierda: [ 🧃 BEBIDAS ] o [ 🍱 KIT / COMBO ] */}
@@ -2805,6 +3529,31 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                               <span>{(p as any).es_combo ? '🍱' : pill.icon}</span>
                               <span>{(p as any).es_combo ? 'COMBO KIT' : pill.label}</span>
                             </div>
+
+                            {/* Pastilla superior derecha para productos pesables */}
+                            {esProductoPorPeso(p) && (
+                              <div
+                                style={{
+                                  position: 'absolute',
+                                  top: 8,
+                                  right: 8,
+                                  background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+                                  color: '#ffffff',
+                                  fontSize: '0.66rem',
+                                  fontWeight: 900,
+                                  padding: '3px 7px',
+                                  borderRadius: 7,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 3,
+                                  boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
+                                  zIndex: 2,
+                                }}
+                              >
+                                <Scale size={11} />
+                                <span>{p.unidad_medida || 'Libra'}</span>
+                              </div>
+                            )}
 
                             {/* Imagen que llena naturalmente el fondo blanco */}
                             {p.imagen ? (
@@ -2847,9 +3596,34 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                             )}
 
                             <div className="product-bottom-row">
-                              <span className="product-price-cyan" style={{ whiteSpace: 'nowrap' }}>
-                                RD${'\u00A0'}{p.precio.toFixed(2)}
-                              </span>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+                                <span className="product-price-cyan" style={{ whiteSpace: 'nowrap' }}>
+                                  {fmtUnitPrice(p.precio)}
+                                  {esProductoPorPeso(p) && (
+                                    <span style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700, marginLeft: 2 }}>
+                                      /{p.unidad_medida ? p.unidad_medida.slice(0, 3).toLowerCase() : 'lb'}
+                                    </span>
+                                  )}
+                                </span>
+                                {Boolean(p.pack_cantidad && p.pack_precio) && (
+                                  <span
+                                    title={`Oferta: ${p.pack_cantidad} unidades por RD$ ${p.pack_precio}`}
+                                    style={{
+                                      fontSize: '0.68rem',
+                                      fontWeight: 800,
+                                      color: '#7e22ce',
+                                      background: '#f3e8ff',
+                                      border: '1px solid #d8b4fe',
+                                      padding: '1px 5px',
+                                      borderRadius: '4px',
+                                      whiteSpace: 'nowrap',
+                                      width: 'fit-content',
+                                    }}
+                                  >
+                                    🎁 {p.pack_cantidad} x {fmt(Number(p.pack_precio || 0))}
+                                  </span>
+                                )}
+                              </div>
                               <span
                                 className="product-stock-pill"
                                 style={(p as any).es_combo ? { background: '#0b101e', color: isOut ? '#ef4444' : '#34d399', border: '1px solid #1e293b' } : undefined}
@@ -2921,7 +3695,56 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                               {item.producto.nombre}
                             </div>
                             <div className="cart-item-unit">
-                              {fmt(item.precioUnitario)} c/u
+                              {fmtUnitPrice(item.precioUnitario)} {esProductoPorPeso(item.producto) ? `/ ${item.producto.unidad_medida || 'lb'}` : 'c/u'}
+                              {esProductoPorPeso(item.producto) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openBalanzaModal(item.producto);
+                                  }}
+                                  title="Abrir Balanza Digital para recalcular peso o dinero"
+                                  style={{
+                                    marginLeft: 6,
+                                    fontSize: '0.66rem',
+                                    fontWeight: 800,
+                                    color: '#0284c7',
+                                    background: 'rgba(2, 132, 199, 0.15)',
+                                    padding: '2px 6px',
+                                    borderRadius: 4,
+                                    border: '1px solid rgba(2, 132, 199, 0.35)',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                  }}
+                                >
+                                  ⚖️ Balanza
+                                </button>
+                              )}
+                              {Boolean(item.producto.pack_cantidad && item.producto.pack_precio) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    addToCart(item.producto, Number(item.producto.pack_cantidad));
+                                  }}
+                                  title={`Haz clic para agregar otro paquete de oferta (+${item.producto.pack_cantidad} unidades)`}
+                                  style={{
+                                    marginLeft: 6,
+                                    fontSize: '0.65rem',
+                                    fontWeight: 800,
+                                    color: '#7e22ce',
+                                    background: '#f3e8ff',
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                    border: '1px solid #d8b4fe',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  🎁 {item.producto.pack_cantidad} x {fmt(Number(item.producto.pack_precio || 0))}
+                                </button>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -2932,23 +3755,64 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                               type="button"
                               className="cart-qty-btn"
                               onClick={() => updateCartQty(item.producto.id, -1)}
-                              title="Disminuir cantidad"
+                              title={esProductoPorPeso(item.producto) ? "Disminuir peso (-0.25 lb)" : "Disminuir cantidad (-1)"}
                             >
                               -
                             </button>
-                            <span className="cart-qty-val">{item.cantidad}</span>
+                            <input
+                              type="number"
+                              min="0.001"
+                              max={Number(item.producto.stock || 99999)}
+                              step="any"
+                              value={item.cantidad}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value);
+                                if (!isNaN(val)) {
+                                  setCartItemExactQty(item.producto.id, val);
+                                }
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              className="cart-qty-input"
+                              style={{
+                                width: esProductoPorPeso(item.producto) ? '56px' : '42px',
+                                textAlign: 'center',
+                                fontWeight: 800,
+                                fontSize: '0.86rem',
+                                color: '#ffffff',
+                                background: 'rgba(255, 255, 255, 0.08)',
+                                border: '1px solid rgba(255, 255, 255, 0.15)',
+                                borderRadius: '4px',
+                                padding: '1px 2px',
+                                outline: 'none',
+                              }}
+                              title={esProductoPorPeso(item.producto) ? "Peso en libras/kg" : "Escribe directamente la cantidad de unidades"}
+                            />
                             <button
                               type="button"
                               className="cart-qty-btn"
                               onClick={() => updateCartQty(item.producto.id, 1)}
-                              title="Aumentar cantidad"
+                              title={esProductoPorPeso(item.producto) ? "Aumentar peso (+0.25 lb)" : "Aumentar cantidad (+1)"}
                             >
                               +
                             </button>
                           </div>
 
-                          <div className="cart-item-total">
-                            {fmt(item.cantidad * item.precioUnitario)}
+                          <div className="cart-item-total" style={{ textAlign: 'right' }}>
+                            <div>{fmt(calcularSubtotalLinea(item))}</div>
+                            {esProductoPorPeso(item.producto) && (
+                              <div style={{ fontSize: '0.66rem', fontWeight: 700, color: '#38bdf8' }}>
+                                {Number(item.cantidad).toFixed(3)} {item.producto.unidad_medida || 'lb'}
+                              </div>
+                            )}
+                            {Boolean(
+                              item.producto.pack_cantidad &&
+                              item.producto.pack_precio &&
+                              item.cantidad >= (item.producto.pack_cantidad || 1)
+                            ) && (
+                              <div style={{ fontSize: '0.65rem', fontWeight: 800, color: '#a855f7' }}>
+                                🎉 Oferta {Math.floor(item.cantidad / Number(item.producto.pack_cantidad || 1))}x
+                              </div>
+                            )}
                           </div>
 
                           <button
@@ -4039,201 +4903,23 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       )}
 
         {/* ══════════════════════════════════════════════════════════════════
-            VISTA 3: COTIZACIONES (CotizacionesView.tsx de ERP_MDRPOST_TSX)
+            VISTA 3: ÓRDENES DE COMPRA (Facturas de Proveedor, Bonificaciones y FIFO)
             ══════════════════════════════════════════════════════════════════ */}
         {activeModule === 'cotizaciones' && (
-          <div className="tsx-page-wrap">
-            <header className="inv-topbar-tsx">
-              <div className="inv-topbar-left" style={{ minWidth: 0, flex: 1 }}>
-                {isMobile && (
-                  <button
-                    type="button"
-                    className="btn-modules-tsx"
-                    onClick={() => setMobileMenuOpen(true)}
-                  >
-                    <span>☰</span>
-                    <span>Módulos</span>
-                  </button>
-                )}
-                <div className="inv-module-heading" style={{ minWidth: 0, flex: 1 }}>
-                  <span className="inv-module-icon">📝</span>
-                  <div style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
-                    <h1 className="inv-module-title">Gestión de Cotizaciones</h1>
-                    <p className="inv-module-subtitle page-subtitle-responsive">
-                      Presupuestos guardados listos para convertir en factura en el Punto de Venta
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </header>
-
-            <div className="inv-content-scroll-tsx">
-              <div className="tsx-toolbar" style={{ width: '100%', marginBottom: 14 }}>
-                <input
-                  type="text"
-                  className="tsx-search-input"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                  placeholder="🔍 Buscar por # de cotización o nombre de cliente..."
-                  value={cotSearch}
-                  onChange={(e) => setCotSearch(e.target.value)}
-                />
-              </div>
-
-              {/* ── VISTA MÓVIL / TABLET: CARD LIST (Cero desbordamiento) ── */}
-              <div className="cotizaciones-mobile-cards">
-                {cotizaciones.filter((c) => {
-                  const q = cotSearch.toLowerCase().trim();
-                  if (!q) return true;
-                  return (
-                    String(c.id).includes(q) ||
-                    (c.cliente_nombre || '').toLowerCase().includes(q) ||
-                    (c.estado || '').toLowerCase().includes(q)
-                  );
-                }).length === 0 ? (
-                  <div style={{ background: '#121727', border: '1px solid #222d47', borderRadius: 14, padding: 28, textAlign: 'center', color: '#64748b', width: '100%', boxSizing: 'border-box' }}>
-                    No hay cotizaciones registradas
-                  </div>
-                ) : (
-                  cotizaciones
-                    .filter((c) => {
-                      const q = cotSearch.toLowerCase().trim();
-                      if (!q) return true;
-                      return (
-                        String(c.id).includes(q) ||
-                        (c.cliente_nombre || '').toLowerCase().includes(q) ||
-                        (c.estado || '').toLowerCase().includes(q)
-                      );
-                    })
-                    .map((c) => (
-                      <div
-                        key={c.id}
-                        style={{
-                          background: '#121727',
-                          border: '1px solid #222d47',
-                          borderRadius: 14,
-                          padding: '14px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 10,
-                          width: '100%',
-                          boxSizing: 'border-box',
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                          <div>
-                            <div style={{ fontSize: '0.98rem', fontWeight: 800, color: '#f8fafc' }}>
-                              COT-{String(c.id).slice(-4)}
-                            </div>
-                            <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>
-                              {c.fecha ? new Date(c.fecha).toLocaleString() : '—'}
-                            </div>
-                          </div>
-                          <span className="tsx-status-pill">{c.estado || 'Activa'}</span>
-                        </div>
-
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 8 }}>
-                          <span style={{ fontSize: '0.85rem', color: '#94a3b8' }}>{c.cliente_nombre || 'Cliente General'}</span>
-                          <span style={{ fontSize: '1.05rem', fontWeight: 900, color: '#10b981' }}>{fmt(c.total)}</span>
-                        </div>
-
-                        <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-                          <button
-                            type="button"
-                            className="tsx-btn-sm"
-                            style={{ flex: 1, minHeight: 38, justifyContent: 'center' }}
-                            onClick={() => handleLoadCotizacionInPos(c)}
-                          >
-                            🛒 Cargar en POS
-                          </button>
-                          <button
-                            type="button"
-                            className="tsx-btn-sm"
-                            style={{ background: 'rgba(239,68,68,0.18)', color: '#f87171', minHeight: 38, minWidth: 44, justifyContent: 'center' }}
-                            onClick={() => {
-                              const next = cotizaciones.filter((item) => item.id !== c.id);
-                              setCotizaciones(next);
-                              localStorage.setItem('mdr_cotizaciones_tsx', JSON.stringify(next));
-                            }}
-                          >
-                            🗑️
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                )}
-              </div>
-
-              {/* ── VISTA ESCRITORIO: TABLA (oculta en móvil <= 768px vía CSS) ── */}
-              <div className="cotizaciones-desktop-table tsx-table-card">
-                <table className="tsx-table">
-                  <thead>
-                    <tr>
-                      <th># ID</th>
-                      <th>Fecha</th>
-                      <th>Cliente</th>
-                      <th>Total</th>
-                      <th>Estado</th>
-                      <th>Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cotizaciones.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} style={{ textAlign: 'center', padding: 28, color: '#94a3b8' }}>
-                          No hay cotizaciones registradas
-                        </td>
-                      </tr>
-                    ) : (
-                      cotizaciones
-                        .filter((c) => {
-                          const q = cotSearch.toLowerCase().trim();
-                          if (!q) return true;
-                          return (
-                            String(c.id).includes(q) ||
-                            (c.cliente_nombre || '').toLowerCase().includes(q) ||
-                            (c.estado || '').toLowerCase().includes(q)
-                          );
-                        })
-                        .map((c) => (
-                          <tr key={c.id}>
-                            <td style={{ fontWeight: 800 }}>COT-{String(c.id).slice(-4)}</td>
-                            <td>{c.fecha ? new Date(c.fecha).toLocaleString() : '—'}</td>
-                            <td style={{ fontWeight: 700 }}>{c.cliente_nombre || 'Cliente General'}</td>
-                            <td style={{ fontWeight: 800, color: '#10b981' }}>{fmt(c.total)}</td>
-                            <td>
-                              <span className="tsx-status-pill">{c.estado || 'Activa'}</span>
-                            </td>
-                            <td>
-                              <div style={{ display: 'flex', gap: 8 }}>
-                                <button
-                                  type="button"
-                                  className="tsx-btn-sm"
-                                  onClick={() => handleLoadCotizacionInPos(c)}
-                                >
-                                  🛒 Cargar en POS
-                                </button>
-                                <button
-                                  type="button"
-                                  className="tsx-btn-sm"
-                                  style={{ background: 'rgba(239,68,68,0.18)', color: '#f87171' }}
-                                  onClick={() => {
-                                    const next = cotizaciones.filter((item) => item.id !== c.id);
-                                    setCotizaciones(next);
-                                    localStorage.setItem('mdr_cotizaciones_tsx', JSON.stringify(next));
-                                  }}
-                                >
-                                  🗑️ Eliminar
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+          <OrdenesCompraManagerView
+            products={products}
+            proveedores={proveedores}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onProductsUpdated={() => {
+              const p = loadSavedProducts(store.isDemoSession());
+              if (p && p.length > 0) setProducts(p);
+            }}
+            showToast={(titulo, msj, tipo) => {
+              const fullMsg = msj ? `${titulo}: ${msj}` : titulo;
+              const toastTipo = tipo === 'warning' ? 'info' : (tipo || 'info');
+              triggerPosToast(fullMsg, toastTipo);
+            }}
+          />
         )}
 
         {/* ══════════════════════════════════════════════════════════════════
@@ -4346,7 +5032,14 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                   ) : (
                     filteredVentasHistory.map((v) => (
                       <tr key={v.id}>
-                        <td style={{ fontWeight: 800 }}>#{v.numero_ticket}</td>
+                        <td style={{ fontWeight: 800 }}>
+                          #{v.numero_ticket}
+                          {v.e_ncf && (
+                            <span style={{ display: 'block', fontSize: '0.72rem', color: '#34d399', fontWeight: 700 }}>
+                              e-CF: {v.e_ncf}
+                            </span>
+                          )}
+                        </td>
                         <td>{v.fecha ? new Date(v.fecha).toLocaleString() : '—'}</td>
                         <td>{v.cliente_nombre || 'Consumidor Final'}</td>
                         <td>
@@ -4354,9 +5047,36 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                         </td>
                         <td style={{ fontWeight: 800, color: '#10b981' }}>{fmt(v.total)}</td>
                         <td>
-                          <button type="button" className="tsx-btn-sm" onClick={() => setSelectedVentaModal(v)}>
-                            👁️ Ver Ticket
-                          </button>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            <button type="button" className="tsx-btn-sm" onClick={() => setSelectedVentaModal(v)}>
+                              👁️ Ticket
+                            </button>
+                            {v.e_ncf && (
+                              <button
+                                type="button"
+                                className="tsx-btn-sm"
+                                style={{
+                                  background: 'rgba(16,185,129,0.2)',
+                                  border: '1px solid #10b981',
+                                  color: '#34d399',
+                                  fontWeight: 700,
+                                }}
+                                onClick={() => {
+                                  const inv = einvoiceService
+                                    .getStoredInvoices()
+                                    .find((i) => i.eNcf === v.e_ncf || i.orderId === v.numero_ticket);
+                                  if (inv) {
+                                    setSelectedFiscalInvoice(inv);
+                                    setFiscalInvoiceModalOpen(true);
+                                  } else {
+                                    triggerPosToast('Comprobante e-CF procesándose en segundo plano', 'info');
+                                  }
+                                }}
+                              >
+                                🇩🇴 e-CF
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -4468,7 +5188,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: '0.74rem', color: '#94a3b8' }}>Mínimo: {p.stock_minimo ?? 5}</div>
-                        <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#38bdf8' }}>{fmt(p.precio)}</div>
+                        <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#38bdf8' }}>{fmtUnitPrice(p.precio)}</div>
                       </div>
                     </div>
 
@@ -4530,7 +5250,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                           {p.stock} {p.unidad_medida || 'Und'}
                         </td>
                         <td>{p.stock_minimo ?? 5}</td>
-                        <td>{fmt(p.precio)}</td>
+                        <td>{fmtUnitPrice(p.precio)}</td>
                         <td>
                           <button
                             type="button"
@@ -4571,15 +5291,14 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
             VISTA: PROVEEDORES (Contactos, RNC, teléfonos)
             ══════════════════════════════════════════════════════════════════ */}
         {activeModule === 'proveedores' && (
-          <div className="tsx-page-wrap">
-            <ProveedoresManagerView
-              proveedores={proveedores}
-              products={products}
-              onSaveProveedor={handleSaveProveedor}
-              onDeleteProveedor={handleDeleteProveedor}
-              showToast={(tit, msj, t) => triggerPosToast(`${tit}${msj ? ': ' + msj : ''}`, t === 'error' ? 'error' : t === 'info' ? 'info' : 'success')}
-            />
-          </div>
+          <ProveedoresManagerView
+            proveedores={proveedores}
+            products={products}
+            onSaveProveedor={handleSaveProveedor}
+            onDeleteProveedor={handleDeleteProveedor}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            showToast={(tit, msj, t) => triggerPosToast(`${tit}${msj ? ': ' + msj : ''}`, t === 'error' ? 'error' : t === 'info' ? 'info' : 'success')}
+          />
         )}
 
         {/* ══════════════════════════════════════════════════════════════════
@@ -4600,6 +5319,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
             <CategoriasManagerView
               categorias={categorias}
               departamentos={departamentos}
+              products={products}
               onSaveCategorias={handleSaveCategorias}
               onSaveDepartamentos={handleSaveDepartamentos}
               showToast={(tit, msj, t) => triggerPosToast(`${tit}${msj ? ': ' + msj : ''}`, t === 'error' ? 'error' : t === 'info' ? 'info' : 'success')}
@@ -4702,6 +5422,8 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
             }}
             showToast={(tit, msj, t) => triggerPosToast(`${tit}${msj ? ': ' + msj : ''}`, t === 'error' ? 'error' : t === 'info' ? 'info' : 'success')}
             onOpenCloudBackup={() => setExcelModalOpen(true)}
+            onOpenFiscalProfile={() => setFiscalProfileModalOpen(true)}
+            fiscalProfile={fiscalProfile}
           />
         )}
       </div>
@@ -5538,24 +6260,40 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         </div>
       )}
 
-      {/* Modal de Pago / Cobro (Fiel a PosView.tsx de ERP_MDRPOST_TSX + NFC Activo y Búsqueda QR de Clientes) */}
+      {/* Modal de Pago / Cobro (Amplio en Computadora, Responsivo en Móvil + e-CF DGII) */}
       {paymentModalOpen && (
         <div className="modal show" style={{ display: 'flex', zIndex: 10000 }}>
-          <div className="modal-content" style={{ maxWidth: 480, width: '94%', padding: 20, maxHeight: '92dvh', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <h3 style={{ margin: 0 }}>🧧 Finalizar Venta</h3>
+          <div
+            className="modal-content"
+            style={{
+              maxWidth: isMobile ? 480 : 860,
+              width: '94%',
+              padding: isMobile ? 18 : 24,
+              maxHeight: '92dvh',
+              overflowY: 'auto',
+              borderRadius: 16,
+              background: '#0d1322',
+              border: '1px solid #1e293b',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)',
+            }}
+          >
+            {/* Header del Modal */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <h3 style={{ margin: 0, fontSize: isMobile ? '1.15rem' : '1.35rem', fontWeight: 800 }}>
+                  🧧 Finalizar Venta
+                </h3>
                 <span
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 5,
-                    padding: '3px 9px',
+                    gap: 6,
+                    padding: '3px 10px',
                     borderRadius: 999,
                     background: 'rgba(16,185,129,0.16)',
                     border: '1px solid rgba(16,185,129,0.4)',
                     color: '#34d399',
-                    fontSize: '0.7rem',
+                    fontSize: '0.72rem',
                     fontWeight: 800,
                   }}
                   title="El lector NFC está activo: acerca la tarjeta del cliente en cualquier momento"
@@ -5575,216 +6313,534 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
               <button
                 type="button"
                 onClick={() => setPaymentModalOpen(false)}
-                style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '1.3rem', cursor: 'pointer' }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#94a3b8',
+                  fontSize: '1.4rem',
+                  cursor: 'pointer',
+                  padding: '2px 8px',
+                }}
               >
                 ✕
               </button>
             </div>
 
+            {/* Contenido en 2 Columnas para Computadora (1 Columna en Móvil) */}
             <div
               style={{
-                background: 'rgba(16,185,129,0.12)',
-                border: '1px solid rgba(16,185,129,0.3)',
-                borderRadius: 12,
-                padding: 12,
-                textAlign: 'center',
-                marginBottom: 12,
+                display: 'grid',
+                gridTemplateColumns: isMobile ? '1fr' : '1.05fr 0.95fr',
+                gap: isMobile ? 12 : 20,
+                alignItems: 'start',
+                marginBottom: 16,
               }}
             >
-              <div style={{ fontSize: '0.76rem', color: '#94a3b8' }}>TOTAL A PAGAR</div>
-              <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#10b981' }}>{fmt(grandTotal)}</div>
-            </div>
-
-            {/* SECCIÓN DE CLIENTE EN FINALIZAR VENTA (CON BÚSQUEDA POR NOMBRE, QR Y NFC ACTIVO) */}
-            <div
-              style={{
-                marginBottom: 12,
-                padding: 12,
-                borderRadius: 12,
-                background:
-                  payMethod === 'Crédito' && !selectedClient
-                    ? 'rgba(245,158,11,0.12)'
-                    : 'rgba(255,255,255,0.04)',
-                border:
-                  payMethod === 'Crédito' && !selectedClient
-                    ? '1px solid rgba(245,158,11,0.4)'
-                    : '1px solid rgba(255,255,255,0.1)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700 }}>
-                    {payMethod === 'Crédito' ? 'CLIENTE PARA CRÉDITO / FIADO *' : 'CLIENTE DE LA VENTA'}
+              {/* COLUMNA IZQUIERDA: Total, Cliente y Método de Pago */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {/* Total a Pagar Prominente */}
+                <div
+                  style={{
+                    background: 'linear-gradient(135deg, rgba(16,185,129,0.14), rgba(5,150,105,0.08))',
+                    border: '1px solid rgba(16,185,129,0.35)',
+                    borderRadius: 14,
+                    padding: isMobile ? '12px 16px' : '16px 20px',
+                    textAlign: 'center',
+                  }}
+                >
+                  <div style={{ fontSize: '0.78rem', color: '#94a3b8', fontWeight: 700, letterSpacing: '0.04em' }}>
+                    TOTAL A PAGAR ({cart.length} {cart.length === 1 ? 'producto' : 'productos'})
                   </div>
-                  <div style={{ fontWeight: 800, fontSize: '0.94rem', color: '#fff', marginTop: 2 }}>
-                    {selectedClient
-                      ? `👤 ${selectedClient.nombre}${selectedClient.apodo ? ` (${selectedClient.apodo})` : ''}`
-                      : '👤 Consumidor Final (Sin asignar)'}
-                  </div>
-                  {selectedClient ? (
-                    <div style={{ fontSize: '0.75rem', color: '#34d399', fontWeight: 700, marginTop: 2 }}>
-                      Tel: {selectedClient.telefono || 'N/A'} · Crédito Disp: {fmt(selectedClient.disponible)}
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: '0.72rem', color: '#a5b4fc', marginTop: 2 }}>
-                      📡 Acerca su tarjeta NFC ahora o búscalo por QR / Nombre
-                    </div>
-                  )}
-                </div>
-                {selectedClient && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedClient(null)}
+                  <div
                     style={{
-                      padding: '4px 8px',
-                      borderRadius: 6,
-                      border: '1px solid rgba(248,113,113,0.35)',
-                      background: 'rgba(248,113,113,0.12)',
-                      color: '#f87171',
-                      fontSize: '0.72rem',
-                      fontWeight: 700,
-                      cursor: 'pointer',
+                      fontSize: isMobile ? '1.85rem' : '2.25rem',
+                      fontWeight: 900,
+                      color: '#10b981',
+                      marginTop: 2,
                     }}
                   >
-                    Quitar
-                  </button>
+                    {fmt(grandTotal)}
+                  </div>
+                </div>
+
+                {/* Sección de Cliente */}
+                <div
+                  style={{
+                    padding: 12,
+                    borderRadius: 12,
+                    background:
+                      payMethod === 'Crédito' && !selectedClient
+                        ? 'rgba(245,158,11,0.12)'
+                        : 'rgba(255,255,255,0.04)',
+                    border:
+                      payMethod === 'Crédito' && !selectedClient
+                        ? '1px solid rgba(245,158,11,0.4)'
+                        : '1px solid rgba(255,255,255,0.08)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <div>
+                      <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700 }}>
+                        {payMethod === 'Crédito' ? 'CLIENTE PARA CRÉDITO / FIADO *' : 'CLIENTE DE LA VENTA'}
+                      </div>
+                      <div style={{ fontWeight: 800, fontSize: '0.94rem', color: '#fff', marginTop: 2 }}>
+                        {selectedClient
+                          ? `👤 ${selectedClient.nombre}${selectedClient.apodo ? ` (${selectedClient.apodo})` : ''}`
+                          : '👤 Consumidor Final (Sin asignar)'}
+                      </div>
+                      {selectedClient ? (
+                        <div style={{ fontSize: '0.75rem', color: '#34d399', fontWeight: 700, marginTop: 2 }}>
+                          Tel: {selectedClient.telefono || 'N/A'} · Crédito Disp: {fmt(selectedClient.disponible)}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '0.72rem', color: '#a5b4fc', marginTop: 2 }}>
+                          📡 Acerca su tarjeta NFC ahora o búscalo por QR / Nombre
+                        </div>
+                      )}
+                    </div>
+                    {selectedClient && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedClient(null)}
+                        style={{
+                          padding: '4px 8px',
+                          borderRadius: 6,
+                          border: '1px solid rgba(248,113,113,0.35)',
+                          background: 'rgba(248,113,113,0.12)',
+                          color: '#f87171',
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClientModalMode('nombre');
+                        setClientModalOpen(true);
+                      }}
+                      style={{
+                        padding: '8px 6px',
+                        borderRadius: 8,
+                        border: '1px solid rgba(255,255,255,0.14)',
+                        background: 'rgba(255,255,255,0.06)',
+                        color: '#e2e8f0',
+                        fontSize: '0.76rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      🔍 Nombre
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClientModalMode('qr');
+                        setClientModalOpen(true);
+                      }}
+                      style={{
+                        padding: '8px 6px',
+                        borderRadius: 8,
+                        border: '1px solid rgba(59,130,246,0.45)',
+                        background: 'rgba(59,130,246,0.18)',
+                        color: '#93c5fd',
+                        fontSize: '0.76rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      📷 Buscar QR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClientModalMode('nfc');
+                        setClientModalOpen(true);
+                      }}
+                      style={{
+                        padding: '8px 6px',
+                        borderRadius: 8,
+                        border: '1px solid rgba(124,92,255,0.45)',
+                        background: 'rgba(124,92,255,0.18)',
+                        color: '#c4b5fd',
+                        fontSize: '0.76rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      📡 Lector NFC
+                    </button>
+                  </div>
+                </div>
+
+                {/* Métodos de Pago */}
+                <div>
+                  <div style={{ fontSize: '0.74rem', color: '#94a3b8', fontWeight: 700, marginBottom: 6 }}>
+                    MÉTODO DE PAGO
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+                    {(['Efectivo', 'Tarjeta', 'Transferencia', 'Crédito'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setPayMethod(m)}
+                        style={{
+                          padding: isMobile ? '10px' : '12px 10px',
+                          borderRadius: 10,
+                          border: payMethod === m ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.12)',
+                          background: payMethod === m ? 'rgba(99,102,241,0.22)' : 'rgba(255,255,255,0.04)',
+                          color: '#fff',
+                          fontWeight: 700,
+                          fontSize: '0.88rem',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 6,
+                        }}
+                      >
+                        {m === 'Efectivo' && '💵'}
+                        {m === 'Tarjeta' && '💳'}
+                        {m === 'Transferencia' && '🏦'}
+                        {m === 'Crédito' && '📝'}
+                        <span>{m}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Monto Recibido si es Efectivo */}
+                {payMethod === 'Efectivo' && (
+                  <div
+                    style={{
+                      padding: 12,
+                      borderRadius: 12,
+                      background: 'rgba(15, 23, 42, 0.65)',
+                      border: '1px solid rgba(255,255,255,0.08)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <label style={{ fontSize: '0.82rem', color: '#94a3b8', fontWeight: 700 }}>
+                        Monto Recibido (RD$):
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setCashReceived(String(grandTotal.toFixed(2)))}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#34d399',
+                          fontSize: '0.74rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          textDecoration: 'underline',
+                        }}
+                      >
+                        Monto Exacto
+                      </button>
+                    </div>
+                    <input
+                      type="number"
+                      value={cashReceived}
+                      onChange={(e) => setCashReceived(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '11px',
+                        borderRadius: 10,
+                        border: '1px solid #334155',
+                        background: '#0b1120',
+                        color: '#fff',
+                        fontSize: '1.25rem',
+                        fontWeight: 800,
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                    <div
+                      style={{
+                        marginTop: 8,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: '0.96rem',
+                        fontWeight: 800,
+                        color: '#fbbf24',
+                        padding: '6px 10px',
+                        borderRadius: 8,
+                        background: 'rgba(251, 191, 36, 0.08)',
+                      }}
+                    >
+                      <span>Cambio a devolver:</span>
+                      <span style={{ fontSize: '1.1rem' }}>
+                        {fmt(Math.max(0, Number(cashReceived || 0) - grandTotal))}
+                      </span>
+                    </div>
+                  </div>
                 )}
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClientModalMode('nombre');
-                    setClientModalOpen(true);
-                  }}
-                  style={{
-                    padding: '7px 6px',
-                    borderRadius: 8,
-                    border: '1px solid rgba(255,255,255,0.14)',
-                    background: 'rgba(255,255,255,0.06)',
-                    color: '#e2e8f0',
-                    fontSize: '0.74rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  🔍 Nombre
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClientModalMode('qr');
-                    setClientModalOpen(true);
-                  }}
-                  style={{
-                    padding: '7px 6px',
-                    borderRadius: 8,
-                    border: '1px solid rgba(59,130,246,0.45)',
-                    background: 'rgba(59,130,246,0.18)',
-                    color: '#93c5fd',
-                    fontSize: '0.74rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  📷 Buscar QR
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClientModalMode('nfc');
-                    setClientModalOpen(true);
-                  }}
-                  style={{
-                    padding: '7px 6px',
-                    borderRadius: 8,
-                    border: '1px solid rgba(124,92,255,0.45)',
-                    background: 'rgba(124,92,255,0.18)',
-                    color: '#c4b5fd',
-                    fontSize: '0.74rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  📡 Lector NFC
-                </button>
-              </div>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, marginBottom: 14 }}>
-              {(['Efectivo', 'Tarjeta', 'Transferencia', 'Crédito'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setPayMethod(m)}
-                  style={{
-                    padding: '10px',
-                    borderRadius: 10,
-                    border: payMethod === m ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.12)',
-                    background: payMethod === m ? 'rgba(99,102,241,0.22)' : 'rgba(255,255,255,0.04)',
-                    color: '#fff',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {m === 'Efectivo' && '💵 '}
-                  {m === 'Tarjeta' && '💳 '}
-                  {m === 'Transferencia' && '🏦 '}
-                  {m === 'Crédito' && '📝 '}
-                  {m}
-                </button>
-              ))}
-            </div>
-
-            {payMethod === 'Efectivo' && (
-              <div style={{ marginBottom: 14 }}>
-                <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: 6 }}>
-                  Monto Recibido (RD$):
-                </label>
-                <input
-                  type="number"
-                  value={cashReceived}
-                  onChange={(e) => setCashReceived(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '11px',
-                    borderRadius: 10,
-                    border: '1px solid #334155',
-                    background: '#0f172a',
-                    color: '#fff',
-                    fontSize: '1.15rem',
-                    fontWeight: 800,
-                  }}
-                />
+              {/* COLUMNA DERECHA: Comprobante Fiscal DGII e Información */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {/* Tarjeta de Facturación e-CF DGII */}
                 <div
                   style={{
-                    marginTop: 8,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    fontSize: '0.96rem',
-                    fontWeight: 800,
-                    color: '#fbbf24',
+                    padding: isMobile ? 12 : 16,
+                    borderRadius: 14,
+                    background: 'rgba(15, 23, 42, 0.85)',
+                    border: '1px solid rgba(99, 102, 241, 0.28)',
                   }}
                 >
-                  <span>Cambio a devolver:</span>
-                  <span>{fmt(Math.max(0, Number(cashReceived || 0) - grandTotal))}</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                    <span
+                      style={{
+                        fontSize: '0.78rem',
+                        color: '#a5b4fc',
+                        fontWeight: 800,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        letterSpacing: '0.02em',
+                      }}
+                    >
+                      🇩🇴 COMPROBANTE FISCAL DGII (e-CF)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFiscalProfileModalOpen(true)}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#818cf8',
+                        fontSize: '0.74rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textDecoration: 'underline',
+                      }}
+                    >
+                      {fiscalProfile?.status === 'enabled' ? 'Perfil DGII ✓' : 'Configurar RNC'}
+                    </button>
+                  </div>
+
+                  {/* Selector de Comprobante */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
+                    <button
+                      type="button"
+                      onClick={() => setEcfDocType('32')}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        border: ecfDocType === '32' ? '2px solid #10b981' : '1px solid rgba(255,255,255,0.1)',
+                        background: ecfDocType === '32' ? 'rgba(16,185,129,0.18)' : 'rgba(255,255,255,0.03)',
+                        color: ecfDocType === '32' ? '#34d399' : '#94a3b8',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        textAlign: 'left',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '0.86rem' }}>🧾 Factura de Consumo (e-CF 32)</div>
+                        <div style={{ fontSize: '0.72rem', opacity: 0.8, marginTop: 2 }}>
+                          Para consumidor final · Secuencia electrónica oficial DGII
+                        </div>
+                      </div>
+                      {ecfDocType === '32' && <span style={{ color: '#10b981', fontWeight: 900 }}>✓</span>}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setEcfDocType('31')}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        border: ecfDocType === '31' ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.1)',
+                        background: ecfDocType === '31' ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)',
+                        color: ecfDocType === '31' ? '#c7d2fe' : '#94a3b8',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        textAlign: 'left',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '0.86rem' }}>🏢 Crédito Fiscal (e-CF 31)</div>
+                        <div style={{ fontSize: '0.72rem', opacity: 0.8, marginTop: 2 }}>
+                          Con valor fiscal · Requiere RNC o Cédula y Razón Social
+                        </div>
+                      </div>
+                      {ecfDocType === '31' && <span style={{ color: '#818cf8', fontWeight: 900 }}>✓</span>}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setEcfDocType('NONE')}
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        border: ecfDocType === 'NONE' ? '2px solid #94a3b8' : '1px solid rgba(255,255,255,0.1)',
+                        background: ecfDocType === 'NONE' ? 'rgba(148,163,184,0.2)' : 'rgba(255,255,255,0.03)',
+                        color: ecfDocType === 'NONE' ? '#f1f5f9' : '#94a3b8',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        textAlign: 'left',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '0.84rem' }}>🎟️ Ticket Regular (Sin e-CF)</div>
+                        <div style={{ fontSize: '0.72rem', opacity: 0.8, marginTop: 2 }}>
+                          Recibo simple interno sin reporte fiscal electrónico
+                        </div>
+                      </div>
+                      {ecfDocType === 'NONE' && <span style={{ color: '#cbd5e1', fontWeight: 900 }}>✓</span>}
+                    </button>
+                  </div>
+
+                  {/* Formulario si es Crédito Fiscal 31 */}
+                  {ecfDocType === '31' && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        marginTop: 10,
+                        padding: 10,
+                        background: 'rgba(0,0,0,0.3)',
+                        borderRadius: 10,
+                        border: '1px solid rgba(99,102,241,0.2)',
+                      }}
+                    >
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                          <label style={{ fontSize: '0.74rem', color: '#cbd5e1', fontWeight: 700 }}>
+                            RNC / Cédula del Comprador *
+                          </label>
+                          {(() => {
+                            const val = validateRncOrCedula(ecfBuyerRnc);
+                            if (!ecfBuyerRnc) return null;
+                            if (val.valid) {
+                              return (
+                                <span style={{ fontSize: '0.7rem', color: '#34d399', fontWeight: 700 }}>
+                                  ✓ {val.type === 'RNC' ? 'RNC Jurídico Válido' : 'Cédula Válida'}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span style={{ fontSize: '0.7rem', color: '#f87171', fontWeight: 700 }}>
+                                ⚠️ {val.error}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                        <input
+                          type="text"
+                          placeholder="Ej: 131-12345-6 o 402-1234567-8"
+                          value={ecfBuyerRnc}
+                          onChange={(e) => setEcfBuyerRnc(e.target.value)}
+                          style={{
+                            width: '100%',
+                            padding: '9px 12px',
+                            borderRadius: 8,
+                            border: '1px solid #334155',
+                            background: '#0b1120',
+                            color: '#fff',
+                            fontSize: '0.88rem',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.74rem', color: '#cbd5e1', fontWeight: 700, marginBottom: 4 }}>
+                          Razón Social / Nombre Comercial *
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Nombre fiscal o empresa del cliente"
+                          value={ecfBuyerName}
+                          onChange={(e) => setEcfBuyerName(e.target.value)}
+                          style={{
+                            width: '100%',
+                            padding: '9px 12px',
+                            borderRadius: 8,
+                            border: '1px solid #334155',
+                            background: '#0b1120',
+                            color: '#fff',
+                            fontSize: '0.88rem',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Resumen del Documento */}
+                <div
+                  style={{
+                    padding: 12,
+                    borderRadius: 12,
+                    background: 'rgba(255,255,255,0.02)',
+                    border: '1px solid rgba(255,255,255,0.06)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#94a3b8', marginBottom: 4 }}>
+                    <span>Subtotal:</span>
+                    <span>{fmt(subtotal)}</span>
+                  </div>
+                  {discountAmount > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#fbbf24', marginBottom: 4 }}>
+                      <span>Descuento aplicado:</span>
+                      <span>-{fmt(discountAmount)}</span>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#94a3b8', marginBottom: 4 }}>
+                    <span>ITBIS {itbisEnabled ? `(${itbisRate}%)` : '(Exento)'}:</span>
+                    <span>{fmt(taxAmount)}</span>
+                  </div>
+                  <div
+                    style={{
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      paddingTop: 6,
+                      marginTop: 4,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontWeight: 800,
+                      fontSize: '0.94rem',
+                      color: '#fff',
+                    }}
+                  >
+                    <span>Total a Cobrar:</span>
+                    <span style={{ color: '#10b981' }}>{fmt(grandTotal)}</span>
+                  </div>
                 </div>
               </div>
-            )}
+            </div>
 
-            <div style={{ display: 'flex', gap: 10 }}>
+            {/* Botones de Acción (Fila Inferior Completa) */}
+            <div style={{ display: 'flex', gap: 12, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
               <button
                 type="button"
                 onClick={() => setPaymentModalOpen(false)}
                 style={{
                   flex: 1,
-                  padding: '12px',
+                  padding: isMobile ? '12px' : '14px',
                   borderRadius: 10,
-                  border: '1px solid rgba(255,255,255,0.15)',
+                  border: '1px solid rgba(255,255,255,0.18)',
                   background: 'transparent',
                   color: '#cbd5e1',
-                  fontWeight: 700,
+                  fontWeight: 800,
+                  fontSize: '0.92rem',
                   cursor: 'pointer',
                 }}
               >
@@ -5795,18 +6851,23 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 disabled={processingSale}
                 onClick={handleFinalizeSale}
                 style={{
-                  flex: 2,
-                  padding: '12px',
+                  flex: isMobile ? 1.5 : 2,
+                  padding: isMobile ? '12px' : '14px',
                   borderRadius: 10,
                   border: 'none',
                   background: 'linear-gradient(135deg, #10b981, #059669)',
                   color: '#fff',
                   fontWeight: 900,
-                  fontSize: '1rem',
+                  fontSize: isMobile ? '0.96rem' : '1.05rem',
                   cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  boxShadow: '0 4px 14px rgba(16,185,129,0.3)',
                 }}
               >
-                {processingSale ? 'Procesando...' : '✅ Confirmar Cobro'}
+                {processingSale ? 'Procesando...' : `✅ Confirmar Cobro ${fmt(grandTotal)}`}
               </button>
             </div>
           </div>
@@ -5815,9 +6876,9 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
 
       {/* Modal Detalle / Comprobante de Ticket Emitido (Fiel a HistorialVentasView.tsx) */}
       {selectedVentaModal && (
-        <div className="modal show" style={{ display: 'flex', zIndex: 10000 }}>
-          <div className="modal-content" style={{ maxWidth: 460, width: '92%', padding: 22 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+        <div className="modal show receipt-modal-backdrop" style={{ display: 'flex', zIndex: 10000 }}>
+          <div className="modal-content receipt-modal-card" style={{ maxWidth: 460, width: '92%', padding: 22 }}>
+            <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <h3 style={{ margin: 0 }}>🧾 Ticket #{selectedVentaModal.numero_ticket}</h3>
               <button
                 type="button"
@@ -5827,65 +6888,107 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 ✕
               </button>
             </div>
-            <p style={{ margin: '4px 0', color: '#cbd5e1', fontSize: '0.88rem' }}>
-              <strong>Empresa:</strong> {datosColmado.nombre || 'Colmapp Post'}
-            </p>
-            <p style={{ margin: '4px 0', color: '#cbd5e1', fontSize: '0.88rem' }}>
-              <strong>Cliente:</strong> {selectedVentaModal.cliente_nombre || 'Consumidor Final'}
-            </p>
-            <p style={{ margin: '4px 0', color: '#cbd5e1', fontSize: '0.88rem' }}>
-              <strong>Fecha:</strong> {new Date(selectedVentaModal.fecha).toLocaleString()}
-            </p>
-            <p style={{ margin: '4px 0 14px', color: '#cbd5e1', fontSize: '0.88rem' }}>
-              <strong>Método de Pago:</strong> {selectedVentaModal.metodo_pago}
-            </p>
-            <div
-              style={{
-                borderTop: '1px solid rgba(255,255,255,0.1)',
-                borderBottom: '1px solid rgba(255,255,255,0.1)',
-                padding: '10px 0',
-                marginBottom: 14,
-              }}
-            >
-              {selectedVentaModal.items.map((it, idx) => (
-                <div
-                  key={idx}
-                  style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.86rem' }}
-                >
-                  <span>
-                    {it.cantidad}x {it.nombre}
-                  </span>
-                  <strong>{fmt(it.precio_unitario * it.cantidad)}</strong>
-                </div>
-              ))}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#94a3b8' }}>
-              <span>Subtotal:</span>
-              <span>{fmt(selectedVentaModal.subtotal)}</span>
-            </div>
-            {selectedVentaModal.descuento > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#fbbf24' }}>
-                <span>Descuento:</span>
-                <span>-{fmt(selectedVentaModal.descuento)}</span>
+            <div id="colmapp-regular-ticket-printable" className="printable-receipt-area" style={{ padding: 4 }}>
+              <p style={{ margin: '4px 0', color: '#000000', fontSize: '0.88rem' }}>
+                <strong>Empresa:</strong> {datosColmado.nombre || 'Colmapp Post'}
+              </p>
+              <p style={{ margin: '4px 0', color: '#000000', fontSize: '0.88rem' }}>
+                <strong>Cliente:</strong> {selectedVentaModal.cliente_nombre || 'Consumidor Final'}
+              </p>
+              <p style={{ margin: '4px 0', color: '#000000', fontSize: '0.88rem' }}>
+                <strong>Fecha:</strong> {new Date(selectedVentaModal.fecha).toLocaleString()}
+              </p>
+              <p style={{ margin: '4px 0 14px', color: '#000000', fontSize: '0.88rem' }}>
+                <strong>Método de Pago:</strong> {selectedVentaModal.metodo_pago}
+              </p>
+              <div
+                style={{
+                  borderTop: '1px solid rgba(0,0,0,0.2)',
+                  borderBottom: '1px solid rgba(0,0,0,0.2)',
+                  padding: '10px 0',
+                  marginBottom: 14,
+                }}
+              >
+                {selectedVentaModal.items.map((it, idx) => (
+                  <div
+                    key={idx}
+                    style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.86rem', color: '#000000' }}
+                  >
+                    <span>
+                      {it.cantidad}x {it.nombre}
+                    </span>
+                    <strong>{fmt(it.precio_unitario * it.cantidad)}</strong>
+                  </div>
+                ))}
               </div>
-            )}
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#94a3b8', marginBottom: 8 }}>
-              <span>ITBIS:</span>
-              <span>{fmt(selectedVentaModal.impuesto)}</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#333333' }}>
+                <span>Subtotal:</span>
+                <span>{fmt(selectedVentaModal.subtotal)}</span>
+              </div>
+              {selectedVentaModal.descuento > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#000000' }}>
+                  <span>Descuento:</span>
+                  <span>-{fmt(selectedVentaModal.descuento)}</span>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#333333', marginBottom: 8 }}>
+                <span>ITBIS:</span>
+                <span>{fmt(selectedVentaModal.impuesto)}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.2rem', fontWeight: 900, color: '#000000' }}>
+                <span>TOTAL:</span>
+                <span>{fmt(selectedVentaModal.total)}</span>
+              </div>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.2rem', fontWeight: 900 }}>
-              <span>TOTAL:</span>
-              <span style={{ color: '#10b981' }}>{fmt(selectedVentaModal.total)}</span>
-            </div>
-            <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
+            <div className="no-print" style={{ display: 'flex', gap: 10, marginTop: 16 }}>
               <button
                 type="button"
                 className="btn-secondary-tsx"
                 style={{ flex: 1 }}
-                onClick={() => window.print()}
+                onClick={() =>
+                  printReceiptById('colmapp-regular-ticket-printable', {
+                    title: `Ticket-${selectedVentaModal.numero_ticket}`,
+                    paperWidth: '80mm',
+                  })
+                }
               >
                 🖨️ Imprimir
               </button>
+              {(selectedFiscalInvoice || selectedVentaModal.e_ncf || selectedVentaModal.einvoice_id) && (
+                <button
+                  type="button"
+                  style={{
+                    flex: 1.2,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: '1px solid #10b981',
+                    background: 'rgba(16,185,129,0.18)',
+                    color: '#34d399',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                  onClick={() => {
+                    const inv =
+                      selectedFiscalInvoice ||
+                      einvoiceService
+                        .getStoredInvoices()
+                        .find((i) => i.eNcf === selectedVentaModal.e_ncf || i.orderId === selectedVentaModal.numero_ticket);
+                    if (inv) {
+                      setSelectedFiscalInvoice(inv);
+                      setFiscalInvoiceModalOpen(true);
+                    } else {
+                      triggerPosToast('Comprobante e-CF procesándose en segundo plano', 'info');
+                    }
+                  }}
+                >
+                  <span>🇩🇴</span>
+                  <span>Ver e-CF DGII</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="btn-primary-tsx"
@@ -6060,6 +7163,374 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         onGenerateNewCode={handleGenerateNewPistolaCode}
         pistolaStatus={pistolaStatus}
       />
+
+      {/* Modal de Balanza Digital para productos por Libra / Peso / Dinero */}
+      <BalanzaDigitalModal
+        open={balanzaModalOpen}
+        producto={balanzaProducto}
+        pesoActualEnCarrito={pesoActualEnCarrito}
+        onClose={() => {
+          setBalanzaModalOpen(false);
+          setBalanzaProducto(null);
+        }}
+        onConfirm={handleBalanzaConfirm}
+      />
+
+      {/* Modal de Perfil Fiscal para Facturación Electrónica e-CF DGII (Ley 32-23) */}
+      <FiscalProfileModal
+        open={fiscalProfileModalOpen}
+        onClose={() => setFiscalProfileModalOpen(false)}
+        tenantId={datosColmado.rnc || store.getDatosColmado().rnc || 'colmado-principal'}
+        defaultColmadoName={datosColmado.nombre || 'Colmapp'}
+        onSaved={(prof) => {
+          setFiscalProfile(prof);
+          triggerPosToast('Perfil Fiscal e-CF guardado correctamente', 'success');
+        }}
+        showToast={(titulo, msj, tipo) =>
+          triggerPosToast(`${titulo}: ${msj || ''}`, tipo === 'warning' ? 'error' : tipo || 'info')
+        }
+      />
+
+      {/* Modal de Factura Electrónica e-CF DGII con Timbre y QR Code */}
+      <FiscalInvoiceModal
+        open={fiscalInvoiceModalOpen}
+        onClose={() => {
+          setFiscalInvoiceModalOpen(false);
+          setSelectedFiscalInvoice(null);
+        }}
+        invoice={selectedFiscalInvoice}
+        colmadoName={fiscalProfile?.legalName || datosColmado.nombre || 'COLMAPP'}
+        colmadoRnc={fiscalProfile?.rnc || datosColmado.rnc || '131-00000-0'}
+        colmadoAddress={fiscalProfile?.address || datosColmado.direccion || 'República Dominicana'}
+      />
+
+      {/* ══════════════════════════════════════════════════════════════════
+          COBRO EXPRÉS CON TARJETA DE CLIENTE (OPCIÓN B: CUENTA ATRÁS 2s)
+          ══════════════════════════════════════════════════════════════════ */}
+      {expressCheckout && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cobro Exprés con Tarjeta de Cliente"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(5, 10, 20, 0.82)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 100000,
+            padding: 16,
+            animation: 'fadeIn 0.15s ease-out',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 520,
+              backgroundColor: '#0f172a',
+              borderRadius: 20,
+              border: '2px solid #10b981',
+              boxShadow: '0 25px 60px -15px rgba(16, 185, 129, 0.4), 0 0 35px rgba(16, 185, 129, 0.25)',
+              overflow: 'hidden',
+              color: '#f8fafc',
+            }}
+          >
+            {/* Barra superior de progreso decreciente */}
+            <div
+              style={{
+                width: '100%',
+                height: 6,
+                backgroundColor: '#1e293b',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  height: '100%',
+                  width: `${Math.max(0, Math.min(100, (expressCheckout.timeLeftMs / expressCheckout.durationMs) * 100))}%`,
+                  background: 'linear-gradient(90deg, #10b981, #34d399, #059669)',
+                  transition: 'width 0.04s linear',
+                }}
+              />
+            </div>
+
+            <div style={{ padding: '22px 24px 20px 24px' }}>
+              {/* Cabecera con Badge y Contador circular */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: 40,
+                      height: 40,
+                      borderRadius: '50%',
+                      backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                      color: '#10b981',
+                      fontSize: 22,
+                      border: '1.5px solid rgba(16, 185, 129, 0.4)',
+                    }}
+                  >
+                    ⚡
+                  </span>
+                  <div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 800,
+                        color: '#10b981',
+                        letterSpacing: '0.08em',
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      Tarjeta de Cliente Escaneada
+                    </div>
+                    <div style={{ fontSize: 18, fontWeight: 900, color: '#ffffff', letterSpacing: '-0.01em' }}>
+                      Cobro Exprés a Crédito
+                    </div>
+                  </div>
+                </div>
+
+                {/* Contador de tiempo restante */}
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    minWidth: 58,
+                    height: 58,
+                    borderRadius: '50%',
+                    backgroundColor: '#1e293b',
+                    border: '2.5px solid #10b981',
+                    color: '#34d399',
+                    fontWeight: 900,
+                    fontSize: 18,
+                    lineHeight: 1,
+                    boxShadow: '0 0 16px rgba(16, 185, 129, 0.3)',
+                  }}
+                >
+                  <span>{(Math.max(0, expressCheckout.timeLeftMs) / 1000).toFixed(1)}s</span>
+                  <span style={{ fontSize: 8, color: '#94a3b8', marginTop: 2, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    Auto
+                  </span>
+                </div>
+              </div>
+
+              {/* Ficha del Cliente */}
+              <div
+                style={{
+                  backgroundColor: 'rgba(30, 41, 59, 0.85)',
+                  borderRadius: 14,
+                  padding: '14px 16px',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  marginBottom: 14,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: '50%',
+                      background: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontWeight: 800,
+                      fontSize: 18,
+                      color: '#ffffff',
+                      flexShrink: 0,
+                      border: '2px solid rgba(255, 255, 255, 0.15)',
+                    }}
+                  >
+                    {expressCheckout.client.nombre.charAt(0).toUpperCase()}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span
+                        style={{
+                          fontSize: 16,
+                          fontWeight: 800,
+                          color: '#f8fafc',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {expressCheckout.client.nombre}
+                      </span>
+                      {expressCheckout.client.apodo && (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: '#93c5fd',
+                            backgroundColor: 'rgba(59, 130, 246, 0.2)',
+                            padding: '2px 7px',
+                            borderRadius: 6,
+                            border: '1px solid rgba(59, 130, 246, 0.3)',
+                          }}
+                        >
+                          "{expressCheckout.client.apodo}"
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12, fontFamily: 'monospace', color: '#94a3b8', marginTop: 2 }}>
+                      💳 Cuenta: {expressCheckout.client.numeroCuenta || generarNumeroCuentaCliente(expressCheckout.client.id)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Saldos */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, 1fr)',
+                    gap: 8,
+                    marginTop: 12,
+                    paddingTop: 12,
+                    borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+                    fontSize: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ color: '#94a3b8', fontSize: 11 }}>Deuda actual</div>
+                    <div style={{ fontWeight: 700, color: expressCheckout.client.saldo > 0 ? '#fca5a5' : '#94a3b8' }}>
+                      {fmt(expressCheckout.client.saldo || 0)}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: '#94a3b8', fontSize: 11 }}>Nueva deuda tras cobro</div>
+                    <div style={{ fontWeight: 800, color: '#f87171' }}>
+                      {fmt((expressCheckout.client.saldo || 0) + expressCheckout.total)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Monto a Cobrar */}
+              <div
+                style={{
+                  backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                  borderRadius: 14,
+                  padding: '12px 18px',
+                  border: '1px solid rgba(16, 185, 129, 0.3)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 18,
+                }}
+              >
+                <div>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 800,
+                      color: '#6ee7b7',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.05em',
+                    }}
+                  >
+                    Monto Total ({expressCheckout.itemsCount} {expressCheckout.itemsCount === 1 ? 'artículo' : 'artículos'})
+                  </div>
+                  <div style={{ fontSize: 26, fontWeight: 900, color: '#34d399', letterSpacing: '-0.02em', marginTop: 2 }}>
+                    {fmt(expressCheckout.total)}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      backgroundColor: 'rgba(16, 185, 129, 0.2)',
+                      color: '#6ee7b7',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      padding: '4px 10px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                    }}
+                  >
+                    📝 Fiado a Crédito
+                  </span>
+                </div>
+              </div>
+
+              {/* Botones de Acción */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr', gap: 10 }}>
+                <button
+                  type="button"
+                  onClick={cancelExpressCheckout}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    backgroundColor: '#334155',
+                    color: '#f1f5f9',
+                    fontWeight: 700,
+                    fontSize: 14,
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <span>❌ Cancelar</span>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      color: '#94a3b8',
+                      backgroundColor: 'rgba(0,0,0,0.3)',
+                      padding: '2px 5px',
+                      borderRadius: 4,
+                    }}
+                  >
+                    Esc
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={confirmExpressNow}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    backgroundColor: '#10b981',
+                    color: '#ffffff',
+                    fontWeight: 800,
+                    fontSize: 14,
+                    border: 'none',
+                    cursor: 'pointer',
+                    boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <span>⚡ Cobrar Ya</span>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      color: '#064e3b',
+                      backgroundColor: 'rgba(255,255,255,0.4)',
+                      padding: '2px 5px',
+                      borderRadius: 4,
+                    }}
+                  >
+                    Enter
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

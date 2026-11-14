@@ -53,14 +53,17 @@ export interface Cliente {
  * 1..9:   CU-27001-161001 hasta CU-27001-161009
  * 10..18: CU-27001-171001 hasta CU-27001-171009
  * 19..27: CU-27001-181001 hasta CU-27001-181009
+ * Cuentas Demo:
+ * En sesiones Demo o IDs de demo (>= 100), se asigna el prefijo CU-DEMO- para no mostrar secuencias reales.
  */
-export function generarNumeroCuentaCliente(clienteIdOrIndex: number): string {
+export function generarNumeroCuentaCliente(clienteIdOrIndex: number, isDemo = false): string {
   const num = Number(clienteIdOrIndex);
   const index = Math.max(0, isNaN(num) ? 0 : Math.floor(num - 1));
   const blockNumber = 16 + Math.floor(index / 9);
   const posInBlock = (index % 9) + 1; // 1 to 9
   const suffix = `100${posInBlock}`; // "1001" .. "1009"
-  return `CU-27001-${blockNumber}${suffix}`;
+  const prefix = isDemo || num >= 100 ? 'CU-DEMO' : 'CU-27001';
+  return `${prefix}-${blockNumber}${suffix}`;
 }
 
 export interface Autorizado {

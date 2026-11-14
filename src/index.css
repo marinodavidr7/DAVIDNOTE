@@ -378,3 +378,90 @@ main, .main-content-scroll {
     border-bottom: 1px solid rgba(0,0,0,.06);
   }
 }
+
+/* =============================================================== */
+/* IMPRESIÓN UNIVERSAL DE TICKETS Y COMPROBANTES FISCALES e-CF      */
+/* =============================================================== */
+@media print {
+  @page {
+    margin: 0;
+    size: 80mm auto;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html, body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Ocultar elementos UI, modales no impresos, barras laterales y botones */
+  .no-print,
+  button,
+  a {
+    display: none !important;
+  }
+
+  /* Desactivar fondo oscuro de modales y bordes al imprimir comprobantes */
+  .receipt-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: block !important;
+    width: 100% !important;
+    box-shadow: none !important;
+  }
+
+  .receipt-modal-card {
+    position: static !important;
+    background: #ffffff !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .receipt-scroll-container {
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  #colmapp-ecf-printable-ticket,
+  #colmapp-regular-ticket-printable,
+  .printable-receipt-area {
+    display: block !important;
+    position: static !important;
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 auto !important;
+    padding: 4mm 3mm 8mm 3mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 12px !important;
+  }
+
+  #colmapp-ecf-printable-ticket *,
+  #colmapp-regular-ticket-printable *,
+  .printable-receipt-area * {
+    color: #000000 !important;
+    box-shadow: none !important;
+  }
+}
