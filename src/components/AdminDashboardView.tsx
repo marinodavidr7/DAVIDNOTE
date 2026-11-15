@@ -24,7 +24,8 @@ import {
   QrCode,
   Edit2,
   Home,
-  Zap
+  Zap,
+  CheckCircle
 } from 'lucide-react';
 import { store } from '../services/storeService';
 import { timeSyncService } from '../services/timeSyncService';
@@ -34,7 +35,7 @@ import {
   DatosColmado,
   generarNumeroCuentaCliente
 } from '../types';
-import { formatoMoneda, esDiaDePagoHoy, obtenerFechaLocalIso } from '../utils/paymentCycle';
+import { formatoMoneda, esDiaDePagoHoy, clienteAbonoHoy, clienteAbonoEstaSemana, obtenerFechaLocalIso } from '../utils/paymentCycle';
 import {
   generarReciboPDF,
   generarReporteHistorialPDF,
@@ -628,6 +629,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4 w-full">
                   {adminClientes.filter(c => c.saldo > 0).slice(0, 4).map((c) => {
                     const pagaHoy = esDiaDePagoHoy(c.diasPago);
+                    const yaAbonoHoy = clienteAbonoHoy(c, adminHistorial);
+                    const yaAbonoSemana = clienteAbonoEstaSemana(c, adminHistorial);
+                    const debeCobrarHoy = pagaHoy && c.saldo > 0 && !yaAbonoSemana;
                     return (
                       <div
                         key={c.id}
@@ -642,7 +646,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           }
                         }}
                         className={`cliente-card w-full p-4 rounded-2xl flex flex-col justify-between gap-3 cursor-pointer hover:shadow-md transition active:scale-98 select-none touch-manipulation ${
-                          pagaHoy && c.saldo > 0
+                          debeCobrarHoy
                             ? 'bg-red-50/50 border-2 border-red-400/80 shadow-xs ring-1 ring-red-400/30'
                             : 'bg-white border border-slate-100 shadow-xs'
                         }`}
@@ -651,7 +655,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <div className="flex items-center gap-2 min-w-0 flex-1">
                             <div
                               className={`w-10 h-10 rounded-xl font-bold flex items-center justify-center shrink-0 ${
-                                pagaHoy && c.saldo > 0
+                                debeCobrarHoy
                                   ? 'bg-red-600 text-white shadow-sm'
                                   : 'bg-gradient-to-br from-blue-600 to-indigo-700 text-white'
                               }`}
@@ -678,18 +682,30 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <div className="font-black text-xs sm:text-sm text-red-600 whitespace-nowrap tabular-nums">
                               {formatoMoneda(c.saldo)}
                             </div>
-                            <div className="text-[10px] text-slate-400 whitespace-nowrap">
-                              {pagaHoy ? 'Cobrar hoy' : 'Deuda'}
+                            <div className={`text-[10px] whitespace-nowrap font-medium ${
+                              debeCobrarHoy ? 'text-red-500 font-bold' : (yaAbonoHoy || yaAbonoSemana) ? 'text-emerald-600 font-bold' : 'text-slate-400'
+                            }`}>
+                              {debeCobrarHoy ? 'Cobrar hoy' : yaAbonoHoy ? 'Abonó hoy' : yaAbonoSemana ? 'Abonó en la semana' : 'Deuda'}
                             </div>
                           </div>
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
                           <div className="flex flex-wrap gap-1 min-w-0">
-                            {pagaHoy && c.saldo > 0 && (
+                            {debeCobrarHoy && (
                               <span className="text-[9px] bg-red-600 text-white px-2 py-0.5 rounded-full font-black flex items-center gap-1 shadow-xs animate-pulse">
                                 <Bell className="w-2.5 h-2.5 text-yellow-300" />
                                 PAGA HOY
+                              </span>
+                            )}
+                            {yaAbonoHoy && (
+                              <span className="text-[9px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 shadow-xs">
+                                ✓ Abonó hoy
+                              </span>
+                            )}
+                            {!yaAbonoHoy && yaAbonoSemana && (
+                              <span className="text-[9px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 shadow-xs">
+                                ✓ Abonó en la semana
                               </span>
                             )}
                             {c.alLimite && (
@@ -701,7 +717,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <WhatsAppIconButton
                             cliente={c}
                             nombreColmado={datosColmado.nombre}
-                            pagaHoy={pagaHoy}
+                            pagaHoy={debeCobrarHoy}
                             size="sm"
                             onOpenModal={(cli) => {
                               vibrate(15);
@@ -855,6 +871,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               >
                 {filteredClientes.map(c => {
                   const pagaHoy = esDiaDePagoHoy(c.diasPago);
+                  const yaAbonoHoy = clienteAbonoHoy(c, adminHistorial);
+                  const yaAbonoSemana = clienteAbonoEstaSemana(c, adminHistorial);
+                  const debeCobrarHoy = pagaHoy && c.saldo > 0 && !yaAbonoSemana;
                   return (
                     <div
                       key={c.id}
@@ -869,7 +888,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         }
                       }}
                       className={`client-card cliente-card w-full h-full p-4 rounded-2xl flex flex-col justify-between gap-3 cursor-pointer hover:shadow-md transition active:scale-[0.99] select-none touch-manipulation ${
-                        pagaHoy && c.saldo > 0
+                        debeCobrarHoy
                           ? 'bg-red-50/40 border-2 border-red-300 shadow-xs'
                           : 'bg-white border border-slate-200/80 shadow-xs hover:border-slate-300'
                       }`}
@@ -878,7 +897,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <div className="flex items-center gap-2 min-w-0 flex-1">
                           <div
                             className={`w-11 h-11 rounded-2xl font-black text-base flex items-center justify-center shrink-0 shadow-xs ${
-                              pagaHoy && c.saldo > 0
+                              debeCobrarHoy
                                 ? 'bg-red-600 text-white'
                                 : 'bg-gradient-to-br from-blue-600 to-indigo-700 text-white'
                             }`}
@@ -910,8 +929,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           >
                             {formatoMoneda(c.saldo)}
                           </div>
-                          <div className="text-[11px] text-slate-400 font-medium whitespace-nowrap">
-                            {pagaHoy ? 'Cobrar hoy' : c.saldo > 0 ? 'Deuda' : 'Al día'}
+                          <div className={`text-[11px] font-medium whitespace-nowrap ${
+                            debeCobrarHoy ? 'text-red-500 font-bold' : (yaAbonoHoy || yaAbonoSemana) ? 'text-emerald-600 font-bold' : 'text-slate-400'
+                          }`}>
+                            {debeCobrarHoy ? 'Cobrar hoy' : yaAbonoHoy ? 'Abonó hoy' : yaAbonoSemana ? 'Abonó en la semana' : c.saldo > 0 ? 'Deuda' : 'Al día'}
                           </div>
                         </div>
                       </div>
@@ -921,13 +942,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-lg shrink-0 whitespace-nowrap tabular-nums">
                             Límite: {formatoMoneda(c.limite)}
                           </span>
-                          {pagaHoy && c.saldo > 0 && (
+                          {debeCobrarHoy && (
                             <span className="text-[10px] bg-red-600 text-white px-2.5 py-0.5 rounded-full font-black inline-flex items-center gap-1 shadow-xs shrink-0 whitespace-nowrap">
                               <Bell className="w-2.5 h-2.5 text-yellow-300 shrink-0" />
                               PAGA HOY (Día {diaHoyNumero})
                             </span>
                           )}
-                          {pagaHoy && c.saldo <= 0 && (
+                          {yaAbonoHoy && (
+                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+                              <CheckCircle className="w-2.5 h-2.5 shrink-0" />
+                              Abonó hoy
+                            </span>
+                          )}
+                          {!yaAbonoHoy && yaAbonoSemana && (
+                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+                              <CheckCircle className="w-2.5 h-2.5 shrink-0" />
+                              Abonó en la semana
+                            </span>
+                          )}
+                          {pagaHoy && c.saldo <= 0 && !yaAbonoHoy && !yaAbonoSemana && (
                             <span className="text-[10px] bg-blue-100 text-blue-700 px-2.5 py-0.5 rounded-full font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
                               <Calendar className="w-2.5 h-2.5 shrink-0" />
                               Al día
@@ -964,7 +997,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <WhatsAppIconButton
                               cliente={c}
                               nombreColmado={datosColmado.nombre}
-                              pagaHoy={pagaHoy}
+                              pagaHoy={debeCobrarHoy}
                               size="sm"
                               className="action-btn"
                               onOpenModal={(cli) => {

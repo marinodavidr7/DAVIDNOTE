@@ -869,6 +869,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
 
   // Filtros 2x2 desplegables (idénticos a PosView.tsx de ERP_MDRPOST_TSX)
   const [search, setSearch] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [deptoFilter, setDeptoFilter] = useState('all');
   const [catFilter, setCatFilter] = useState('all');
@@ -1235,7 +1236,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   const findClientByCode = (rawCode: string): ClienteCalculado | undefined => {
     const clean = (rawCode || '').trim();
     if (!clean) return undefined;
-    const pool = clientesRef.current;
+    const pool = clientesRef.current && clientesRef.current.length > 0 ? clientesRef.current : store.getClientesCalculados();
     const norm = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const cuentaDe = (c: ClienteCalculado) => c.numeroCuenta || generarNumeroCuentaCliente(c.id);
 
@@ -1836,6 +1837,10 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       if (marcaFilter !== 'all' && (p.marca || '') !== marcaFilter) return false;
       if (subFilter !== 'all' && (p.subcategoria || '') !== subFilter) return false;
       if (search.trim()) {
+        // Si el término de búsqueda coincide con una cuenta o código de cliente, NO filtrar el catálogo
+        if (findClientByCode(search.trim())) {
+          return true;
+        }
         const q = search.toLowerCase().trim();
         const matchName = (p.nombre || '').toLowerCase().includes(q);
         const matchCode = String(p.codigo_barras || '').toLowerCase().includes(q);
@@ -2168,7 +2173,29 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     // 1. ¿Es una tarjeta de cliente? (QR, número de cuenta CU-..., código o identificador registrado)
     const clientMatch = findClientByCode(clean);
     if (clientMatch) {
+      // Al escanear una tarjeta de cliente: LIMPIAR el buscador de inmediato para NO filtrar el catálogo
+      // y mantener todos los productos visibles listos para la venta
       setSearch('');
+      if (searchInputRef.current) {
+        searchInputRef.current.value = '';
+      }
+      setTimeout(() => {
+        setSearch('');
+        const el = searchInputRef.current || (document.getElementById('searchInput') as HTMLInputElement | null);
+        if (el) {
+          el.value = '';
+          el.focus();
+        }
+      }, 0);
+      setTimeout(() => {
+        setSearch('');
+        const el = searchInputRef.current || (document.getElementById('searchInput') as HTMLInputElement | null);
+        if (el) {
+          el.value = '';
+          el.focus();
+        }
+      }, 50);
+
       if (cartRef.current.length > 0) {
         triggerExpressCheckout(clientMatch);
       } else {
@@ -2182,12 +2209,21 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       return;
     }
 
-    // 2. Si no es un cliente, buscar en el catálogo de productos
+    // 2. Si es un producto: poner el código en el buscador automáticamente y enfocarlo
+    setSearch(clean);
+    setTimeout(() => {
+      const el = searchInputRef.current || (document.getElementById('searchInput') as HTMLInputElement | null);
+      if (el) {
+        el.focus();
+        el.select(); // Selecciona el texto para que el próximo escaneo con pistola USB lo reemplace limpiamente
+      }
+    }, 15);
+
+    // Buscar en el catálogo de productos
     const match = activeProducts.find(
       (p) => String(p.codigo_barras || '').trim() === clean || String(p.id) === clean
     );
     if (match) {
-      setSearch('');
       if (esProductoPorPeso(match)) {
         openBalanzaModal(match);
       } else {
@@ -2195,7 +2231,6 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         triggerPosToast(`+1 ${match.nombre} agregado`, 'success');
       }
     } else {
-      setSearch(clean);
       triggerPosToast(`Código "${clean}" no encontrado en productos ni clientes`, 'info');
     }
   };
@@ -2220,10 +2255,16 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         return;
       }
 
+      // Si ya está enfocado en el buscador searchInput, el evento onKeyDown del input lo procesa
+      if (activeEl?.id === 'searchInput') {
+        return;
+      }
+
       const now = Date.now();
       const diff = now - lastKeyTime;
       lastKeyTime = now;
 
+      // Si transcurren más de 120ms entre teclas, reiniciar búfer (las pistolas USB envían ráfagas en < 50ms)
       if (diff > 120) {
         buffer = '';
       }
@@ -2234,16 +2275,29 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         if (candidate.length >= 2) {
           e.preventDefault();
           handleBarcodeScan(candidate);
-          setSearch('');
         }
-      } else if (e.key.length === 1) {
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
         buffer += e.key;
       }
     };
 
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+    window.addEventListener('keydown', handleGlobalKeyDown, true);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown, true);
   }, [activeModule, expressCheckout, paymentModalOpen, fiscalInvoiceModalOpen, fiscalProfileModalOpen]);
+
+  // En PC/Desktop, enfocar el buscador automáticamente al entrar al módulo POS
+  useEffect(() => {
+    if (activeModule === 'pos') {
+      const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
+      if (isDesktop) {
+        const timer = setTimeout(() => {
+          const el = searchInputRef.current || (document.getElementById('searchInput') as HTMLInputElement | null);
+          el?.focus();
+        }, 120);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [activeModule]);
 
   // Receptor Inalámbrico de Pistola Móvil (Supabase Realtime + BroadcastChannel)
   useEffect(() => {
@@ -3380,13 +3434,41 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 <div className="search-row" style={{ display: 'flex', gap: 6 }}>
                   <div className="search-input-wrap" style={{ flex: 1, display: 'flex', alignItems: 'center' }}>
                     <input
+                      ref={searchInputRef}
                       type="text"
                       id="searchInput"
                       value={search}
-                      onChange={(e) => setSearch(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        // Si se escaneó o pegó la tarjeta/código de un cliente en el buscador
+                        const client = findClientByCode(val);
+                        if (client && (val.length >= 6 || /cu/i.test(val) || val.startsWith('#') || val.includes('{'))) {
+                          setSearch('');
+                          if (searchInputRef.current) {
+                            searchInputRef.current.value = '';
+                            searchInputRef.current.focus();
+                          }
+                          if (cartRef.current.length > 0) {
+                            triggerExpressCheckout(client);
+                          } else {
+                            setSelectedClient(client);
+                            setPayMethod('Crédito');
+                            triggerPosToast(
+                              `👤 Cliente seleccionado: ${client.nombre} (${client.numeroCuenta || generarNumeroCuentaCliente(client.id)})`,
+                              'success'
+                            );
+                          }
+                          return;
+                        }
+                        setSearch(val);
+                      }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && search.trim()) {
-                          handleBarcodeScan(search);
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const val = (searchInputRef.current?.value || search).trim();
+                          if (val) {
+                            handleBarcodeScan(val);
+                          }
                         }
                       }}
                       placeholder="Buscar producto o escanear código..."

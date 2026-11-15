@@ -26,7 +26,7 @@ import {
   esFiadoReal,
   esCompraContado
 } from './types';
-import { formatoMoneda, formatearFechaCorta, esDiaDePagoHoy, obtenerQuincenaActual } from './utils/paymentCycle';
+import { formatoMoneda, formatearFechaCorta, esDiaDePagoHoy, clienteAbonoHoy, clienteAbonoEstaSemana, obtenerQuincenaActual } from './utils/paymentCycle';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { OfflineSyncIndicator } from './components/OfflineSyncIndicator';
 import { LoginView } from './components/LoginView';
@@ -2046,8 +2046,14 @@ export default function App() {
   }, [adminClientes]);
 
   const clientesCobroHoyConDeuda = useMemo(() => {
-    return adminClientes.filter(c => esDiaDePagoHoy(c.diasPago) && c.saldo > 0);
-  }, [adminClientes]);
+    return adminClientes.filter(c => {
+      if (!esDiaDePagoHoy(c.diasPago) || c.saldo <= 0) return false;
+      // Si el cliente ya realizó un abono hoy o en el transcurso de la semana (incluso pago parcial),
+      // ya no debe salir en cobros del día de hoy
+      if (clienteAbonoEstaSemana(c, adminHistorial)) return false;
+      return true;
+    });
+  }, [adminClientes, adminHistorial]);
 
   // Filtered History for Admin with Date Range
   const filteredAdminHistorial = useMemo(() => {
@@ -2476,7 +2482,7 @@ export default function App() {
       </React.Suspense>
 
       {/* Main Container - Responsive Mobile-First Root */}
-      <div className={`w-full flex flex-col relative ${currentView === 'client-dashboard' ? 'flex-none h-[100dvh] overflow-hidden' : 'flex-1 min-h-[100dvh] overflow-x-hidden'}`}>
+      <div className={`w-full flex flex-col relative ${currentView === 'client-dashboard' ? 'flex-none h-[100dvh] overflow-hidden bg-[#f8fafc]' : 'flex-1 min-h-[100dvh] overflow-x-hidden'}`}>
         
         {/* ======================================================== */}
         {/* 2. ADMIN LOGIN */}
@@ -3033,6 +3039,7 @@ export default function App() {
                 vibrate(10);
                 setActiveQrModalCliente(c);
               }}
+              activeReceipt={activeReceipt}
               setActiveReceipt={(m) => setActiveReceipt(m)}
               showToast={showToast}
               vibrate={vibrate}

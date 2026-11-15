@@ -33,6 +33,7 @@ import { supabaseCache } from '../../services/supabaseCacheService';
 import { ClienteCalculado, Movimiento } from '../../types';
 import { ErpProducto } from '../pos/ProductFormModal';
 import { OrdenCompra } from '../../services/purchaseOrderService';
+import { BoopFaceAvatar, BoopAction } from '../BoopFaceAvatar';
 
 interface ColmIaChatViewProps {
   productos: ErpProducto[];
@@ -110,6 +111,7 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
 
   const [inputTexto, setInputTexto] = useState('');
   const [cargando, setCargando] = useState(false);
+  const [colmiaAction, setColmiaAction] = useState<BoopAction | null>('idle');
   const [memoria, setMemoria] = useState(() => colmIaService.obtenerMemoria(nombreColmado));
   const [mostrarMemoriaModal, setMostrarMemoriaModal] = useState(false);
   const [accionPendiente, setAccionPendiente] = useState<AccionPendienteIa | null>(null);
@@ -356,6 +358,7 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
     setMensajes(historialConActual);
     setInputTexto('');
     setCargando(true);
+    setColmiaAction('waiting');
 
     // Consulta en tiempo real a la base de datos antes de responder
     let clisActuales = clientes;
@@ -645,7 +648,9 @@ export const ColmIaChatView: React.FC<ColmIaChatViewProps> = ({
 
       setMensajes((prev) => [...prev, mensajeAsistente]);
       refrescarMemoria();
+      setColmiaAction('success');
     } catch (e) {
+      setColmiaAction('failure');
       setMensajes((prev) => [
         ...prev,
         {
@@ -736,8 +741,14 @@ const generarTextoConfirmacion = (
       {/* HEADER DE COLM IA */}
       <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md shadow-indigo-500/20 shrink-0">
-            <Bot className="w-5 h-5 text-yellow-300" />
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md shadow-indigo-500/20 shrink-0 overflow-hidden p-0.5">
+            <BoopFaceAvatar
+              size={40}
+              skin="701"
+              isWaiting={cargando}
+              action={colmiaAction}
+              title="COLM IA - Avatar Interactivo BoopFace"
+            />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -800,8 +811,8 @@ const generarTextoConfirmacion = (
               className={`flex items-start gap-3 ${esAsistente ? 'justify-start' : 'justify-end'}`}
             >
               {esAsistente && (
-                <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shrink-0 shadow-sm mt-0.5">
-                  <Bot className="w-4 h-4 text-yellow-300" />
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white shrink-0 shadow-sm mt-0.5 overflow-hidden">
+                  <BoopFaceAvatar size={28} skin="701" interactive={false} />
                 </div>
               )}
 
@@ -839,8 +850,8 @@ const generarTextoConfirmacion = (
 
         {cargando && (
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shrink-0 animate-pulse">
-              <Bot className="w-4 h-4 text-yellow-300" />
+            <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shrink-0 shadow-sm overflow-hidden">
+              <BoopFaceAvatar size={28} skin="701" isWaiting={true} waitingVariant="wave" interactive={false} />
             </div>
             <div className="bg-slate-800 text-slate-300 rounded-2xl px-4 py-3 border border-slate-700 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-yellow-400 animate-spin" />

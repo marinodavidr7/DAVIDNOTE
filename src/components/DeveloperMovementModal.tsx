@@ -22,6 +22,10 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
   onClose,
   onSuccess
 }) => {
+  if (!isOpen || store.tienePortalActivo() || !store.canAdminManageRecords()) {
+    return null;
+  }
+
   const clientes = store.getClientesRaw();
   const [selectedClientId, setSelectedClientId] = useState<number>(() => {
     if (movimientoToEdit) return movimientoToEdit.idCliente;

@@ -178,12 +178,14 @@ export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
   refreshAdminDashboard,
   formatoMoneda
 }) => {
+  const isClientSession = currentView === 'client-dashboard' || currentView === 'client-login' || store.tienePortalActivo();
+
   return (
     <>
       <ReceiptModal
         movimiento={activeReceipt}
         onClose={() => setActiveReceipt(null)}
-        onOpenEdit={(m) => {
+        onOpenEdit={isClientSession ? undefined : (m) => {
           setActiveReceipt(null);
           setDevMovementModal({
             isOpen: true,
@@ -193,7 +195,7 @@ export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
           });
         }}
       />
-      {store.canAdminManageRecords() && devMovementModal.isOpen && (
+      {!isClientSession && store.canAdminManageRecords() && devMovementModal.isOpen && (
         <DeveloperMovementModal
           isOpen={devMovementModal.isOpen}
           mode={devMovementModal.mode}

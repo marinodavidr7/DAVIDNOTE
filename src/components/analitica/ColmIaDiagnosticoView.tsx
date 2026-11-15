@@ -23,6 +23,7 @@ import {
   AnalisisClienteRiesgoItem,
   PlanAccionSemanal
 } from '../../services/colmIaService';
+import { BoopFaceAvatar } from '../BoopFaceAvatar';
 import { ClienteCalculado, Movimiento } from '../../types';
 import { ErpProducto } from '../pos/ProductFormModal';
 import { OrdenCompra } from '../../services/purchaseOrderService';
@@ -79,17 +80,22 @@ export const ColmIaDiagnosticoView: React.FC<ColmIaDiagnosticoViewProps> = ({
       {/* BANNER PRINCIPAL RESUMEN DE FUGAS DETECTADAS */}
       <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 text-white shadow-lg">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xl">🇩🇴</span>
-              <h3 className="text-lg font-black tracking-tight text-white">
-                Diagnóstico Financiero de {nombreColmado}
-              </h3>
+          <div className="flex items-center gap-3.5">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-lg shadow-indigo-500/25 shrink-0 overflow-hidden p-0.5">
+              <BoopFaceAvatar size={50} skin="701" action="inspect" title="COLM IA Auditor" />
             </div>
-            <p className="text-xs text-slate-300 mt-1 max-w-2xl leading-relaxed">
-              COLM IA auditó los {productos.length} productos, proveedores y transacciones.
-              Aquí están los números exactos de dónde se están quedando los ingresos y las acciones para recuperarlos.
-            </p>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xl">🇩🇴</span>
+                <h3 className="text-lg font-black tracking-tight text-white">
+                  Diagnóstico Financiero de {nombreColmado}
+                </h3>
+              </div>
+              <p className="text-xs text-slate-300 mt-1 max-w-2xl leading-relaxed">
+                COLM IA auditó los {productos.length} productos, proveedores y transacciones.
+                Aquí están los números exactos de dónde se están quedando los ingresos y las acciones para recuperarlos.
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">

@@ -20,7 +20,8 @@ import {
   FileSpreadsheet,
   X,
   ArrowDownLeft,
-  ChevronRight
+  ChevronRight,
+  CheckCircle
 } from 'lucide-react';
 import { store } from '../services/storeService';
 import {
@@ -33,7 +34,7 @@ import {
   esFiadoReal,
   esCompraContado
 } from '../types';
-import { formatoMoneda, esDiaDePagoHoy, obtenerFechaLocalIso } from '../utils/paymentCycle';
+import { formatoMoneda, esDiaDePagoHoy, clienteAbonoHoy, clienteAbonoEstaSemana, obtenerFechaLocalIso } from '../utils/paymentCycle';
 import {
   generarHistorialCompletoClientePDF,
   generarGastosQuincenaPDF
@@ -44,6 +45,7 @@ import { ClientAbonosTable } from './ClientAbonosTable';
 import { ClientMovementsSpreadsheet } from './ClientMovementsSpreadsheet';
 import { ClientDetailCarousel } from './ClientDetailCarousel';
 import { WhatsAppIcon } from './WhatsAppButton';
+import { BoopFaceAvatar, getClientBoopSkin } from './BoopFaceAvatar';
 
 export interface AdminDetalleClienteViewProps {
   selectedClientDetail: ClienteCalculado;
@@ -169,10 +171,16 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
   // Componente de Ficha de Cliente (Usado tanto en la columna de escritorio como en el panel superior de móvil)
   const renderClientProfileCard = () => (
     <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/90 shadow-md">
-      {/* Encabezado del Perfil */}
+      {/* Encabezado del Perfil con Avatar BoopFace */}
       <div className="flex items-center gap-3.5 mb-3.5">
-        <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white font-black text-2xl flex items-center justify-center shadow-md shrink-0">
-          {selectedClientDetail.nombre.charAt(0).toUpperCase()}
+        <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center shadow-md shrink-0 overflow-hidden border border-slate-200">
+          <BoopFaceAvatar
+            size={58}
+            skin={getClientBoopSkin(selectedClientDetail.nombre || selectedClientDetail.id)}
+            interactive={true}
+            autoReactOnClick={true}
+            title={`Avatar BoopFace de ${selectedClientDetail.nombre}`}
+          />
         </div>
         <div className="min-w-0 flex-1">
           <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 block">CLIENTE</span>
@@ -331,17 +339,49 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
       )}
 
       {/* Alerta de día de pago */}
-      {esDiaDePagoHoy(selectedClientDetail.diasPago) && (
-        <div className="mt-3 bg-red-50 border border-red-300 text-red-900 rounded-2xl p-3 text-xs flex items-center justify-between font-bold">
-          <span className="flex items-center gap-1.5">
-            <Bell className="w-4 h-4 text-red-600 animate-pulse" />
-            ¡Hoy es su día de pago (Día {diaHoyNumero})!
-          </span>
-          <span className="text-[10px] bg-red-600 text-white px-2 py-0.5 rounded-full uppercase">
-            {selectedClientDetail.saldo > 0 ? 'Cobrar hoy' : 'Al día'}
-          </span>
-        </div>
-      )}
+      {esDiaDePagoHoy(selectedClientDetail.diasPago) && (() => {
+        const yaAbonoHoy = clienteAbonoHoy(selectedClientDetail, selectedClientHistory);
+        const yaAbonoSemana = clienteAbonoEstaSemana(selectedClientDetail, selectedClientHistory);
+        const estaAlDia = selectedClientDetail.saldo <= 0;
+        const cumplioPago = yaAbonoHoy || yaAbonoSemana;
+        return (
+          <div className={`mt-3 border rounded-2xl p-3 text-xs flex items-center justify-between font-bold ${
+            estaAlDia
+              ? 'bg-blue-50 border-blue-200 text-blue-900'
+              : cumplioPago
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : 'bg-red-50 border-red-300 text-red-900'
+          }`}>
+            <span className="flex items-center gap-1.5">
+              {estaAlDia ? (
+                <CheckCircle className="w-4 h-4 text-blue-600" />
+              ) : cumplioPago ? (
+                <CheckCircle className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <Bell className="w-4 h-4 text-red-600 animate-pulse" />
+              )}
+              {estaAlDia
+                ? `¡Al día con sus pagos! (Día ${diaHoyNumero})`
+                : yaAbonoHoy
+                  ? `¡Hoy realizó un abono! (Día de pago ${diaHoyNumero})`
+                  : yaAbonoSemana
+                    ? `¡Abonó en la semana! (Día de pago ${diaHoyNumero})`
+                    : `¡Hoy es su día de pago (Día ${diaHoyNumero})!`}
+            </span>
+            <span className={`text-[10px] text-white px-2 py-0.5 rounded-full uppercase ${
+              estaAlDia
+                ? 'bg-blue-600'
+                : yaAbonoHoy
+                  ? 'bg-emerald-600'
+                  : yaAbonoSemana
+                    ? 'bg-emerald-600'
+                    : 'bg-red-600'
+            }`}>
+              {estaAlDia ? 'Al día' : yaAbonoHoy ? 'Abonó hoy' : yaAbonoSemana ? 'Abonó en la semana' : 'Cobrar hoy'}
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Accesos QR y NFC */}
       <div className="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-slate-100">
@@ -1133,7 +1173,29 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
                                 )}
                                 <div className={`text-[10px] flex items-center gap-2 mt-0.5 ${isAnterior ? 'text-slate-400 line-through' : 'text-slate-400'}`}>
                                   <span>{m.fechaTexto} · {m.hora}</span>
-                                  <span className="text-blue-600 font-bold underline">🧾 Ver recibo</span>
+                                </div>
+                                <div className="mt-1.5 flex items-center">
+                                  <span
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '6px',
+                                      height: '28px',
+                                      padding: '0 10px',
+                                      borderRadius: '999px',
+                                      background: '#EAF1FF',
+                                      color: '#1D4ED8',
+                                      fontSize: '12px',
+                                      fontWeight: 600,
+                                      textDecoration: 'none',
+                                      whiteSpace: 'nowrap',
+                                      flexShrink: 0
+                                    }}
+                                    className="hover:bg-blue-100 transition active:scale-95 cursor-pointer"
+                                  >
+                                    <FileText className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                                    <span>Ver recibo</span>
+                                  </span>
                                 </div>
                               </div>
                             </div>

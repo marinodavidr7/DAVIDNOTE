@@ -98,7 +98,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div className="w-full flex-1 flex flex-col lg:grid lg:grid-cols-2 relative bg-slate-50 text-slate-800 min-h-[100dvh]">
+    <div className="w-full flex-1 flex flex-col lg:grid lg:grid-cols-2 relative bg-slate-50 text-slate-800 h-[100dvh] max-h-[100dvh] overflow-y-auto overscroll-contain">
       {/* Panel de ilustración (solo desktop lg+) */}
       <div className="hidden lg:flex flex-col justify-between p-12 xl:p-16 relative overflow-hidden bg-gradient-to-br from-blue-50 via-indigo-50 to-sky-100 border-r border-slate-200/70">
         <div className="absolute -top-24 -right-24 w-80 h-80 bg-blue-200/50 rounded-full blur-3xl pointer-events-none"></div>
@@ -137,8 +137,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </div>
       </div>
 
-      {/* Columna del formulario */}
-      <div className="w-full flex-1 flex flex-col justify-between bg-white p-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 lg:p-10">
+      {/* Columna del formulario (scrollable para teclado móvil) */}
+      <div className="w-full flex-1 flex flex-col justify-between bg-white p-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(2.5rem+env(safe-area-inset-bottom))] sm:p-6 lg:p-10 overflow-y-auto overscroll-contain">
         {/* Top Navigation Bar */}
         <div className="w-full max-w-md mx-auto flex items-center justify-end pt-1 pb-4">
           <a
@@ -219,10 +219,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <Phone className="w-4 h-4" />
                   </div>
                   <input
+                    id="colmapp_client_tel"
+                    name="colmapp_client_tel"
                     type="tel"
+                    autoComplete="tel"
                     inputMode="numeric"
                     maxLength={10}
                     value={clientPhone}
+                    onFocus={(e) => {
+                      setTimeout(() => {
+                        e.target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }, 280);
+                    }}
                     onChange={e => {
                       const digitsOnly = e.target.value.replace(/[^0-9]/g, '').slice(0, 10);
                       setClientPhone(digitsOnly);
@@ -261,9 +269,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <KeyRound className="w-4 h-4" />
                   </div>
                   <input
+                    id="colmapp_client_code"
+                    name="colmapp_client_code"
                     type={showClientPin ? 'text' : 'password'}
+                    autoComplete="one-time-code"
+                    inputMode="numeric"
                     maxLength={4}
                     value={clientPin}
+                    onFocus={(e) => {
+                      setTimeout(() => {
+                        e.target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }, 280);
+                    }}
                     onChange={e => setClientPin(e.target.value.replace(/[^0-9]/g, ''))}
                     placeholder="••••"
                     className="w-full pl-10 pr-10 py-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-center text-xl tracking-widest font-black text-slate-800 placeholder-slate-300 focus:border-blue-600 focus:bg-white focus:outline-hidden transition"

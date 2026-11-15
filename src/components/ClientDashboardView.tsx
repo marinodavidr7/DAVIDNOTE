@@ -15,6 +15,7 @@ import {
   PlusCircle,
   ShoppingBag,
   ArrowDown,
+  ArrowDownLeft,
   QrCode,
   Store,
   MapPin,
@@ -31,8 +32,11 @@ import {
   UserPlus,
   Users,
   Wifi,
-  Camera,
-  ChevronRight
+  ChevronRight,
+  Plus,
+  Star,
+  Copy,
+  Check
 } from 'lucide-react';
 import { store } from '../services/storeService';
 import {
@@ -44,7 +48,8 @@ import {
   generarNumeroCuentaCliente,
   extraerReciboDeMovimiento,
   esFiadoReal,
-  esCompraContado
+  esCompraContado,
+  getMovementTitle
 } from '../types';
 import { formatearFechaCorta, obtenerFechaLocalIso } from '../utils/paymentCycle';
 import {
@@ -59,6 +64,8 @@ import { DateRangePicker, DateRange } from './DateRangePicker';
 import { WhatsAppIcon } from './WhatsAppButton';
 import { ConfirmPinModal } from './ConfirmPinModal';
 import { ClientTerminosModal } from './ClientTerminosModal';
+import { MovimientoRow } from './MovimientoRow';
+import { BoopFaceAvatar, getClientBoopSkin } from './BoopFaceAvatar';
 
 export interface ClientDashboardViewProps {
   currentClient: any;
@@ -100,6 +107,7 @@ export interface ClientDashboardViewProps {
     esCliente: boolean;
   }) => void;
   onOpenQrModal: (cliente: ClienteCalculado) => void;
+  activeReceipt?: Movimiento | null;
   setActiveReceipt: (m: Movimiento) => void;
   showToast: (titulo: string, msj: string, tipo?: 'success' | 'error' | 'info' | 'warning') => void;
   vibrate: (ms?: number) => void;
@@ -134,10 +142,20 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
   onOpenAuthModal,
   onOpenDeleteAuthModal,
   onOpenQrModal,
+  activeReceipt,
   setActiveReceipt,
   showToast,
   vibrate
 }) => {
+  const mainScrollRef = React.useRef<HTMLDivElement | null>(null);
+
+  // Reiniciar scroll al cambiar de pestaña
+  React.useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
+  }, [clientTab]);
+
   const inicialesNombre = (nombre: string) =>
     (nombre || '?').split(' ').filter(Boolean).slice(0, 2).map(n => n[0]?.toUpperCase()).join('');
 
@@ -164,81 +182,17 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
   });
 
   const [isTerminosOpen, setIsTerminosOpen] = useState(false);
-  const [subiendoFoto, setSubiendoFoto] = useState(false);
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [copiadoCuenta, setCopiadoCuenta] = useState(false);
 
-  const handleFotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!file.type.startsWith('image/')) {
-      showToast('Archivo no válido', 'Por favor selecciona una imagen (JPG, PNG, WebP).', 'error');
-      return;
+  const handleCopiarCuenta = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    vibrate(8);
+    const num = currentClient.numeroCuenta || generarNumeroCuentaCliente(currentClient.id);
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(num);
     }
-
-    setSubiendoFoto(true);
-    try {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const src = event.target?.result as string;
-        const img = new Image();
-        img.onload = async () => {
-          try {
-            const canvas = document.createElement('canvas');
-            const maxSize = 400;
-            let { width, height } = img;
-            if (width > height) {
-              if (width > maxSize) {
-                height = Math.round((height * maxSize) / width);
-                width = maxSize;
-              }
-            } else {
-              if (height > maxSize) {
-                width = Math.round((width * maxSize) / height);
-                height = maxSize;
-              }
-            }
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(img, 0, 0, width, height);
-              const compressed = canvas.toDataURL('image/jpeg', 0.85);
-
-              await store.actualizarFotoCliente(currentClient.id, compressed);
-              if (setCurrentClient) {
-                setCurrentClient((prev: any) => ({ ...prev, foto: compressed }));
-              }
-              vibrate(15);
-              showToast('Foto Actualizada', 'Tu foto de perfil se ha guardado correctamente.', 'success');
-            }
-          } catch (compErr) {
-            console.error('Error comprimiendo foto:', compErr);
-            showToast('Error', 'No se pudo procesar la imagen.', 'error');
-          } finally {
-            setSubiendoFoto(false);
-          }
-        };
-        img.onerror = () => {
-          setSubiendoFoto(false);
-          showToast('Error', 'No se pudo cargar la imagen seleccionada.', 'error');
-        };
-        img.src = src;
-      };
-      reader.readAsDataURL(file);
-    } catch (err) {
-      setSubiendoFoto(false);
-      showToast('Error', 'Hubo un fallo al subir la foto.', 'error');
-    }
-  };
-
-  const handleEliminarFoto = async () => {
-    vibrate(10);
-    await store.actualizarFotoCliente(currentClient.id, '');
-    if (setCurrentClient) {
-      setCurrentClient((prev: any) => ({ ...prev, foto: '' }));
-    }
-    showToast('Foto Eliminada', 'Se ha restablecido el avatar por defecto.', 'info');
+    setCopiadoCuenta(true);
+    setTimeout(() => setCopiadoCuenta(false), 1500);
   };
 
   const pedirPinParaAccion = (config: {
@@ -379,19 +333,19 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
   }, [filteredClientMovimientos]);
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row bg-[#f8fafc] h-[100dvh] lg:h-screen w-full max-w-5xl lg:max-w-none mx-auto lg:mx-0 relative overflow-hidden lg:my-0 lg:rounded-none lg:border-0 lg:shadow-none">
-      {/* Sidebar fijo (solo desktop, lg+) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-slate-900 border-r border-slate-800 shrink-0 select-none overflow-y-auto">
-        <div className="p-5 border-b border-slate-800">
+    <div className="flex-1 flex flex-col lg:flex-row bg-[#F5F7FB] text-slate-900 h-[100dvh] lg:h-screen w-full max-w-5xl lg:max-w-none mx-auto lg:mx-0 relative overflow-hidden lg:my-0 lg:rounded-none lg:border-0 lg:shadow-none">
+      {/* Sidebar fijo (solo desktop, lg+) estilo Blanco y Azul */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-white border-r border-slate-200 shrink-0 select-none overflow-y-auto">
+        <div className="p-5 border-b border-slate-100">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
               <Crown className="w-5 h-5 fill-white text-white" />
             </div>
             <div className="min-w-0">
-              <h3 className="font-black text-white text-sm leading-tight truncate">
+              <h3 className="font-black text-slate-900 text-sm leading-tight truncate">
                 {currentClient.nombre.split(' ')[0]}
               </h3>
-              <p className="text-blue-400 text-[10px] font-bold truncate">
+              <p className="text-blue-600 text-[10px] font-bold truncate">
                 {datosColmado.nombre} · {etiquetaCliente}
               </p>
             </div>
@@ -405,7 +359,9 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
               setClientTab('inicio');
             }}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition ${
-              clientTab === 'inicio' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
+              clientTab === 'inicio'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
+                : 'text-slate-600 hover:text-blue-600 hover:bg-blue-50/80'
             }`}
           >
             <Home className="w-4 h-4" />
@@ -419,8 +375,8 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
             }}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition ${
               clientTab === 'movimientos' || clientTab === 'historial'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
+                : 'text-slate-600 hover:text-blue-600 hover:bg-blue-50/80'
             }`}
           >
             <ListOrdered className="w-4 h-4" />
@@ -433,7 +389,9 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
               setClientTab('tarjeta');
             }}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition ${
-              clientTab === 'tarjeta' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
+              clientTab === 'tarjeta'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
+                : 'text-slate-600 hover:text-blue-600 hover:bg-blue-50/80'
             }`}
           >
             <CreditCard className="w-4 h-4" />
@@ -446,7 +404,9 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
               setClientTab('perfil');
             }}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition ${
-              clientTab === 'perfil' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
+              clientTab === 'perfil'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
+                : 'text-slate-600 hover:text-blue-600 hover:bg-blue-50/80'
             }`}
           >
             <User className="w-4 h-4" />
@@ -456,22 +416,22 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
           <button
             type="button"
             onClick={forzarActualizacionYLimpiarCache}
-            className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold text-amber-300 hover:text-white hover:bg-slate-800/80 transition cursor-pointer mt-1"
+            className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold text-slate-600 hover:text-blue-600 hover:bg-blue-50/80 transition cursor-pointer mt-1"
             title="Limpiar caché y forzar actualización"
           >
-            <RefreshCw className="w-4 h-4 text-amber-400" />
+            <RefreshCw className="w-4 h-4 text-blue-600" />
             <span>Limpiar Caché</span>
           </button>
         </nav>
 
-        <div className="p-4 border-t border-slate-800 bg-slate-950/40 flex items-center justify-between">
+        <div className="p-4 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between">
           <div className="min-w-0 pr-2">
-            <div className="text-xs font-bold text-white truncate">{currentClient.nombre}</div>
-            <div className="text-[10px] text-slate-400 truncate">{etiquetaCliente}</div>
+            <div className="text-xs font-bold text-slate-900 truncate">{currentClient.nombre}</div>
+            <div className="text-[10px] text-slate-500 truncate">{etiquetaCliente}</div>
           </div>
           <button
             onClick={onLogout}
-            className="p-2 rounded-xl text-slate-400 hover:text-red-400 hover:bg-slate-800 transition"
+            className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
             title="Cerrar Sesión"
           >
             <LogOut className="w-4 h-4" />
@@ -480,35 +440,31 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
       </aside>
 
       {/* Columna de contenido */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        <header className="bg-white px-4 sm:px-6 pb-3.5 pt-[calc(0.875rem+env(safe-area-inset-top))] lg:pt-3.5 border-b border-slate-100 flex items-center justify-between sticky top-0 z-30 shadow-xs">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#F5F7FB]">
+        {/* Cabecera Sticky (Opción A recomendada): siempre visible, z-50, sin transform ni recortes */}
+        <header className="bg-white px-4 sm:px-6 py-2.5 pt-[calc(0.625rem+env(safe-area-inset-top))] flex items-center justify-between sticky top-0 z-50 border-b border-slate-200/80 shadow-2xs shrink-0 min-h-[64px]">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white shadow-md shadow-blue-500/20 ring-4 ring-blue-50 shrink-0 overflow-hidden">
-              {currentClient.foto ? (
-                <img src={currentClient.foto} alt={currentClient.nombre} className="w-full h-full object-cover" />
-              ) : (
-                <span className="text-sm font-black tracking-wider">{inicialesNombre(currentClient.nombre)}</span>
-              )}
+            {/* Avatar de 38px BoopFace */}
+            <div className="w-[38px] h-[38px] rounded-full overflow-hidden shrink-0 border border-slate-200/80 bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center">
+              <BoopFaceAvatar
+                size={38}
+                skin={getClientBoopSkin(currentClient.nombre || currentClient.id)}
+                interactive={false}
+                title={`Avatar de ${currentClient.nombre}`}
+              />
             </div>
+
             <div className="min-w-0">
-              <h2 className="text-lg sm:text-xl font-black text-slate-900 leading-tight truncate">
-                Hola, {currentClient.nombre.trim().split(/\s+/)[0]} 👋
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A] leading-tight truncate">
+                Hola, {currentClient.nombre}
               </h2>
-              <p className="text-[11px] sm:text-xs font-semibold text-slate-400 truncate">
-                {datosColmado.nombre} · {etiquetaCliente}
+              <p className="text-xs text-[#64748B] font-medium truncate">
+                {datosColmado.nombre || 'Súper Colmado DAVID'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={forzarActualizacionYLimpiarCache}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition active:scale-95 border border-slate-200/80 cursor-pointer"
-              title="Forzar actualización y limpiar caché"
-            >
-              <RefreshCw className="w-4 h-4 text-slate-600" />
-            </button>
             <NotificationBellButton
               rol="cliente"
               clienteId={currentClient.id}
@@ -516,21 +472,16 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                 vibrate();
                 onOpenNotificationModal();
               }}
-              className="bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200"
+              className="w-[34px] h-[34px] rounded-xl bg-[#F1F5F9] hover:bg-slate-200 text-[#475569] flex items-center justify-center transition active:scale-95 cursor-pointer border-0 shadow-2xs [&_svg]:!w-4 [&_svg]:!h-4 [&_svg]:!text-[#475569]"
             />
-            <button
-              onClick={onLogout}
-              className="hidden items-center gap-1 px-3 py-1.5 text-xs font-bold text-red-600 hover:bg-red-50 rounded-xl transition"
-              title="Cerrar sesión"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Salir</span>
-            </button>
           </div>
         </header>
 
-        {/* Contenido scrolleable */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pb-32 lg:pb-6">
+        {/* Contenido scrolleable - Un solo contenedor vertical con fondo uniforme #F5F7FB */}
+        <div
+          ref={mainScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-[#F5F7FB] pb-[calc(3.75rem+env(safe-area-inset-bottom))] lg:pb-12"
+        >
           {/* TAB 1: INICIO */}
           {clientTab === 'inicio' && (
             <div className="p-4 sm:p-5 lg:p-6 space-y-5 animate-in fade-in duration-200">
@@ -608,20 +559,20 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
 
                   {/* Acciones Rápidas */}
                   <div>
-                    <div className="flex items-center justify-between mb-3">
-                      <span className="text-sm font-black text-slate-900">Acciones rápidas</span>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-black text-slate-900 uppercase tracking-wider">Acciones rápidas</span>
                     </div>
-                    <div className="grid grid-cols-4 gap-2.5">
+                    <div className="grid grid-cols-4 gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           vibrate();
                           setClientTab('tarjeta');
                         }}
-                        className="bg-slate-900 text-white rounded-2xl py-3.5 px-2 shadow-lg shadow-slate-900/15 flex flex-col items-center justify-center gap-2 active:scale-95 transition touch-manipulation"
+                        className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl py-2 px-1.5 shadow-sm shadow-blue-500/20 flex flex-col items-center justify-center gap-1 active:scale-95 transition touch-manipulation cursor-pointer"
                       >
-                        <CreditCard className="w-5 h-5" />
-                        <span className="text-[10px] font-bold leading-none">Mi Tarjeta</span>
+                        <CreditCard className="w-4 h-4 shrink-0" />
+                        <span className="text-[10px] font-bold leading-none truncate">Mi Tarjeta</span>
                       </button>
 
                       <button
@@ -630,10 +581,10 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                           vibrate();
                           setClientTab('movimientos');
                         }}
-                        className="bg-white rounded-2xl py-3.5 px-2 border border-slate-200/80 flex flex-col items-center justify-center gap-2 text-slate-700 hover:bg-slate-50 active:scale-95 transition touch-manipulation"
+                        className="bg-white hover:bg-blue-50/50 text-slate-700 hover:text-blue-600 rounded-xl py-2 px-1.5 border border-slate-200/80 flex flex-col items-center justify-center gap-1 active:scale-95 transition touch-manipulation shadow-2xs cursor-pointer"
                       >
-                        <ListOrdered className="w-5 h-5" />
-                        <span className="text-[10px] font-bold leading-none">Historial</span>
+                        <ListOrdered className="w-4 h-4 shrink-0" />
+                        <span className="text-[10px] font-bold leading-none truncate">Historial</span>
                       </button>
 
                       <button
@@ -642,10 +593,10 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                           vibrate();
                           setClientTab('perfil');
                         }}
-                        className="bg-white rounded-2xl py-3.5 px-2 border border-slate-200/80 flex flex-col items-center justify-center gap-2 text-slate-700 hover:bg-slate-50 active:scale-95 transition touch-manipulation"
+                        className="bg-white hover:bg-blue-50/50 text-slate-700 hover:text-blue-600 rounded-xl py-2 px-1.5 border border-slate-200/80 flex flex-col items-center justify-center gap-1 active:scale-95 transition touch-manipulation shadow-2xs cursor-pointer"
                       >
-                        <User className="w-5 h-5" />
-                        <span className="text-[10px] font-bold leading-none">Mi Perfil</span>
+                        <User className="w-4 h-4 shrink-0" />
+                        <span className="text-[10px] font-bold leading-none truncate">Mi Perfil</span>
                       </button>
 
                       <button
@@ -654,10 +605,10 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                           vibrate();
                           onOpenChangePinModal();
                         }}
-                        className="bg-white rounded-2xl py-3.5 px-2 border border-slate-200/80 flex flex-col items-center justify-center gap-2 text-slate-700 hover:bg-slate-50 active:scale-95 transition touch-manipulation"
+                        className="bg-white hover:bg-blue-50/50 text-slate-700 hover:text-blue-600 rounded-xl py-2 px-1.5 border border-slate-200/80 flex flex-col items-center justify-center gap-1 active:scale-95 transition touch-manipulation shadow-2xs cursor-pointer"
                       >
-                        <Key className="w-5 h-5" />
-                        <span className="text-[10px] font-bold leading-none">Cambiar PIN</span>
+                        <Key className="w-4 h-4 shrink-0" />
+                        <span className="text-[10px] font-bold leading-none truncate">Cambiar PIN</span>
                       </button>
                     </div>
                   </div>
@@ -681,7 +632,7 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                       </button>
                     </div>
 
-                    <div className="flex gap-3 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 snap-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    <div className="flex gap-2.5 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 snap-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                       {clientAutorizados.map((a, i) => (
                         <button
                           key={a.id}
@@ -690,26 +641,26 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                             vibrate(8);
                             setClientTab('perfil');
                           }}
-                          className="snap-start shrink-0 w-[76px] flex flex-col items-center gap-1.5 touch-manipulation"
+                          className="snap-start shrink-0 w-[58px] flex flex-col items-center gap-1 touch-manipulation cursor-pointer group"
                         >
                           <div className="relative">
                             <div
-                              className={`w-16 h-16 rounded-full flex items-center justify-center text-sm font-black ${
+                              className={`w-11 h-11 rounded-full flex items-center justify-center text-xs font-black shadow-2xs ${
                                 pastelAvatar[i % pastelAvatar.length]
                               }`}
                             >
                               {inicialesNombre(a.nombre)}
                             </div>
                             <span
-                              className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full border-2 border-white ${
+                              className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
                                 a.bloqueado ? 'bg-red-500' : 'bg-emerald-500'
                               }`}
                             />
                           </div>
-                          <span className="text-[11px] font-bold text-slate-700 truncate w-full text-center">
+                          <span className="text-[10px] font-bold text-slate-700 truncate w-full text-center leading-tight">
                             {a.nombre.split(' ')[0]}
                           </span>
-                          <span className="text-[9px] font-semibold text-slate-400 truncate w-full text-center">
+                          <span className="text-[9px] font-medium text-slate-400 truncate w-full text-center leading-tight">
                             {a.bloqueado ? 'Bloqueado' : a.parentesco}
                           </span>
                         </button>
@@ -721,22 +672,26 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                           vibrate(8);
                           setClientTab('perfil');
                         }}
-                        className="snap-start shrink-0 w-[76px] flex flex-col items-center gap-1.5 touch-manipulation"
+                        className="snap-start shrink-0 w-[58px] flex flex-col items-center gap-1 touch-manipulation cursor-pointer group"
                       >
-                        <div className="w-16 h-16 rounded-full border-2 border-dashed border-slate-300 bg-slate-50 flex items-center justify-center text-slate-400">
-                          <PlusCircle className="w-6 h-6" />
+                        <div className="w-11 h-11 rounded-full border-2 border-dashed border-slate-300 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-400 group-hover:text-blue-600 group-hover:border-blue-300 transition-colors">
+                          <Plus className="w-4 h-4" />
                         </div>
-                        <span className="text-[11px] font-bold text-slate-600 truncate w-full text-center">Agregar</span>
-                        <span className="text-[9px] font-semibold text-slate-400 truncate w-full text-center">Gestionar</span>
+                        <span className="text-[10px] font-bold text-slate-600 truncate w-full text-center leading-tight">
+                          Agregar
+                        </span>
+                        <span className="text-[9px] font-medium text-slate-400 truncate w-full text-center leading-tight">
+                          Nuevo
+                        </span>
                       </button>
                     </div>
                   </div>
 
                   {/* Movimientos */}
-                  <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-xs">
-                    <div className="flex items-center justify-between gap-3 mb-4">
-                      <span className="text-sm font-black text-slate-900">Movimientos</span>
-                      <div className="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl">
+                  <div className="bg-white rounded-[16px] border border-[#E5E9F0] overflow-hidden">
+                    <div className="flex items-center justify-between px-3.5 py-3 border-b border-[#EEF1F6]">
+                      <span className="text-[15px] sm:text-[16px] font-bold text-[#0F172A]">Movimientos</span>
+                      <div className="flex items-center gap-0.5 bg-[#F1F5F9] p-[3px] rounded-[10px]">
                         {(['hoy', 'ayer', 'todos'] as const).map(f => (
                           <button
                             key={f}
@@ -746,8 +701,10 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                               setClientHomeFilter(f);
                             }}
                             aria-pressed={clientHomeFilter === f}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition touch-manipulation ${
-                              clientHomeFilter === f ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-500 hover:text-slate-700'
+                            className={`px-2.5 py-1 rounded-[7px] text-[12px] font-medium transition touch-manipulation cursor-pointer ${
+                              clientHomeFilter === f
+                                ? 'bg-[#0F172A] text-white shadow-xs'
+                                : 'text-[#64748B] hover:text-[#0F172A]'
                             }`}
                           >
                             {f === 'hoy' ? 'Hoy' : f === 'ayer' ? 'Ayer' : 'Todos'}
@@ -756,84 +713,40 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="divide-y divide-slate-100">
+                    <div className="divide-y divide-[#EEF1F6]">
                       {clientHomeMovimientos.length === 0 ? (
-                        <div className="py-8 text-center text-xs text-slate-400">
+                        <div className="py-8 text-center text-xs text-[#64748B]">
                           {clientHomeFilter === 'todos'
                             ? 'Sin movimientos registrados'
                             : `Sin movimientos de ${clientHomeFilter === 'hoy' ? 'hoy' : 'ayer'}`}
                         </div>
                       ) : (
-                        clientHomeMovimientos.slice(0, 5).map(m => {
-                          const esFiado = m.tipo === 'Fiado';
-                          const reciboPos = extraerReciboDeMovimiento(m);
-                          const resumenCompra =
-                            reciboPos.items.length > 0
-                              ? reciboPos.items.map(it => `${it.cantidad}x ${it.nombre}`).join(', ')
-                              : m.observaciones || (esFiado ? m.autorizadoNombre || 'Compra' : 'Abono realizado');
-                          return (
-                            <button
-                              type="button"
-                              key={m.idMov}
-                              onClick={() => {
-                                vibrate(10);
-                                setActiveReceipt(m);
-                              }}
-                              className="w-full text-left py-3 flex items-center justify-between gap-3 hover:bg-blue-50/50 -mx-2 px-2 rounded-xl transition touch-manipulation cursor-pointer"
-                            >
-                              <span className="flex items-center gap-3 min-w-0 flex-1">
-                                <span
-                                  className={`w-11 h-11 rounded-2xl inline-flex items-center justify-center shrink-0 ${
-                                    esFiado ? (m.pagado ? 'bg-blue-50 text-blue-600' : 'bg-red-50 text-red-500') : 'bg-emerald-50 text-emerald-600'
-                                  }`}
-                                >
-                                  {esFiado ? <ShoppingBag className="w-5 h-5" /> : <ArrowDown className="w-5 h-5" />}
-                                </span>
-                                <span className="block min-w-0 flex-1">
-                                  <span className="block font-bold text-xs text-slate-800 truncate">
-                                    {resumenCompra}
-                                  </span>
-                                  <span className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-400 truncate mt-0.5">
-                                    <span>
-                                      {esFiado
-                                        ? `${m.pagado ? `Compra Pagada (${reciboPos.metodoPago || 'Contado'})` : 'Fiado'}${
-                                            m.autorizadoNombre ? ` · ${m.autorizadoNombre}` : ''
-                                          }`
-                                        : 'Abono'}
-                                    </span>
-                                    <span className="text-blue-600 font-bold underline">· 🧾 Ver recibo</span>
-                                  </span>
-                                </span>
-                              </span>
-
-                              <span className="block text-right shrink-0">
-                                <span
-                                  className={`block text-sm font-black ${
-                                    esFiado ? (m.pagado ? 'text-blue-600' : 'text-red-600') : 'text-emerald-600'
-                                  }`}
-                                >
-                                  {esFiado ? '-' : '+'}{ocultarMonto(m.monto)}
-                                </span>
-                                <span className="block text-[10px] font-semibold text-slate-400">
-                                  {formatMovementRelative(m)}
-                                </span>
-                              </span>
-                            </button>
-                          );
-                        })
+                        clientHomeMovimientos.slice(0, 5).map(m => (
+                          <MovimientoRow
+                            key={m.idMov}
+                            movimiento={m}
+                            showClientBalance={showClientBalance}
+                            onOpenReceipt={(mov) => {
+                              vibrate(10);
+                              setActiveReceipt(mov);
+                            }}
+                          />
+                        ))
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        vibrate();
-                        setClientTab('movimientos');
-                      }}
-                      className="mt-2 w-full py-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-slate-600 transition touch-manipulation"
-                    >
-                      Ver todos los movimientos
-                    </button>
+                    <div className="border-t border-[#EEF1F6] py-3 px-4 text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          vibrate(8);
+                          setClientTab('movimientos');
+                        }}
+                        className="text-[14px] font-medium text-[#2563EB] hover:text-blue-700 transition cursor-pointer touch-manipulation inline-block"
+                      >
+                        Ver todos los movimientos
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -844,7 +757,7 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                       vibrate();
                       setClientTab('tarjeta');
                     }}
-                    className="cursor-pointer bg-gradient-to-br from-blue-700 to-indigo-900 rounded-3xl p-5 text-white shadow-lg relative overflow-hidden group hover:scale-[1.02] transition-transform"
+                    className="cursor-pointer bg-gradient-to-br from-blue-700 to-indigo-900 rounded-3xl p-5 text-white shadow-lg relative overflow-hidden group"
                   >
                     <svg
                       className="absolute inset-0 w-full h-full pointer-events-none opacity-40"
@@ -1047,89 +960,43 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                   </div>
                 </div>
 
-                <div className="lg:col-span-8 bg-white rounded-3xl p-5 border border-slate-100 shadow-xs space-y-5">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                    <h3 className="font-black text-slate-800 text-sm">Registro de Operaciones</h3>
-                    <span className="text-xs text-slate-400 font-bold">{filteredClientMovimientos.length} registros</span>
+                <div className="lg:col-span-8 bg-white rounded-[16px] border border-[#E5E9F0] overflow-hidden">
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-[#EEF1F6]">
+                    <h3 className="text-[15px] sm:text-[16px] font-bold text-[#0F172A]">Registro de Operaciones</h3>
+                    <span className="text-[12px] font-medium text-[#64748B]">{filteredClientMovimientos.length} registros</span>
                   </div>
 
                   {clientGroupedMovimientos.length === 0 ? (
-                    <div className="py-12 text-center text-slate-400 text-xs">
+                    <div className="py-12 text-center text-[#64748B] text-xs">
                       No hay movimientos para los filtros o fechas seleccionadas
                     </div>
                   ) : (
-                    clientGroupedMovimientos.map(group => (
-                      <div key={group.label} className="space-y-2">
-                        <div className="text-[11px] font-black text-slate-400 uppercase tracking-wider pb-1 border-b border-slate-100 flex items-center justify-between">
-                          <span>{group.label}</span>
-                          <span className="text-[10px] font-medium text-slate-400">
-                            {group.items.length} {group.items.length === 1 ? 'movimiento' : 'movimientos'}
-                          </span>
-                        </div>
+                    <div className="divide-y divide-[#EEF1F6]">
+                      {clientGroupedMovimientos.map(group => (
+                        <div key={group.label}>
+                          <div className="px-[14px] py-1.5 bg-[#F8FAFC] border-b border-[#EEF1F6] flex items-center justify-between text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                            <span>{group.label}</span>
+                            <span className="text-[10px] font-normal text-[#94A3B8]">
+                              {group.items.length} {group.items.length === 1 ? 'movimiento' : 'movimientos'}
+                            </span>
+                          </div>
 
-                        <div className="divide-y divide-slate-50">
-                          {group.items.map(m => {
-                            const esFiado = m.tipo === 'Fiado';
-                            const reciboPos = extraerReciboDeMovimiento(m);
-                            const resumenCompra =
-                              reciboPos.items.length > 0
-                                ? reciboPos.items.map(it => `${it.cantidad}x ${it.nombre}`).join(', ')
-                                : m.observaciones || (esFiado ? m.autorizadoNombre || 'Compra' : 'Abono realizado');
-                            return (
-                              <div
+                          <div className="divide-y divide-[#EEF1F6]">
+                            {group.items.map(m => (
+                              <MovimientoRow
                                 key={m.idMov}
-                                onClick={() => {
+                                movimiento={m}
+                                showClientBalance={showClientBalance}
+                                onOpenReceipt={(mov) => {
                                   vibrate(10);
-                                  setActiveReceipt(m);
+                                  setActiveReceipt(mov);
                                 }}
-                                className="py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-blue-50/50 -mx-2 px-2 rounded-xl transition"
-                              >
-                                <div className="flex items-center gap-3 min-w-0 flex-1">
-                                  <div
-                                    className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-                                      esFiado ? (m.pagado ? 'bg-blue-50 text-blue-600' : 'bg-red-50 text-red-500') : 'bg-emerald-50 text-emerald-600'
-                                    }`}
-                                  >
-                                    {esFiado ? <ShoppingBag className="w-5 h-5" /> : <ArrowDown className="w-5 h-5" />}
-                                  </div>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="font-bold text-xs text-slate-800 truncate">
-                                      {resumenCompra}
-                                    </div>
-                                    <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5">
-                                      <span>
-                                        {m.hora} ·{' '}
-                                        {esFiado
-                                          ? m.pagado
-                                            ? `Compra Pagada (${reciboPos.metodoPago || 'Contado'})`
-                                          : 'Fiado'
-                                          : 'Abono'}
-                                        {reciboPos.ticketNumero ? ` · #${reciboPos.ticketNumero}` : ''}
-                                      </span>
-                                      <span className="text-blue-600 font-bold underline">🧾 Ver recibo</span>
-                                    </div>
-                                  </div>
-                                </div>
-
-                                <div className="text-right shrink-0">
-                                  <div
-                                    className={`text-sm font-black ${
-                                      esFiado ? (m.pagado ? 'text-blue-600' : 'text-red-600') : 'text-emerald-600'
-                                    }`}
-                                  >
-                                    {esFiado ? '-' : '+'}RD${' '}
-                                    {m.monto.toLocaleString('en-US', {
-                                      minimumFractionDigits: 2,
-                                      maximumFractionDigits: 2
-                                    })}
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })}
+                              />
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      ))}
+                    </div>
                   )}
                 </div>
               </div>
@@ -1229,9 +1096,9 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                             vibrate();
                             onOpenChangePinModal();
                           }}
-                          className="px-3.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl font-bold text-xs flex items-center gap-1.5 border border-blue-200/80 transition active:scale-95 shadow-2xs cursor-pointer touch-manipulation"
+                          className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg font-bold text-[11px] flex items-center gap-1 border border-blue-200/80 transition active:scale-95 shadow-2xs cursor-pointer touch-manipulation"
                         >
-                          <Key className="w-3.5 h-3.5 text-blue-600" />
+                          <Key className="w-3 h-3 text-blue-600" />
                           <span>Cambiar PIN</span>
                         </button>
                       </div>
@@ -1260,182 +1127,128 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                 {/* Columna Izquierda: Perfil, Cuenta, Legal y Contacto */}
                 <div className="lg:col-span-5 space-y-5">
                   
-                  {/* Hero Card de Perfil con Subida de Foto */}
-                  <div className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl rounded-[28px] p-6 text-center border border-black/[0.05] dark:border-white/[0.08] shadow-sm relative overflow-hidden">
-                    {/* Input de archivo oculto para foto */}
-                    <input
-                      type="file"
-                      ref={fileInputRef}
-                      accept="image/*"
-                      onChange={handleFotoChange}
-                      className="hidden"
-                    />
-
-                    {/* Contenedor del Avatar interactivo estilo Apple */}
-                    <div className="relative w-24 h-24 mx-auto mb-3.5 group">
-                      <div
-                        onClick={() => {
-                          vibrate(8);
-                          fileInputRef.current?.click();
-                        }}
-                        title="Toca para cambiar foto de perfil"
-                        className="w-24 h-24 rounded-full ring-4 ring-white dark:ring-slate-800 shadow-xl overflow-hidden bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-700 flex items-center justify-center text-white cursor-pointer active:scale-95 transition-all duration-200"
-                      >
-                        {subiendoFoto ? (
-                          <div className="flex flex-col items-center justify-center gap-1">
-                            <RefreshCw className="w-6 h-6 animate-spin text-white" />
-                            <span className="text-[9px] font-bold">Guardando...</span>
-                          </div>
-                        ) : currentClient.foto ? (
-                          <img
-                            src={currentClient.foto}
-                            alt={currentClient.nombre}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  {/* TARJETA ÚNICA DE PERFIL (Blanco y Azul) */}
+                  <div className="bg-white rounded-[16px] p-[14px] border border-[#E5E9F0] shadow-xs space-y-3">
+                    {/* Fila superior: foto a la izquierda y datos a la derecha */}
+                    <div className="flex items-center gap-[14px]">
+                      {/* Avatar BoopFace interactivo 80x80px */}
+                      <div className="shrink-0 w-20 h-20">
+                        <div
+                          className="w-20 h-20 rounded-full border-[3px] border-[#EAF1FF] overflow-hidden flex items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100 shadow-sm"
+                          title="¡Toca o jala tu avatar BoopFace!"
+                        >
+                          <BoopFaceAvatar
+                            size={78}
+                            skin={getClientBoopSkin(currentClient.nombre || currentClient.id)}
+                            interactive={true}
+                            autoReactOnClick={true}
+                            title="¡Toca o jala tu avatar BoopFace!"
                           />
-                        ) : (
-                          <span className="text-2xl font-black tracking-wider">
-                            {inicialesNombre(currentClient.nombre)}
+                        </div>
+                      </div>
+
+                      {/* Nombre completo y etiqueta Cliente VIP */}
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-[16px] font-medium text-[#0F172A] leading-snug line-clamp-2">
+                          {currentClient.nombre}
+                        </h3>
+                        <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#FEF3C7] text-[#92400E]">
+                            <Star className="w-3 h-3 fill-[#92400E] text-[#92400E]" />
+                            <span>{etiquetaCliente || 'Cliente VIP'}</span>
                           </span>
-                        )}
-                      </div>
 
-                      {/* Botón flotante para editar foto con cámara */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          vibrate(8);
-                          fileInputRef.current?.click();
-                        }}
-                        className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-lg active:scale-90 transition cursor-pointer border-2 border-white dark:border-slate-900"
-                        title="Cambiar foto de perfil"
-                        aria-label="Cambiar foto de perfil"
-                      >
-                        <Camera className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <h3 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
-                      {currentClient.nombre}
-                    </h3>
-
-                    <div className="inline-flex items-center gap-1.5 px-3 py-0.5 mt-1.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 text-xs font-semibold text-slate-600 dark:text-slate-300 font-mono">
-                      <CreditCard className="w-3.5 h-3.5 text-blue-600" />
-                      {currentClient.numeroCuenta || generarNumeroCuentaCliente(currentClient.id)}
-                    </div>
-
-                    <p className="text-[11px] font-medium text-slate-400 mt-1">
-                      {etiquetaCliente} · {datosColmado.nombre}
-                    </p>
-
-                    <div className="mt-3 flex items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          vibrate(8);
-                          fileInputRef.current?.click();
-                        }}
-                        className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 active:scale-95 transition cursor-pointer"
-                      >
-                        {currentClient.foto ? 'Cambiar foto' : 'Subir foto de perfil'}
-                      </button>
-
-                      {currentClient.foto && (
-                        <>
-                          <span className="text-slate-300 dark:text-slate-700">·</span>
-                          <button
-                            type="button"
-                            onClick={handleEliminarFoto}
-                            className="text-[11px] font-semibold text-rose-500 hover:text-rose-600 active:scale-95 transition cursor-pointer"
-                          >
-                            Eliminar
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Grupo 1: INFORMACIÓN DE LA CUENTA (Apple Inset Grouped) */}
-                  <div className="space-y-1.5">
-                    <div className="px-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                      Información de la Cuenta
-                    </div>
-                    <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl rounded-[24px] border border-black/[0.05] dark:border-white/[0.08] shadow-xs divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden text-xs">
-                      
-                      <div className="p-3.5 flex justify-between items-center">
-                        <span className="text-slate-600 dark:text-slate-300 font-medium flex items-center gap-2.5">
-                          <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                            <User className="w-4 h-4" />
-                          </div>
-                          Titular
-                        </span>
-                        <span className="font-semibold text-slate-900 dark:text-white">{currentClient.nombre}</span>
-                      </div>
-
-                      <div className="p-3.5 flex justify-between items-center">
-                        <span className="text-slate-600 dark:text-slate-300 font-medium flex items-center gap-2.5">
-                          <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                            <Phone className="w-4 h-4" />
-                          </div>
-                          Teléfono
-                        </span>
-                        <span className="font-mono font-semibold text-slate-900 dark:text-white">{currentClient.telefono}</span>
-                      </div>
-
-                      <div className="p-3.5 flex justify-between items-center">
-                        <span className="text-slate-600 dark:text-slate-300 font-medium flex items-center gap-2.5">
-                          <div className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-                            <CreditCard className="w-4 h-4" />
-                          </div>
-                          Número de Cuenta
-                        </span>
-                        <span className="font-mono font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-200/80 text-xs">
-                          {currentClient.numeroCuenta || generarNumeroCuentaCliente(currentClient.id)}
-                        </span>
-                      </div>
-
-                      <div className="p-3.5 flex justify-between items-center flex-wrap gap-2">
-                        <span className="text-slate-600 dark:text-slate-300 font-medium flex items-center gap-2.5">
-                          <div className="w-7 h-7 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                            <Lock className="w-4 h-4" />
-                          </div>
-                          PIN de Seguridad
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-slate-900 dark:text-white text-sm">
-                            {showClientPin ? currentClient.pin : '••••'}
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                            <span>🤖 Avatar BoopFace</span>
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setShowClientPin(!showClientPin)}
-                            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95"
-                            title={showClientPin ? 'Ocultar PIN' : 'Mostrar PIN'}
-                          >
-                            {showClientPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              vibrate();
-                              onOpenChangePinModal();
-                            }}
-                            className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl font-bold text-xs flex items-center gap-1 border border-blue-200/70 transition active:scale-95 shadow-2xs"
-                          >
-                            <Key className="w-3.5 h-3.5 text-blue-600" />
-                            <span>Cambiar PIN</span>
-                          </button>
                         </div>
                       </div>
                     </div>
+
+                    {/* Franja del número de cuenta */}
+                    <div className="w-full bg-[#EAF1FF] rounded-[10px] p-[8px_10px] flex items-center justify-between">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <CreditCard className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                        <span className="font-mono text-[13px] font-medium text-[#1D4ED8] truncate">
+                          {currentClient.numeroCuenta || generarNumeroCuentaCliente(currentClient.id)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCopiarCuenta}
+                        className="flex items-center gap-1 text-[11px] font-medium text-[#1D4ED8] hover:text-blue-800 transition active:scale-95 shrink-0 ml-2 cursor-pointer p-0.5 rounded"
+                        title="Copiar número de cuenta"
+                        aria-label="Copiar número de cuenta"
+                      >
+                        {copiadoCuenta ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span className="text-emerald-700 font-bold">Copiado</span>
+                          </>
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Separador */}
+                    <div className="border-t border-[#EEF1F6]" />
+
+                    {/* Fila Teléfono */}
+                    <div className="flex items-center justify-between text-xs py-0.5">
+                      <div className="flex items-center gap-2 text-[#64748B]">
+                        <div className="w-6 h-6 rounded-md bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                          <Phone className="w-3.5 h-3.5" />
+                        </div>
+                        <span className="text-[13px]">Teléfono</span>
+                      </div>
+                      <span className="font-mono text-[13px] font-medium text-[#0F172A]">
+                        {currentClient.telefono}
+                      </span>
+                    </div>
+
+                    {/* Fila PIN */}
+                    <div className="flex items-center justify-between text-xs py-0.5 gap-2 whitespace-nowrap">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-6 h-6 rounded-md bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                          <Lock className="w-3.5 h-3.5" />
+                        </div>
+                        <span className="text-[13px] text-[#64748B] shrink-0">PIN</span>
+                        <span className="font-mono font-medium text-[#0F172A] text-sm shrink-0">
+                          {showClientPin ? currentClient.pin : '••••'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowClientPin(!showClientPin)}
+                          className="text-slate-400 hover:text-slate-600 p-1 rounded-md hover:bg-slate-100 transition active:scale-95 cursor-pointer shrink-0"
+                          title={showClientPin ? 'Ocultar PIN' : 'Mostrar PIN'}
+                          aria-label={showClientPin ? 'Ocultar PIN' : 'Mostrar PIN'}
+                        >
+                          {showClientPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          vibrate();
+                          onOpenChangePinModal();
+                        }}
+                        className="h-[32px] px-2.5 bg-[#EAF1FF] hover:bg-blue-100 text-[#1D4ED8] rounded-[8px] font-medium text-xs flex items-center gap-1 transition active:scale-95 shrink-0 cursor-pointer"
+                        aria-label="Cambiar PIN de seguridad"
+                      >
+                        <Key className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                        <span>Cambiar PIN</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Grupo 2: LEGAL Y PRIVACIDAD (Apple Inset Grouped) */}
+                  {/* LEGAL Y PRIVACIDAD */}
                   <div className="space-y-1.5">
-                    <div className="px-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    <div className="px-1 text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
                       Legal y Privacidad
                     </div>
-                    <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl rounded-[24px] border border-black/[0.05] dark:border-white/[0.08] shadow-xs divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden text-xs">
-                      
+                    <div className="bg-white rounded-[16px] border border-[#E5E9F0] shadow-xs divide-y divide-[#EEF1F6] overflow-hidden text-xs">
                       {/* Fila Términos y Condiciones */}
                       <button
                         type="button"
@@ -1443,87 +1256,87 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                           vibrate(8);
                           setIsTerminosOpen(true);
                         }}
-                        className="w-full p-3.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 transition touch-manipulation cursor-pointer group"
+                        className="w-full p-[10px_12px] flex items-center justify-between text-left hover:bg-slate-50 active:bg-slate-100 transition touch-manipulation cursor-pointer group"
                       >
                         <div className="flex items-center gap-3 min-w-0 pr-2">
-                          <div className="w-8 h-8 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+                          <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
                             <ShieldCheck className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white leading-tight">
-                              Términos y Condiciones de Colmapp
+                            <div className="text-[13px] font-medium text-[#0F172A] leading-tight truncate">
+                              Términos y condiciones
                             </div>
-                            <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                              Licencia de uso, privacidad y derechos de la plataforma
+                            <div className="text-[12px] text-[#64748B] truncate mt-0.5 leading-snug">
+                              Licencia, privacidad y derechos
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1 text-slate-400 group-hover:text-blue-600 shrink-0">
-                          <span className="text-[11px] font-semibold hidden sm:inline">Consultar</span>
-                          <ChevronRight className="w-4 h-4" />
-                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-blue-600 shrink-0" />
                       </button>
 
-                      {/* Fila Seguridad y Cifrado */}
-                      <div className="p-3.5 flex items-center justify-between">
+                      {/* Fila Cifrado y Seguridad Local */}
+                      <div className="p-[10px_12px] flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0 pr-2">
-                          <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
                             <Lock className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white leading-tight">
-                              Cifrado y Seguridad Local
+                            <div className="text-[13px] font-medium text-[#0F172A] leading-tight truncate">
+                              Cifrado y seguridad local
                             </div>
-                            <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                              Protección biométrica y persistencia con PIN
+                            <div className="text-[12px] text-[#64748B] truncate mt-0.5 leading-snug">
+                              Protección con PIN
                             </div>
                           </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold">
+                        <span
+                          style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                          className="px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#166534] text-[11px] font-bold whitespace-nowrap shrink-0"
+                        >
                           Activo
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Grupo 3: DATOS DEL COLMADO (Apple Dark Material Card) */}
-                  <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-950 text-white rounded-[28px] p-5 shadow-lg border border-white/10 relative overflow-hidden">
+                  {/* Grupo 3: DATOS DEL COLMADO (Blanco con Azul) */}
+                  <div className="bg-white rounded-3xl p-5 border border-blue-200/80 shadow-xs text-slate-900 relative overflow-hidden">
                     <div className="flex items-center gap-3 mb-3">
-                      <div className="w-10 h-10 rounded-2xl bg-white/15 backdrop-blur-md flex items-center justify-center border border-white/10">
-                        <Store className="w-5 h-5 text-amber-300" />
+                      <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 border border-blue-100 flex items-center justify-center shrink-0">
+                        <Store className="w-5 h-5 text-blue-600" />
                       </div>
-                      <div>
-                        <h4 className="font-extrabold text-sm text-white tracking-tight">{datosColmado.nombre}</h4>
-                        <p className="text-[11px] text-blue-200">{datosColmado.slogan}</p>
+                      <div className="min-w-0">
+                        <h4 className="font-extrabold text-sm text-slate-900 tracking-tight truncate">{datosColmado.nombre}</h4>
+                        <p className="text-[11px] text-blue-600 font-semibold truncate">{datosColmado.slogan}</p>
                       </div>
                     </div>
 
-                    <div className="space-y-2 text-xs text-blue-100/90 pt-2 border-t border-white/10">
-                      <div className="flex items-start gap-2">
-                        <MapPin className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                        <span>{datosColmado.direccion}</span>
+                    <div className="space-y-2.5 text-xs text-slate-700 pt-2.5 border-t border-slate-100">
+                      <div className="flex items-start gap-2.5">
+                        <MapPin className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                        <span className="leading-snug">{datosColmado.direccion}</span>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <Clock className="w-4 h-4 text-cyan-400 shrink-0" />
-                        <span>
+                      <div className="flex items-start gap-2.5">
+                        <Clock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                        <span className="leading-snug">
                           {datosColmado.horario} ({datosColmado.diasAtencion})
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <Phone className="w-4 h-4 text-amber-400 shrink-0" />
-                        <span>Tel: {datosColmado.telefono}</span>
+                      <div className="flex items-start gap-2.5">
+                        <Phone className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                        <span className="leading-snug">Tel: {datosColmado.telefono}</span>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-white/10">
+                    <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-slate-100">
                       <a
                         href={`tel:${datosColmado.telefono.replace(/[^0-9]/g, '')}`}
-                        className="py-2.5 px-3 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition text-center"
+                        className="py-2.5 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 active:scale-95 text-xs font-bold text-blue-700 flex items-center justify-center gap-1.5 transition text-center border border-blue-200"
                       >
-                        <Phone className="w-3.5 h-3.5 text-amber-300" />
-                        Llamar
+                        <Phone className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Llamar</span>
                       </a>
 
                       <a
@@ -1539,39 +1352,18 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                       </a>
                     </div>
                   </div>
-
-                  {/* Grupo 4: SISTEMA Y CIERRE */}
-                  <div className="space-y-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={forzarActualizacionYLimpiarCache}
-                      className="w-full py-3 px-4 bg-amber-500/10 hover:bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold rounded-2xl text-xs flex items-center justify-center gap-2 border border-amber-500/20 transition active:scale-[0.98] cursor-pointer"
-                    >
-                      <RefreshCw className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                      <span>Forzar Actualización / Limpiar Caché</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={onLogout}
-                      className="w-full py-3.5 bg-rose-500/10 hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 font-bold rounded-2xl text-xs flex items-center justify-center gap-2 border border-rose-500/20 transition active:scale-[0.98] cursor-pointer"
-                    >
-                      <LogOut className="w-4 h-4" />
-                      <span>Cerrar sesión</span>
-                    </button>
-                  </div>
                 </div>
 
-                {/* Columna Derecha: PERSONAL AUTORIZADO (Apple Inset Grouped) */}
-                <div className="lg:col-span-7 bg-white/90 dark:bg-slate-900/90 backdrop-blur-2xl rounded-[28px] p-5 sm:p-6 border border-black/[0.05] dark:border-white/[0.08] shadow-xs space-y-4">
-                  <div className="flex justify-between items-center">
-                    <div>
-                      <div className="text-xs font-black text-slate-800 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                        <Users className="w-4 h-4 text-purple-600" />
-                        PERSONAL AUTORIZADO
-                      </div>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Personas autorizadas para retirar fiado a tu nombre.
+                {/* Columna Derecha: PERSONAL AUTORIZADO (Blanco y Azul) */}
+                <div className="lg:col-span-7 bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <h4 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap">
+                        <Users className="w-4 h-4 text-blue-600 shrink-0" />
+                        <span>Personal Autorizado</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                        Personas autorizadas para fiar a tu nombre.
                       </p>
                     </div>
                     <button
@@ -1593,21 +1385,23 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                           }
                         });
                       }}
-                      className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white py-2 px-4 rounded-xl font-bold transition shadow-md hover:shadow-lg shadow-blue-500/25 flex items-center gap-1.5 shrink-0 cursor-pointer touch-manipulation text-xs"
+                      className="py-1.5 px-3 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white rounded-xl font-bold text-xs flex items-center gap-1 shrink-0 whitespace-nowrap shadow-sm cursor-pointer"
+                      aria-label="Agregar persona autorizada"
+                      title="Agregar persona autorizada"
                     >
-                      <UserPlus className="w-4 h-4 text-white" />
-                      <span>Agregar +</span>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Agregar</span>
                     </button>
                   </div>
 
                   <div className="divide-y divide-slate-100">
                     {clientAutorizados.length === 0 ? (
-                      <div className="py-8 text-center bg-slate-50/80 rounded-2xl border border-dashed border-slate-200 p-6 flex flex-col items-center justify-center">
-                        <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center mb-2.5 shadow-2xs">
+                      <div className="py-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 p-6 flex flex-col items-center justify-center">
+                        <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mb-2.5 shadow-2xs border border-blue-100">
                           <Users className="w-6 h-6" />
                         </div>
-                        <p className="text-xs font-bold text-slate-700">Sin personas autorizadas</p>
-                        <p className="text-[11px] text-slate-400 max-w-xs mt-0.5 mb-3">
+                        <p className="text-xs font-bold text-slate-800">Sin personas autorizadas</p>
+                        <p className="text-[11px] text-slate-500 max-w-xs mt-0.5 mb-3">
                           Agrega a familiares o allegados con permiso para retirar fiados a tu nombre.
                         </p>
                         <button
@@ -1629,43 +1423,49 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                               }
                             });
                           }}
-                          className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white py-2 px-4 rounded-xl font-bold transition shadow-md hover:shadow-lg shadow-blue-500/25 flex items-center gap-1.5 cursor-pointer touch-manipulation text-xs"
+                          className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white py-1.5 px-3.5 rounded-xl font-bold transition shadow-sm flex items-center gap-1 cursor-pointer touch-manipulation text-xs"
+                          aria-label="Agregar autorizado"
+                          title="Agregar autorizado"
                         >
-                          <UserPlus className="w-4 h-4 text-white" />
-                          <span>Agregar +</span>
+                          <Plus className="w-3.5 h-3.5 text-white" />
+                          <span>Agregar</span>
                         </button>
                       </div>
                     ) : (
                       clientAutorizados.map(a => {
                         const esTitular = a.parentesco.toLowerCase() === 'titular';
                         return (
-                          <div key={a.id} className="py-3.5 flex items-center justify-between">
-                            <div className="min-w-0 pr-3">
+                          <div key={a.id} className="py-3.5 flex items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-bold text-sm text-slate-900 truncate">{a.nombre}</span>
                                 {a.bloqueado ? (
-                                  <span className="text-[9px] bg-red-100 text-red-700 font-extrabold px-2 py-0.5 rounded-md">
+                                  <span className="text-[10px] bg-rose-50 text-rose-700 font-bold px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 border border-rose-200">
                                     Bloqueado
                                   </span>
                                 ) : (
-                                  <span className="text-[9px] bg-emerald-100 text-emerald-700 font-bold px-2 py-0.5 rounded-md">
+                                  <span
+                                    style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                                    className="text-[10px] bg-emerald-50 text-emerald-700 font-bold px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 border border-emerald-200"
+                                  >
                                     Activo
                                   </span>
                                 )}
                               </div>
-                              <div className="text-xs text-slate-400 flex items-center gap-2 mt-0.5">
-                                <span className="font-medium text-slate-600">{a.parentesco}</span>
+                              <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                                <span className="font-semibold text-slate-700">{a.parentesco}</span>
                                 {a.telefono && <span>· Tel: {a.telefono}</span>}
                               </div>
                             </div>
 
                             {esTitular ? (
-                              <span className="text-[10px] bg-blue-100 text-blue-700 px-2.5 py-1 rounded-full font-black tracking-wide shrink-0">
+                              <span className="text-[10px] bg-blue-50 text-blue-700 px-2.5 py-1 rounded-full font-black tracking-wide whitespace-nowrap shrink-0 border border-blue-200">
                                 TITULAR
                               </span>
                             ) : (
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex items-center gap-2 shrink-0">
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     vibrate(10);
                                     const nuevoEstado = !a.bloqueado;
@@ -1686,18 +1486,20 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                                       }
                                     });
                                   }}
-                                  title={a.bloqueado ? 'Desbloquear autorizado' : 'Bloquear autorizado'}
-                                  className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 transition ${
+                                  aria-label={a.bloqueado ? `Desbloquear a ${a.nombre}` : `Bloquear a ${a.nombre}`}
+                                  title={a.bloqueado ? `Desbloquear a ${a.nombre}` : `Bloquear a ${a.nombre}`}
+                                  className={`p-2 rounded-xl text-xs font-bold flex items-center gap-1 transition cursor-pointer active:scale-95 border ${
                                     a.bloqueado
-                                      ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
-                                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                                      : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
                                   }`}
                                 >
-                                  {a.bloqueado ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                                  <span className="hidden lg:inline">{a.bloqueado ? 'Desbloquear' : 'Bloquear'}</span>
+                                  {a.bloqueado ? <Unlock className="w-3.5 h-3.5 text-amber-700" /> : <Lock className="w-3.5 h-3.5 text-slate-600" />}
+                                  <span className="hidden sm:inline text-[11px]">{a.bloqueado ? 'Desbloquear' : 'Bloquear'}</span>
                                 </button>
 
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     vibrate();
                                     pedirPinParaAccion({
@@ -1715,19 +1517,24 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                                       }
                                     });
                                   }}
-                                  title="Editar"
-                                  className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-100 flex items-center justify-center transition"
+                                  aria-label={`Editar a ${a.nombre}`}
+                                  title={`Editar a ${a.nombre}`}
+                                  className="p-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 flex items-center justify-center transition cursor-pointer active:scale-95"
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
                                 </button>
 
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     vibrate();
+                                    if (!window.confirm(`¿Seguro que deseas eliminar a "${a.nombre}" (${a.parentesco}) de tu personal autorizado?`)) {
+                                      return;
+                                    }
                                     pedirPinParaAccion({
                                       titulo: 'Eliminar Autorizado',
-                                      subtitulo: `Ingresa tu PIN de 4 dígitos para remover el permiso de fiar a ${a.nombre}.`,
-                                      accionTexto: 'Continuar',
+                                      subtitulo: `Ingresa tu PIN de 4 dígitos para remover el permiso a ${a.nombre}.`,
+                                      accionTexto: 'Eliminar',
                                       onConfirm: () => {
                                         onOpenDeleteAuthModal({
                                           autorizado: a,
@@ -1737,8 +1544,9 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                                       }
                                     });
                                   }}
-                                  title="Eliminar"
-                                  className="w-8 h-8 rounded-xl bg-red-50 text-red-600 hover:bg-red-100 flex items-center justify-center transition"
+                                  aria-label={`Eliminar a ${a.nombre}`}
+                                  title={`Eliminar a ${a.nombre}`}
+                                  className="p-2 ml-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 flex items-center justify-center transition cursor-pointer active:scale-95"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1751,24 +1559,48 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Botones de Cerrar sesión y Forzar actualización abajo del todo */}
+              <div className="pt-2 max-w-sm sm:max-w-md mx-auto space-y-2">
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="w-full py-3 bg-[#FEE2E2] hover:bg-rose-100 active:scale-[0.98] text-[#B91C1C] font-bold rounded-2xl text-xs sm:text-sm flex items-center justify-center gap-2 border border-rose-200/60 transition cursor-pointer shadow-2xs"
+                >
+                  <LogOut className="w-4 h-4 text-[#B91C1C]" />
+                  <span>Cerrar sesión</span>
+                </button>
+
+                <div className="text-center pt-0.5">
+                  <button
+                    type="button"
+                    onClick={forzarActualizacionYLimpiarCache}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 hover:text-blue-600 transition cursor-pointer hover:underline py-1"
+                    title="Forzar actualización y limpiar caché local"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Forzar actualización / Limpiar caché</span>
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Bottom Nav Client (móvil) */}
-        <nav className="lg:hidden fixed bottom-3 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] max-w-md bg-white/95 backdrop-blur-md border border-slate-200/80 rounded-2xl px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex items-center justify-around z-30 shadow-xl shadow-slate-900/10">
+        {/* Bottom Nav Client (móvil: fija a toda la anchura, fondo blanco limpio #FFFFFF, altura compacta) */}
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 w-full bg-[#FFFFFF] border-t border-[#E5E9F0] px-3 pt-1 pb-[calc(0.25rem+env(safe-area-inset-bottom))] flex items-center justify-around z-40 shadow-sm">
           <button
             type="button"
             onClick={() => {
               vibrate();
               setClientTab('inicio');
             }}
-            className={`flex-1 flex flex-col items-center py-1 font-bold text-[10px] transition touch-manipulation cursor-pointer ${
-              clientTab === 'inicio' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
+            className={`flex-1 flex flex-col items-center py-0.5 text-[10px] font-bold transition touch-manipulation cursor-pointer ${
+              clientTab === 'inicio' ? 'text-[#2563EB]' : 'text-[#94A3B8] hover:text-[#64748B]'
             }`}
           >
-            <Home className={`w-5 h-5 mb-0.5 ${clientTab === 'inicio' ? 'text-blue-600' : ''}`} />
-            <span>Inicio</span>
+            <Home className={`w-[18px] h-[18px] mb-0.5 ${clientTab === 'inicio' ? 'text-[#2563EB]' : 'text-[#94A3B8]'}`} />
+            <span className="leading-tight">Inicio</span>
           </button>
 
           <button
@@ -1777,12 +1609,12 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
               vibrate();
               setClientTab('tarjeta');
             }}
-            className={`flex-1 flex flex-col items-center py-1 font-bold text-[10px] transition touch-manipulation cursor-pointer ${
-              clientTab === 'tarjeta' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
+            className={`flex-1 flex flex-col items-center py-0.5 text-[10px] font-bold transition touch-manipulation cursor-pointer ${
+              clientTab === 'tarjeta' ? 'text-[#2563EB]' : 'text-[#94A3B8] hover:text-[#64748B]'
             }`}
           >
-            <CreditCard className={`w-5 h-5 mb-0.5 ${clientTab === 'tarjeta' ? 'text-blue-600' : ''}`} />
-            <span>Card</span>
+            <CreditCard className={`w-[18px] h-[18px] mb-0.5 ${clientTab === 'tarjeta' ? 'text-[#2563EB]' : 'text-[#94A3B8]'}`} />
+            <span className="leading-tight">Card</span>
           </button>
 
           <button
@@ -1791,16 +1623,18 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
               vibrate();
               setClientTab('movimientos');
             }}
-            className={`flex-1 flex flex-col items-center py-1 font-bold text-[10px] transition touch-manipulation cursor-pointer ${
-              clientTab === 'movimientos' || clientTab === 'historial' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
+            className={`flex-1 flex flex-col items-center py-0.5 text-[10px] font-bold transition touch-manipulation cursor-pointer ${
+              clientTab === 'movimientos' || clientTab === 'historial'
+                ? 'text-[#2563EB]'
+                : 'text-[#94A3B8] hover:text-[#64748B]'
             }`}
           >
             <ListOrdered
-              className={`w-5 h-5 mb-0.5 ${
-                clientTab === 'movimientos' || clientTab === 'historial' ? 'text-blue-600' : ''
+              className={`w-[18px] h-[18px] mb-0.5 ${
+                clientTab === 'movimientos' || clientTab === 'historial' ? 'text-[#2563EB]' : 'text-[#94A3B8]'
               }`}
             />
-            <span className="truncate">Historial</span>
+            <span className="leading-tight truncate">Historial</span>
           </button>
 
           <button
@@ -1809,12 +1643,12 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
               vibrate();
               setClientTab('perfil');
             }}
-            className={`flex-1 flex flex-col items-center py-1 font-bold text-[10px] transition touch-manipulation cursor-pointer ${
-              clientTab === 'perfil' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
+            className={`flex-1 flex flex-col items-center py-0.5 text-[10px] font-bold transition touch-manipulation cursor-pointer ${
+              clientTab === 'perfil' ? 'text-[#2563EB]' : 'text-[#94A3B8] hover:text-[#64748B]'
             }`}
           >
-            <User className={`w-5 h-5 mb-0.5 ${clientTab === 'perfil' ? 'text-blue-600' : ''}`} />
-            <span>Perfil</span>
+            <User className={`w-[18px] h-[18px] mb-0.5 ${clientTab === 'perfil' ? 'text-[#2563EB]' : 'text-[#94A3B8]'}`} />
+            <span className="leading-tight">Perfil</span>
           </button>
         </nav>
       </div>

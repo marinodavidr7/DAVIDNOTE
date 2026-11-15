@@ -298,6 +298,38 @@ export function esFiadoReal(mov: Movimiento): boolean {
   return mov.tipo === 'Fiado' && !esCompraContado(mov);
 }
 
+/**
+ * Centraliza el título principal de cada movimiento para las listas de transacciones.
+ * - Fiado (crédito): "Compra a crédito"
+ * - Compra de contado: "Compra al contado"
+ * - Abono: "Abono en efectivo" (o "Abono en transferencia", según método)
+ *
+ * El detalle de los productos no se expone en la lista general para mantener una UI limpia;
+ * se consulta dentro del recibo al pulsar "Ver recibo".
+ */
+export function getMovementTitle(mov: Movimiento): string {
+  if (mov.tipo === 'Fiado') {
+    if (esCompraContado(mov)) {
+      return 'Compra al contado';
+    }
+    return 'Compra a crédito';
+  }
+
+  if (mov.tipo === 'Abono') {
+    const obs = (mov.observaciones || '').trim();
+    if (obs && /^abono\s+en\s+/i.test(obs)) {
+      return obs;
+    }
+    const metodo = (mov.metodoPago || '').trim();
+    if (metodo && metodo.toLowerCase() !== 'crédito') {
+      return `Abono en ${metodo.toLowerCase()}`;
+    }
+    return 'Abono en efectivo';
+  }
+
+  return (mov as any).titulo || (mov.tipo === 'Fiado' ? 'Compra a crédito' : 'Abono en efectivo');
+}
+
 export type RolUsuario = 'Desarrollador' | 'Admin' | 'Supervisor' | 'Cajero';
 
 export interface PermisosRol {

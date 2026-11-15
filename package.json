@@ -29,6 +29,7 @@
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "boopface": "^0.8.0",
     "firebase": "^13.0.0",
     "html5-qrcode": "^2.3.8",
     "jspdf": "^4.2.1",

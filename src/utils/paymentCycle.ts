@@ -137,6 +137,12 @@ export function calcularEstadoPago(saldo: number, ultimoAbono: Date | null, dias
   const inicioEsperado = new Date(ultimoEsperado);
   inicioEsperado.setHours(0, 0, 0, 0);
   if (ultimoAbono >= inicioEsperado) return 'al_dia';
+
+  // Si el cliente abonó en el transcurso de la semana (últimos 7 días o desde el lunes),
+  // se considera al día en su ciclo de pago
+  const limiteSemana = obtenerLimiteSemanaAbonos(hoy);
+  if (ultimoAbono >= limiteSemana) return 'al_dia';
+
   return 'pendiente';
 }
 
@@ -175,6 +181,92 @@ export function esDiaDePagoHoy(diasPago?: string, hoy: Date = new Date()): boole
   const dias = parseDiasPago(diasPago);
   const { dia } = obtenerComponentesFechaRD(hoy);
   return dias.includes(dia);
+}
+
+/**
+ * Verifica si un cliente ha realizado al menos un abono en el día de hoy (fecha local RD).
+ * Permite excluir clientes que ya abonaron (incluso de forma parcial) de los cobros del día de hoy.
+ */
+export function clienteAbonoHoy(
+  cliente: { id: number; ultimoAbono?: string | null },
+  historial?: Movimiento[],
+  hoy: Date = new Date()
+): boolean {
+  const hoyIso = obtenerFechaLocalIso(hoy);
+
+  if (cliente.ultimoAbono) {
+    const fAbono = obtenerFechaLocalIso(cliente.ultimoAbono);
+    if (fAbono === hoyIso) return true;
+  }
+
+  if (historial && historial.length > 0) {
+    const idNum = Number(cliente.id);
+    return historial.some(m => {
+      if (Number(m.idCliente) !== idNum) return false;
+      if (m.tipo !== 'Abono') return false;
+      if (!m.monto || Number(m.monto) <= 0) return false;
+      const fMovIso = obtenerFechaLocalIso(m.fechaHora || m.fechaTexto);
+      return fMovIso === hoyIso;
+    });
+  }
+
+  return false;
+}
+
+/**
+ * Retorna la fecha límite para abonos de la semana actual en hora local RD.
+ * Abarca el lunes de la semana en curso (00:00:00) y los últimos 7 días.
+ */
+export function obtenerLimiteSemanaAbonos(hoy: Date = new Date()): Date {
+  const { anio, mes, dia } = obtenerComponentesFechaRD(hoy);
+  const fechaHoy = new Date(anio, mes, dia, 0, 0, 0);
+
+  // Inicio de la semana calendario (Lunes a las 00:00:00)
+  const diaSemana = fechaHoy.getDay(); // 0 = Domingo, 1 = Lunes, ..., 6 = Sábado
+  const diasDesdeLunes = diaSemana === 0 ? 6 : diaSemana - 1;
+  const inicioSemanaCalendario = new Date(fechaHoy);
+  inicioSemanaCalendario.setDate(fechaHoy.getDate() - diasDesdeLunes);
+  inicioSemanaCalendario.setHours(0, 0, 0, 0);
+
+  // Ventana de 7 días atrás a las 00:00:00
+  const ventanaSieteDias = new Date(fechaHoy);
+  ventanaSieteDias.setDate(fechaHoy.getDate() - 7);
+  ventanaSieteDias.setHours(0, 0, 0, 0);
+
+  return inicioSemanaCalendario < ventanaSieteDias ? inicioSemanaCalendario : ventanaSieteDias;
+}
+
+/**
+ * Verifica si un cliente ha realizado al menos un abono en el transcurso de la semana
+ * (en los últimos 7 días o desde el inicio de la semana actual).
+ * Permite excluir clientes que ya abonaron recientemente de los cobros del día de hoy.
+ */
+export function clienteAbonoEstaSemana(
+  cliente: { id: number; ultimoAbono?: string | null },
+  historial?: Movimiento[],
+  hoy: Date = new Date()
+): boolean {
+  const limite = obtenerLimiteSemanaAbonos(hoy);
+
+  if (cliente.ultimoAbono) {
+    const fAbono = parsearFechaSegura(cliente.ultimoAbono);
+    if (fAbono && fAbono >= limite) {
+      return true;
+    }
+  }
+
+  if (historial && historial.length > 0) {
+    const idNum = Number(cliente.id);
+    return historial.some(m => {
+      if (Number(m.idCliente) !== idNum) return false;
+      if (m.tipo !== 'Abono') return false;
+      if (!m.monto || Number(m.monto) <= 0) return false;
+      const fMov = parsearFechaSegura(m.fechaHora || m.fechaTexto);
+      return fMov ? fMov >= limite : false;
+    });
+  }
+
+  return false;
 }
 
 export function obtenerQuincenaActual(hoy: Date = new Date()): {

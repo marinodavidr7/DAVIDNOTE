@@ -29,17 +29,21 @@ export const NotificationBellButton: React.FC<NotificationBellButtonProps> = ({
     return () => unsub();
   }, [rol, clienteId]);
 
+  const defaultStyles =
+    unreadCount > 0
+      ? 'bg-blue-600/15 hover:bg-blue-600/25 text-blue-600 border-blue-500/30'
+      : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200/80';
+
   return (
     <button
       onClick={onClick}
       title={unreadCount > 0 ? `${unreadCount} notificaciones pendientes` : 'Centro de notificaciones'}
-      className={`relative p-2.5 rounded-xl transition border flex items-center justify-center ${
-        unreadCount > 0
-          ? 'bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border-blue-500/40'
-          : 'bg-slate-800/80 hover:bg-slate-700/80 text-slate-300 border-slate-700/60 hover:text-white'
-      } ${className}`}
+      aria-label={unreadCount > 0 ? `${unreadCount} notificaciones pendientes` : 'Centro de notificaciones'}
+      className={`relative transition flex items-center justify-center cursor-pointer active:scale-95 ${
+        className ? className : `p-2.5 rounded-2xl border ${defaultStyles}`
+      }`}
     >
-      <Bell className="w-5 h-5" />
+      <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
 
       {/* Unread Counter Badge */}
       {unreadCount > 0 ? (

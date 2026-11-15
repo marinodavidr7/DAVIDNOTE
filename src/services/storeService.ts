@@ -536,6 +536,7 @@ class StoreService {
   }
 
   public canAdminManageRecords(): boolean {
+    if (this.tienePortalActivo()) return false;
     if (this.developerMode) return true;
     const active = this.getActiveAdminUser();
     return active.rol === 'Admin' || active.rol === 'Desarrollador';
@@ -2813,6 +2814,9 @@ class StoreService {
     saldoPendiente?: number;
     montoPagado?: number;
   }): Promise<{ success: boolean; idMov?: number; message?: string }> {
+    if (this.tienePortalActivo() || !this.canAdminManageRecords()) {
+      return { success: false, message: 'Operación denegada. Se requieren permisos administrativos.' };
+    }
     const c = this.clientes.find(cli => cli.id === Number(datos.idCliente));
     if (!c) return { success: false, message: 'Cliente no encontrado' };
 
@@ -3002,6 +3006,9 @@ class StoreService {
       montoPagado?: number;
     }
   ): Promise<{ success: boolean; message?: string }> {
+    if (this.tienePortalActivo() || !this.canAdminManageRecords()) {
+      return { success: false, message: 'Operación denegada. Se requieren permisos administrativos.' };
+    }
     const mov = this.movimientos.find(m => m.idMov === Number(idMov));
     if (!mov) return { success: false, message: 'Movimiento no encontrado' };
 
@@ -3109,6 +3116,9 @@ class StoreService {
    * Elimina un movimiento existente, revierte su impacto en el saldo del cliente y no deja auditoría.
    */
   public async developerEliminarMovimiento(idMov: number): Promise<{ success: boolean; message?: string }> {
+    if (this.tienePortalActivo() || !this.canAdminManageRecords()) {
+      return { success: false, message: 'Operación denegada. Se requieren permisos administrativos.' };
+    }
     const idx = this.movimientos.findIndex(m => m.idMov === Number(idMov));
     if (idx === -1) return { success: false, message: 'Movimiento no encontrado' };
 
@@ -4444,6 +4454,9 @@ class StoreService {
   // ══════════════════════════════════════════════════════════════════════════
 
   public getActiveAdminUser(): { nombre: string; email?: string; rol?: string } {
+    if (this.tienePortalActivo()) {
+      return { nombre: 'Cliente', rol: 'Cliente' };
+    }
     try {
       const saved = localStorage.getItem('colmado_current_admin_user');
       if (saved) {
@@ -4457,7 +4470,7 @@ class StoreService {
         }
       }
     } catch {}
-    return { nombre: 'Administrador', rol: 'Admin' };
+    return { nombre: 'Invitado', rol: 'Invitado' };
   }
 
   public getHistorialCambiosPrecios(productoId?: number): HistorialCambioPrecio[] {
