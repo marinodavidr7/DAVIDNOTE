@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { normalizarUrlImagen } from '../../utils/imageUtils.ts';
 import {
   Palette,
   Gift,
@@ -1187,9 +1188,9 @@ export const TemaSettingsView: React.FC<TemaSettingsViewProps> = ({
                   {/* Input de URL directa */}
                   <input
                     type="text"
-                    placeholder="O pega link/URL de la imagen (https://...)"
+                    placeholder="O pega link/URL o enlace de Google Drive / Dropbox..."
                     value={premioImagen}
-                    onChange={(e) => setPremioImagen(e.target.value)}
+                    onChange={(e) => setPremioImagen(normalizarUrlImagen(e.target.value))}
                     style={{
                       width: '100%',
                       boxSizing: 'border-box',

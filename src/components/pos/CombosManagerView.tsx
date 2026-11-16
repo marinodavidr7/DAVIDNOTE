@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { normalizarUrlImagen } from '../../utils/imageUtils.ts';
 import {
   Boxes,
   Plus,
@@ -1663,9 +1664,9 @@ export const CombosManagerView: React.FC<CombosManagerViewProps> = ({
 
                   <input
                     type="text"
-                    placeholder="O pega URL de la imagen (https://...)"
+                    placeholder="O pega URL o enlace de Google Drive / Dropbox..."
                     value={imagen}
-                    onChange={(e) => setImagen(e.target.value)}
+                    onChange={(e) => setImagen(normalizarUrlImagen(e.target.value))}
                     style={{
                       width: '100%',
                       boxSizing: 'border-box',

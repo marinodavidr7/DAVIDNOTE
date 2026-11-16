@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { normalizarUrlImagen } from '../../utils/imageUtils.ts';
 
 export interface ErpProducto {
   id: number;
@@ -1022,10 +1023,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     type="text"
                     className="floating-input"
                     style={{ padding: '10px 12px' }}
-                    placeholder="Pegar URL de la imagen..."
+                    placeholder="Pegar URL o enlace de Google Drive / Dropbox..."
                     value={imagenUrl}
-                    onChange={(e) => setImagenUrl(e.target.value)}
+                    onChange={(e) => {
+                      const normalizada = normalizarUrlImagen(e.target.value);
+                      setImagenUrl(normalizada);
+                    }}
                   />
+                  {/* Indicador visual cuando la URL apunta al CDN de Google Drive */}
+                  {imagenUrl && imagenUrl.includes('googleusercontent.com/d/') && (
+                    <span style={{ fontSize: '0.74rem', color: '#16a34a' }}>✅ Enlace de Google Drive convertido automáticamente</span>
+                  )}
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button
                       type="button"
