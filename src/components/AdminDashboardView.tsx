@@ -189,7 +189,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               vibrate();
               onOpenNotificationModal();
             }}
-            className="bg-white/20 hover:bg-white/30 text-white border-white/20"
+            className="w-10 h-10 rounded-xl bg-white/20 hover:bg-white/30 text-white border border-white/20"
           />
         </div>
       </header>
@@ -212,7 +212,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       vibrate();
                       onOpenNotificationModal();
                     }}
-                    className="bg-white hover:bg-slate-100 text-slate-700 border-slate-200 shadow-2xs"
+                    className="w-10 h-10 rounded-2xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 shadow-2xs"
                   />
                   <div className="flex items-center gap-2.5 bg-white px-3.5 py-1.5 rounded-2xl border border-slate-200 shadow-2xs hover:border-slate-300 transition">
                     <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white font-black text-xs flex items-center justify-center shadow-xs">

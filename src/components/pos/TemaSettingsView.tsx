@@ -18,6 +18,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { ErpProducto } from './ProductFormModal';
+import { ProductPickerInput } from './ProductPickerInput';
 
 export interface PremioFidelidad {
   id: string;
@@ -1047,28 +1048,13 @@ export const TemaSettingsView: React.FC<TemaSettingsViewProps> = ({
                   <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 800, color: '#38bdf8', marginBottom: 4 }}>
                     ⚡ Atajo: Seleccionar un producto de tu inventario
                   </label>
-                  <select
-                    onChange={(e) => handleSelectInventoryProduct(e.target.value)}
-                    defaultValue=""
-                    style={{
-                      width: '100%',
-                      background: '#121829',
-                      border: '1px solid #2e3d5e',
-                      borderRadius: 6,
-                      padding: '8px 10px',
-                      color: '#fff',
-                      fontSize: '0.84rem',
-                      outline: 'none',
-                      colorScheme: 'dark',
-                    }}
-                  >
-                    <option value="">-- Elige un producto para autocompletar --</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.nombre} (Stock: {p.stock} | RD$ {p.precio})
-                      </option>
-                    ))}
-                  </select>
+                  <ProductPickerInput
+                    products={products}
+                    value=""
+                    onSelect={(p) => handleSelectInventoryProduct(String(p.id))}
+                    placeholder="-- Elige un producto para autocompletar --"
+                    formatMeta={(p) => `Stock: ${p.stock} | RD$ ${p.precio}`}
+                  />
                 </div>
               )}
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { store } from './services/storeService';
@@ -17,6 +17,7 @@ import {
   Cliente,
   ClienteCalculado,
   Movimiento,
+  ItemReciboPOS,
   Autorizado,
   AuditoriaLog,
   DiaGastoCliente,
@@ -42,6 +43,12 @@ import {
   ejecutarAperturaWhatsAppConsumo,
   ejecutarAperturaWhatsAppAbono
 } from './utils/whatsapp';
+import { segmentOrderPhrase } from './services/ventasFlashParser';
+import type {
+  EstadoMicrofonoFlash,
+  FaseVentasFlash,
+  LoteVozSegmentado
+} from './components/VentasFlashModal';
 
 // Code-split dynamic views & containers
 const AdminModalsContainer = React.lazy(() =>
@@ -762,6 +769,11 @@ export default function App() {
   const [contadorRafagaFiado, setContadorRafagaFiado] = useState(0);
   const [ultimoFiadoRafaga, setUltimoFiadoRafaga] = useState<{ clienteNombre: string; monto: number } | null>(null);
   const [limpiarClienteAlGuardar, setLimpiarClienteAlGuardar] = useState(false);
+  const [ventasFlashOpen, setVentasFlashOpen] = useState(false);
+  const [ventasFlashFase, setVentasFlashFase] = useState<FaseVentasFlash>('seleccion_cliente');
+  const [ventasFlashMicEstado, setVentasFlashMicEstado] = useState<EstadoMicrofonoFlash>('pausado');
+  const [ventasFlashTextoEnVivo, setVentasFlashTextoEnVivo] = useState('');
+  const [ventasFlashLoteVoz, setVentasFlashLoteVoz] = useState<LoteVozSegmentado | null>(null);
   const [posInitialClienteId, setPosInitialClienteId] = useState<number | null>(null);
   const [formAbonoCliente, setFormAbonoCliente] = useState('');
   const [formAbonoMonto, setFormAbonoMonto] = useState('');
@@ -1719,30 +1731,23 @@ export default function App() {
     };
   }, [currentView, currentClient?.id, currentAdminUser?.uuid, adminClientes.length]);
 
-  // Submit Fiado
-  const handleGuardarFiado = async (e: React.FormEvent) => {
-    e.preventDefault();
-    vibrate(20);
-    const idC = Number(formFiadoCliente);
-    const idA = Number(formFiadoAutorizado);
-    const monto = parseFloat(formFiadoMonto);
-    if (!idC || !idA || isNaN(monto) || monto <= 0) {
-      showToast('Campos requeridos', 'Selecciona cliente, autorizado y monto', 'warning');
-      return;
-    }
-
+  const ejecutarRegistroFiado = async (
+    idC: number,
+    idA: number,
+    monto: number,
+    observaciones: string,
+    posMeta?: Partial<Movimiento>
+  ): Promise<{ success: boolean; limiteSuperado?: boolean; message?: string }> => {
     const auths = store.getAutorizadosDeCliente(idC);
     if (!auths.some(a => a.id === idA)) {
       showToast('Autorizado inválido', 'Elige quién vino a comprar para este cliente', 'warning');
-      return;
+      return { success: false, message: 'Autorizado inválido' };
     }
 
     setIsSubmitting(true);
     try {
-      const res = await store.registrarFiado(idC, idA, monto, formFiadoObs);
+      const res = await store.registrarFiado(idC, idA, monto, observaciones, posMeta);
       if (res.success) {
-        showToast('Fiado registrado', `Monto: ${formatoMoneda(res.total || monto)}`, 'success');
-        
         // Datos para alertas y notificaciones push
         const clientObj = adminClientes.find(c => c.id === idC);
         const authObj = auths.find(a => a.id === idA);
@@ -1814,7 +1819,10 @@ export default function App() {
             setCurrentView('admin-dashboard');
           }
         }
-      } else if (res.limiteSuperado) {
+        return { success: true };
+      }
+
+      if (res.limiteSuperado) {
         // Alerta Push al administrador: intento que superaría el límite de crédito
         notificationService.notifyLimiteCreditoAlcanzado({
           clienteId: idC,
@@ -1833,12 +1841,281 @@ export default function App() {
           disponible: res.disponible || 0,
           montoIntentado: res.montoIntentado || monto
         });
-      } else {
-        showToast('Error', res.message || 'No se pudo registrar el fiado', 'error');
+        return { success: false, limiteSuperado: true, message: res.message };
       }
+
+      showToast('Error', res.message || 'No se pudo registrar el fiado', 'error');
+      return { success: false, message: res.message };
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  // Submit Fiado
+  const handleGuardarFiado = async (e: React.FormEvent) => {
+    e.preventDefault();
+    vibrate(20);
+    const idC = Number(formFiadoCliente);
+    const idA = Number(formFiadoAutorizado);
+    const monto = parseFloat(formFiadoMonto);
+    if (!idC || !idA || isNaN(monto) || monto <= 0) {
+      showToast('Campos requeridos', 'Selecciona cliente, autorizado y monto', 'warning');
+      return;
+    }
+    await ejecutarRegistroFiado(idC, idA, monto, formFiadoObs);
+  };
+
+  // Motor de Web Speech API en App.tsx para modo 'despachando' (Ventas Flash por Voz)
+  const speechRecognitionRef = useRef<any>(null);
+  const speechShouldListenRef = useRef(false);
+  const speechRestartTimerRef = useRef<number | null>(null);
+  const speechLastFinalRef = useRef<{ text: string; time: number }>({ text: '', time: 0 });
+  const speechLoteSeqRef = useRef(0);
+
+  const detenerMotorWebSpeechFlash = useCallback(() => {
+    speechShouldListenRef.current = false;
+    if (speechRestartTimerRef.current !== null) {
+      window.clearTimeout(speechRestartTimerRef.current);
+      speechRestartTimerRef.current = null;
+    }
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.stop();
+      } catch {}
+      speechRecognitionRef.current = null;
+    }
+    setVentasFlashTextoEnVivo('');
+  }, []);
+
+  const iniciarMotorWebSpeechFlash = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const SpeechRecognitionCtor =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognitionCtor) {
+      setVentasFlashMicEstado('no_disponible');
+      speechShouldListenRef.current = false;
+      return;
+    }
+
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.stop();
+      } catch {}
+      speechRecognitionRef.current = null;
+    }
+    if (speechRestartTimerRef.current !== null) {
+      window.clearTimeout(speechRestartTimerRef.current);
+      speechRestartTimerRef.current = null;
+    }
+
+    speechShouldListenRef.current = true;
+
+    const crearEIniciar = (lang: string) => {
+      try {
+        const recognition = new SpeechRecognitionCtor();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+        recognition.lang = lang;
+
+        // Procesamiento del evento 'result': separa transcripción en vivo y frases finales por los conectores del plan
+        const handleSpeechResult = (event: any) => {
+          let textoProvisional = '';
+          let fraseFinalAcumulada = '';
+
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const resultado = event.results[i];
+            const transcripcion = resultado?.[0]?.transcript || '';
+            if (resultado.isFinal) {
+              fraseFinalAcumulada += ` ${transcripcion}`;
+            } else {
+              textoProvisional += ` ${transcripcion}`;
+            }
+          }
+
+          setVentasFlashTextoEnVivo(textoProvisional.trim());
+
+          const fraseLimpia = fraseFinalAcumulada.trim();
+          if (fraseLimpia) {
+            const ahora = Date.now();
+            const normalizada = fraseLimpia.toLowerCase();
+            if (
+              speechLastFinalRef.current.text === normalizada &&
+              ahora - speechLastFinalRef.current.time < 950
+            ) {
+              return;
+            }
+            speechLastFinalRef.current = { text: normalizada, time: ahora };
+            setVentasFlashTextoEnVivo('');
+
+            // Separar la frase dictada usando los conectores definidos en el plan (comas, "y", "también", "ponle", etc.)
+            const segmentos = segmentOrderPhrase(fraseLimpia);
+            if (segmentos.length > 0) {
+              speechLoteSeqRef.current += 1;
+              setVentasFlashLoteVoz({
+                id: speechLoteSeqRef.current,
+                fraseCompleta: fraseLimpia,
+                segmentos,
+              });
+            }
+          }
+        };
+
+        const handleSpeechError = (event: any) => {
+          const err = event?.error || '';
+          if (err === 'not-allowed' || err === 'service-not-allowed' || err === 'audio-capture') {
+            speechShouldListenRef.current = false;
+            setVentasFlashMicEstado('error_permiso');
+            setVentasFlashTextoEnVivo('');
+            return;
+          }
+          if (err === 'language-not-supported' && lang === 'es-DO') {
+            crearEIniciar('es-ES');
+          }
+        };
+
+        const handleSpeechEnd = () => {
+          setVentasFlashTextoEnVivo('');
+          if (speechShouldListenRef.current) {
+            if (speechRestartTimerRef.current !== null) {
+              window.clearTimeout(speechRestartTimerRef.current);
+            }
+            speechRestartTimerRef.current = window.setTimeout(() => {
+              speechRestartTimerRef.current = null;
+              if (speechShouldListenRef.current) {
+                crearEIniciar(lang);
+              }
+            }, 260);
+          }
+        };
+
+        recognition.addEventListener('result', handleSpeechResult);
+        recognition.addEventListener('error', handleSpeechError);
+        recognition.addEventListener('end', handleSpeechEnd);
+
+        speechRecognitionRef.current = recognition;
+        recognition.start();
+      } catch {
+        if (lang === 'es-DO') {
+          crearEIniciar('es-ES');
+        } else {
+          speechShouldListenRef.current = false;
+          setVentasFlashMicEstado('no_disponible');
+        }
+      }
+    };
+
+    crearEIniciar('es-DO');
+  }, []);
+
+  // Activar escucha continua únicamente en la vista admin-fiado con Ventas Flash en modo 'despachando'
+  useEffect(() => {
+    if (
+      currentView === 'admin-fiado' &&
+      ventasFlashOpen &&
+      ventasFlashFase === 'despachando' &&
+      ventasFlashMicEstado === 'escuchando'
+    ) {
+      iniciarMotorWebSpeechFlash();
+    } else {
+      detenerMotorWebSpeechFlash();
+    }
+    return () => {
+      detenerMotorWebSpeechFlash();
+    };
+  }, [
+    currentView,
+    ventasFlashOpen,
+    ventasFlashFase,
+    ventasFlashMicEstado,
+    iniciarMotorWebSpeechFlash,
+    detenerMotorWebSpeechFlash,
+  ]);
+
+  const handleAbrirVentasFlash = useCallback(() => {
+    const SpeechRecognitionCtor =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+    if (formFiadoCliente) {
+      setVentasFlashFase('despachando');
+      setVentasFlashMicEstado(SpeechRecognitionCtor ? 'escuchando' : 'no_disponible');
+    } else {
+      setVentasFlashFase('seleccion_cliente');
+      setVentasFlashMicEstado('pausado');
+    }
+    setVentasFlashTextoEnVivo('');
+    setVentasFlashOpen(true);
+  }, [formFiadoCliente]);
+
+  const handleCerrarVentasFlash = useCallback(() => {
+    detenerMotorWebSpeechFlash();
+    setVentasFlashMicEstado('pausado');
+    setVentasFlashOpen(false);
+  }, [detenerMotorWebSpeechFlash]);
+
+  const handleCambiarFaseVentasFlash = useCallback((nuevaFase: FaseVentasFlash) => {
+    setVentasFlashFase(nuevaFase);
+    if (nuevaFase === 'despachando') {
+      const SpeechRecognitionCtor =
+        typeof window !== 'undefined'
+          ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+          : null;
+      setVentasFlashMicEstado((prev) => {
+        if (prev === 'error_permiso') return prev;
+        return SpeechRecognitionCtor ? 'escuchando' : 'no_disponible';
+      });
+    } else {
+      setVentasFlashMicEstado((prev) => (prev === 'escuchando' ? 'pausado' : prev));
+    }
+  }, []);
+
+  const handleToggleMicVentasFlash = useCallback(() => {
+    vibrate(12);
+    setVentasFlashMicEstado((prev) => {
+      if (prev === 'escuchando') return 'pausado';
+      const SpeechRecognitionCtor =
+        typeof window !== 'undefined'
+          ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+          : null;
+      if (!SpeechRecognitionCtor) {
+        showToast('Voz no compatible', 'Usa el campo de texto manual para dictar productos.', 'info');
+        return 'no_disponible';
+      }
+      return 'escuchando';
+    });
+  }, []);
+
+  const handleReiniciarEscuchaVentasFlash = useCallback(() => {
+    setVentasFlashTextoEnVivo('');
+    const SpeechRecognitionCtor =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+    if (!SpeechRecognitionCtor) {
+      setVentasFlashMicEstado('no_disponible');
+      return;
+    }
+    if (ventasFlashMicEstado === 'error_permiso') return;
+    if (ventasFlashMicEstado === 'escuchando') {
+      iniciarMotorWebSpeechFlash();
+    } else {
+      setVentasFlashMicEstado('escuchando');
+    }
+  }, [ventasFlashMicEstado, iniciarMotorWebSpeechFlash]);
+
+  const handleGuardarFiadoFlash = async (payload: {
+    clienteId: number;
+    autorizadoId: number;
+    monto: number;
+    observaciones: string;
+    itemsCompra: ItemReciboPOS[];
+  }) => {
+    return ejecutarRegistroFiado(payload.clienteId, payload.autorizadoId, payload.monto, payload.observaciones, {
+      metodoPago: 'Crédito',
+      subtotal: payload.monto,
+      itemsCompra: payload.itemsCompra,
+    });
   };
 
   // Submit Abono
@@ -2782,6 +3059,19 @@ export default function App() {
             ultimoFiadoRafaga={ultimoFiadoRafaga}
             limpiarClienteAlGuardar={limpiarClienteAlGuardar}
             onLimpiarClienteAlGuardarChange={setLimpiarClienteAlGuardar}
+            vibrate={vibrate}
+            showToast={showToast}
+            ventasFlashOpen={ventasFlashOpen}
+            onAbrirVentasFlash={handleAbrirVentasFlash}
+            onCerrarVentasFlash={handleCerrarVentasFlash}
+            ventasFlashFase={ventasFlashFase}
+            onVentasFlashFaseChange={handleCambiarFaseVentasFlash}
+            ventasFlashMicEstado={ventasFlashMicEstado}
+            onVentasFlashToggleMic={handleToggleMicVentasFlash}
+            onVentasFlashReiniciarEscucha={handleReiniciarEscuchaVentasFlash}
+            ventasFlashTextoEnVivo={ventasFlashTextoEnVivo}
+            ventasFlashLoteVoz={ventasFlashLoteVoz}
+            onRegistrarFiadoFlash={handleGuardarFiadoFlash}
           />
         )}
 

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" fill="none">
+  <rect width="240" height="240" rx="24" fill="#F8FAFC"/>
+  <ellipse cx="120" cy="196" rx="68" ry="12" fill="#E2E8F0"/>
+  <g stroke="#78350F" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Cara izquierda de la caja -->
+    <polygon points="48,84 120,120 120,192 48,156" fill="#D97706"/>
+    <!-- Cara derecha de la caja -->
+    <polygon points="192,84 120,120 120,192 192,156" fill="#B45309"/>
+    <!-- Tapa superior -->
+    <polygon points="120,48 192,84 120,120 48,84" fill="#FBBF24"/>
+    <!-- Cinta adhesiva superior -->
+    <polygon points="103,56.5 137,73.5 137,111.5 103,94.5" fill="#FEF3C7" stroke="#92400E" stroke-width="2.5"/>
+    <!-- Cinta bajando por el frente -->
+    <polygon points="103,111.5 120,120 120,148 103,139.5" fill="#FDE68A" stroke="#92400E" stroke-width="2.5"/>
+    <!-- Linea central de apertura -->
+    <line x1="84" y1="66" x2="156" y2="102" stroke="#92400E" stroke-width="3"/>
+    <!-- Etiqueta lateral discreta -->
+    <polygon points="142,132 174,116 174,136 142,152" fill="#FFFBEB" stroke="#92400E" stroke-width="2"/>
+  </g>
+</svg>

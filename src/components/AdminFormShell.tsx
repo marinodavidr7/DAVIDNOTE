@@ -8,6 +8,7 @@ interface AdminFormShellProps {
   title: string;
   subtitle: string;
   onVolver: () => void;
+  headerAction?: ReactNode;
   children: ReactNode;
   aside: ReactNode;
 }
@@ -40,6 +41,7 @@ export const AdminFormShell: React.FC<AdminFormShellProps> = ({
   title,
   subtitle,
   onVolver,
+  headerAction,
   children,
   aside
 }) => {
@@ -66,6 +68,7 @@ export const AdminFormShell: React.FC<AdminFormShellProps> = ({
             <p className={`truncate text-[10px] ${colors.subtitle}`}>{subtitle}</p>
           </div>
         </div>
+        {headerAction && <div className="shrink-0">{headerAction}</div>}
       </header>
 
       {/* Header desktop */}
@@ -85,9 +88,12 @@ export const AdminFormShell: React.FC<AdminFormShellProps> = ({
             <p className="truncate text-sm font-medium text-slate-500">{subtitle}</p>
           </div>
         </div>
-        <span className={`hidden shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-bold xl:inline-flex ${colors.badge}`}>
-          Panel Colmadero
-        </span>
+        <div className="flex shrink-0 items-center gap-3">
+          {headerAction}
+          <span className={`hidden shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-bold xl:inline-flex ${colors.badge}`}>
+            Panel Colmadero
+          </span>
+        </div>
       </header>
 
       <div className="mx-auto w-full max-w-6xl px-4 pb-28 pt-[calc(5rem+env(safe-area-inset-top))] sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">

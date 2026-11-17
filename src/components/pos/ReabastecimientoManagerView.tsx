@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import {
   RefreshCw,
   Truck,
@@ -127,6 +127,9 @@ export const ReabastecimientoManagerView: React.FC<ReabastecimientoManagerViewPr
   const [filtroProveedor, setFiltroProveedor] = useState<string>('todos');
   const [filtroEstado, setFiltroEstado] = useState<'todos' | 'critico' | 'reorden' | 'optimo'>('reorden');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const [reabPage, setReabPage] = useState<number>(1);
+  const REAB_PAGE_SIZE = 50;
   const [mostrarConfigLeadTime, setMostrarConfigLeadTime] = useState<boolean>(false);
   const [mostrarModalRecepcion, setMostrarModalRecepcion] = useState<boolean>(false);
 
@@ -278,8 +281,8 @@ export const ReabastecimientoManagerView: React.FC<ReabastecimientoManagerViewPr
       if (filtroEstado === 'optimo' && item.estado !== 'optimo' && item.estado !== 'exceso') return false;
 
       // Búsqueda por texto
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
+      if (deferredSearchTerm.trim()) {
+        const q = deferredSearchTerm.toLowerCase();
         const matchesName = String(item.producto.nombre || '').toLowerCase().includes(q);
         const matchesCode = String(item.producto.codigo_barras || '').toLowerCase().includes(q);
         const matchesCategory = String(item.producto.categoria || '').toLowerCase().includes(q);
@@ -288,7 +291,18 @@ export const ReabastecimientoManagerView: React.FC<ReabastecimientoManagerViewPr
 
       return true;
     });
-  }, [itemsReorden, filtroProveedor, filtroEstado, searchTerm]);
+  }, [itemsReorden, filtroProveedor, filtroEstado, deferredSearchTerm]);
+
+  useEffect(() => {
+    setReabPage(1);
+  }, [filtroProveedor, filtroEstado, deferredSearchTerm]);
+
+  const totalReabPages = Math.max(1, Math.ceil(itemsFiltrados.length / REAB_PAGE_SIZE));
+  const safeReabPage = Math.min(reabPage, totalReabPages);
+  const paginatedItems = useMemo(() => {
+    const start = (safeReabPage - 1) * REAB_PAGE_SIZE;
+    return itemsFiltrados.slice(start, start + REAB_PAGE_SIZE);
+  }, [itemsFiltrados, safeReabPage]);
 
   // Métricas logísticas globales
   const kpis = useMemo(() => {
@@ -776,7 +790,7 @@ export const ReabastecimientoManagerView: React.FC<ReabastecimientoManagerViewPr
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {itemsFiltrados.map((item) => {
+          {paginatedItems.map((item) => {
             const p = item.producto;
             const stockActual = Number(p.stock) || 0;
             const rop = item.rop;
@@ -805,37 +819,24 @@ export const ReabastecimientoManagerView: React.FC<ReabastecimientoManagerViewPr
                 {/* Fila Superior: Info Producto & Estado */}
                 <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
                   <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                    {p.imagen ? (
-                      <img
-                        src={p.imagen}
-                        alt={p.nombre}
-                        style={{
-                          width: 44,
-                          height: 44,
-                          borderRadius: 10,
-                          objectFit: 'cover',
-                          background: '#1e293b',
-                          flexShrink: 0,
-                        }}
-                      />
-                    ) : (
-                      <div
-                        style={{
-                          width: 44,
-                          height: 44,
-                          borderRadius: 10,
-                          background: '#1e293b',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: '#64748b',
-                          flexShrink: 0,
-                          fontSize: '1.2rem',
-                        }}
-                      >
-                        📦
-                      </div>
-                    )}
+                    <img
+                      src={p.imagen || '/assets/products/caja-placeholder.svg'}
+                      alt={p.nombre}
+                      loading="lazy"
+                      onError={(e) => {
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = '/assets/products/caja-placeholder.svg';
+                      }}
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: 10,
+                        objectFit: 'contain',
+                        background: '#ffffff',
+                        padding: 2,
+                        flexShrink: 0,
+                      }}
+                    />
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span style={{ fontSize: '0.94rem', fontWeight: 700, color: '#f8fafc' }}>{p.nombre}</span>
@@ -1123,6 +1124,66 @@ export const ReabastecimientoManagerView: React.FC<ReabastecimientoManagerViewPr
               </div>
             );
           })}
+          {itemsFiltrados.length > REAB_PAGE_SIZE && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '12px 14px',
+                background: '#131b2e',
+                border: '1px solid #222f49',
+                borderRadius: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>
+                Mostrando {(safeReabPage - 1) * REAB_PAGE_SIZE + 1}–{Math.min(safeReabPage * REAB_PAGE_SIZE, itemsFiltrados.length)} de {itemsFiltrados.length} productos
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={safeReabPage <= 1}
+                  onClick={() => setReabPage((p) => Math.max(1, p - 1))}
+                  style={{
+                    background: '#1e293b',
+                    border: '1px solid #334155',
+                    color: '#f8fafc',
+                    padding: '6px 12px',
+                    borderRadius: 8,
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: safeReabPage <= 1 ? 'not-allowed' : 'pointer',
+                    opacity: safeReabPage <= 1 ? 0.5 : 1,
+                  }}
+                >
+                  ← Anterior
+                </button>
+                <span style={{ fontSize: '0.8rem', color: '#e2e8f0', fontWeight: 700 }}>
+                  Página {safeReabPage} / {totalReabPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeReabPage >= totalReabPages}
+                  onClick={() => setReabPage((p) => Math.min(totalReabPages, p + 1))}
+                  style={{
+                    background: '#1e293b',
+                    border: '1px solid #334155',
+                    color: '#f8fafc',
+                    padding: '6px 12px',
+                    borderRadius: 8,
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: safeReabPage >= totalReabPages ? 'not-allowed' : 'pointer',
+                    opacity: safeReabPage >= totalReabPages ? 0.5 : 1,
+                  }}
+                >
+                  Siguiente →
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -673,6 +673,15 @@
   padding: 6px 2px;
 }
 
+.mdrpost-pos-scope .products-grid.products-grid-virtual {
+  display: block !important;
+  position: relative;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
 .mdrpost-pos-scope .product-card {
   background: #151b2e;
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -687,6 +696,7 @@
   overflow: hidden;
   cursor: pointer;
   user-select: none;
+  contain: layout style paint;
 }
 
 .mdrpost-pos-scope .product-card:hover {

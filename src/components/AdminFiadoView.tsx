@@ -1,20 +1,30 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
   Clock,
   DollarSign,
+  Mic,
   ReceiptText,
   ShieldCheck,
   User,
   Zap
 } from 'lucide-react';
-import { ClienteCalculado } from '../types';
+import type { ClienteCalculado, ItemReciboPOS } from '../types';
 import { formatoMoneda } from '../utils/paymentCycle';
 import { timeSyncService } from '../services/timeSyncService';
+import { supabaseCache } from '../services/supabaseCacheService';
+import { supabaseSync } from '../services/supabaseSyncService';
+import { store } from '../services/storeService';
 import { AdminFormShell } from './AdminFormShell';
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
+import {
+  VentasFlashModal,
+  type EstadoMicrofonoFlash,
+  type FaseVentasFlash,
+  type LoteVozSegmentado
+} from './VentasFlashModal';
 
 interface AutorizadoOpcion {
   id: number;
@@ -43,6 +53,25 @@ interface AdminFiadoViewProps {
   ultimoFiadoRafaga?: { clienteNombre: string; monto: number } | null;
   limpiarClienteAlGuardar?: boolean;
   onLimpiarClienteAlGuardarChange?: (limpiar: boolean) => void;
+  vibrate?: (ms?: number) => void;
+  showToast?: (titulo: string, msj?: string, tipo?: 'success' | 'error' | 'info' | 'warning') => void;
+  ventasFlashOpen?: boolean;
+  onAbrirVentasFlash?: () => void;
+  onCerrarVentasFlash?: () => void;
+  ventasFlashFase?: FaseVentasFlash;
+  onVentasFlashFaseChange?: (fase: FaseVentasFlash) => void;
+  ventasFlashMicEstado?: EstadoMicrofonoFlash;
+  onVentasFlashToggleMic?: () => void;
+  onVentasFlashReiniciarEscucha?: () => void;
+  ventasFlashTextoEnVivo?: string;
+  ventasFlashLoteVoz?: LoteVozSegmentado | null;
+  onRegistrarFiadoFlash?: (payload: {
+    clienteId: number;
+    autorizadoId: number;
+    monto: number;
+    observaciones: string;
+    itemsCompra: ItemReciboPOS[];
+  }) => Promise<{ success: boolean; limiteSuperado?: boolean; message?: string }>;
 }
 
 const MONTOS_RAPIDOS = [100, 250, 500, 1000];
@@ -101,8 +130,31 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
   contadorRafaga = 0,
   ultimoFiadoRafaga = null,
   limpiarClienteAlGuardar = false,
-  onLimpiarClienteAlGuardarChange
+  onLimpiarClienteAlGuardarChange,
+  vibrate = () => {},
+  showToast = () => {},
+  ventasFlashOpen = false,
+  onAbrirVentasFlash,
+  onCerrarVentasFlash,
+  ventasFlashFase = 'seleccion_cliente',
+  onVentasFlashFaseChange = () => {},
+  ventasFlashMicEstado = 'pausado',
+  onVentasFlashToggleMic = () => {},
+  onVentasFlashReiniciarEscucha = () => {},
+  ventasFlashTextoEnVivo = '',
+  ventasFlashLoteVoz = null,
+  onRegistrarFiadoFlash
 }) => {
+
+  // Pre-carga silenciosa de catálogo en segundo plano al entrar en Registrar Fiado
+  useEffect(() => {
+    const isDemo = store.isDemoSession();
+    supabaseCache.getProductos(isDemo).catch(() => {});
+    if (!isDemo && (typeof navigator === 'undefined' || navigator.onLine)) {
+      supabaseSync.fetchProductosFromSupabase().catch(() => {});
+    }
+  }, []);
+
   const montoNum = Number(monto) || 0;
   const saldo = clienteSeleccionado?.saldo || 0;
   const limite = clienteSeleccionado?.limite || 0;
@@ -170,6 +222,33 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
       title="Registrar fiado"
       subtitle="Carga un consumo a la cuenta del cliente"
       onVolver={onVolver}
+      headerAction={
+        onRegistrarFiadoFlash ? (
+          <button
+            type="button"
+            onClick={() => {
+              vibrate(15);
+              onAbrirVentasFlash?.();
+            }}
+            aria-label="Abrir Ventas Flash por Voz"
+            title="Ventas Flash por Voz"
+            className="xl:hidden inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-2 rounded-2xl bg-white px-3.5 text-xs font-black text-blue-700 shadow-sm transition hover:bg-blue-50 active:scale-95 lg:bg-blue-600 lg:text-white lg:hover:bg-blue-700"
+          >
+            <span className="relative flex items-center justify-center">
+              <Mic className="h-4 w-4 shrink-0" />
+              {ventasFlashOpen && ventasFlashMicEstado === 'escuchando' && (
+                <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white lg:ring-blue-600 animate-pulse" />
+              )}
+            </span>
+            <span className="whitespace-nowrap sm:hidden">
+              {clienteSeleccionado ? 'Dictar' : 'Voz'}
+            </span>
+            <span className="hidden whitespace-nowrap sm:inline">
+              Ventas Flash
+            </span>
+          </button>
+        ) : undefined
+      }
       aside={
         <>
           <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -517,6 +596,30 @@ export const AdminFiadoView: React.FC<AdminFiadoViewProps> = ({
           )}
         </div>
       </form>
+
+      {onRegistrarFiadoFlash && (
+        <VentasFlashModal
+          open={ventasFlashOpen}
+          onClose={() => onCerrarVentasFlash?.()}
+          fase={ventasFlashFase}
+          onFaseChange={onVentasFlashFaseChange}
+          estadoMicrofono={ventasFlashMicEstado}
+          onToggleMicrofono={onVentasFlashToggleMic}
+          onReiniciarEscucha={onVentasFlashReiniciarEscucha}
+          textoEnVivo={ventasFlashTextoEnVivo}
+          ultimoLoteVoz={ventasFlashLoteVoz}
+          clientes={clientes}
+          clienteId={clienteId}
+          onClienteChange={onClienteChange}
+          autorizados={autorizados}
+          autorizadoId={autorizadoId}
+          onAutorizadoChange={onAutorizadoChange}
+          clienteSeleccionado={clienteSeleccionado}
+          vibrate={vibrate}
+          showToast={showToast}
+          onRegistrarFiadoFlash={onRegistrarFiadoFlash}
+        />
+      )}
     </AdminFormShell>
   );
 };

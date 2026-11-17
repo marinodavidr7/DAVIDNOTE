@@ -750,9 +750,14 @@ export const excelService = {
 
     const productosParaSincronizar: ErpProducto[] = [];
 
+    const indexByIdMap = new Map<number, number>();
+    for (let i = 0; i < listaActual.length; i++) {
+      indexByIdMap.set(Number(listaActual[i].id), i);
+    }
+
     for (const item of items) {
       if (item.tipo === 'existente' && item.productoActual) {
-        const prodIndex = listaActual.findIndex((p) => p.id === item.productoActual!.id);
+        const prodIndex = indexByIdMap.get(Number(item.productoActual.id)) ?? -1;
         if (prodIndex === -1) continue;
 
         const actual = { ...listaActual[prodIndex] };
@@ -902,21 +907,25 @@ export const excelService = {
       let huboCambioCategorias = false;
       let huboCambioDeptos = false;
       let maxCatId = catalogoCategorias.reduce((max, c) => Math.max(max, Number(c.id) || 0), 0);
+      const deptosSet = new Set(catalogoDeptos.map((d) => String(d).toLowerCase()));
+      const catsSet = new Set(catalogoCategorias.map((c) => String(c.nombre || '').toLowerCase()));
 
       listaActual.forEach((p) => {
-        // Departamento
         if (p.departamento && p.departamento.trim()) {
           const deptoTrim = p.departamento.trim();
-          if (!catalogoDeptos.some((d) => d.toLowerCase() === deptoTrim.toLowerCase())) {
+          const low = deptoTrim.toLowerCase();
+          if (!deptosSet.has(low)) {
+            deptosSet.add(low);
             catalogoDeptos.push(deptoTrim);
             huboCambioDeptos = true;
           }
         }
 
-        // Categoría
         if (p.categoria && p.categoria.trim()) {
           const catTrim = p.categoria.trim();
-          if (!catalogoCategorias.some((c) => (c.nombre || '').toLowerCase() === catTrim.toLowerCase())) {
+          const low = catTrim.toLowerCase();
+          if (!catsSet.has(low)) {
+            catsSet.add(low);
             maxCatId++;
             catalogoCategorias.push({
               id: maxCatId,

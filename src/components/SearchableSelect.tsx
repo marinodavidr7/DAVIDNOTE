@@ -284,41 +284,48 @@ export const SearchableSelect = ({
               {query.trim() && <span className="mt-1 block truncate font-bold text-slate-700">“{query.trim()}”</span>}
             </div>
           ) : (
-            <ul ref={listRef} id={listboxId} role="listbox" className="max-h-64 overflow-y-auto p-1.5">
-              {filtered.map((option, index) => {
-                const isSelected = option.value === value;
-                const isHighlighted = index === highlighted;
+            <>
+              <ul ref={listRef} id={listboxId} role="listbox" className="max-h-64 overflow-y-auto p-1.5">
+                {filtered.slice(0, 80).map((option, index) => {
+                  const isSelected = option.value === value;
+                  const isHighlighted = index === highlighted;
 
-                return (
-                  <li
-                    key={option.value}
-                    id={`${listboxId}-option-${index}`}
-                    data-index={index}
-                    role="option"
-                    aria-selected={isSelected}
-                    onMouseEnter={() => setHighlighted(index)}
-                    onClick={() => seleccionar(option)}
-                    className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm transition ${
-                      isHighlighted ? colors.active : `text-slate-700 ${colors.hover}`
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-semibold leading-snug">{option.label}</p>
-                      {option.meta && (
-                        <p
-                          className={`text-xs font-semibold whitespace-nowrap tabular-nums mt-0.5 ${
-                            isHighlighted ? 'text-current opacity-90' : 'text-slate-500'
-                          }`}
-                        >
-                          {option.meta}
-                        </p>
-                      )}
-                    </div>
-                    {isSelected && <Check className={`h-4 w-4 shrink-0 ${colors.check}`} />}
-                  </li>
-                );
-              })}
-            </ul>
+                  return (
+                    <li
+                      key={option.value}
+                      id={`${listboxId}-option-${index}`}
+                      data-index={index}
+                      role="option"
+                      aria-selected={isSelected}
+                      onMouseEnter={() => setHighlighted(index)}
+                      onClick={() => seleccionar(option)}
+                      className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm transition ${
+                        isHighlighted ? colors.active : `text-slate-700 ${colors.hover}`
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-semibold leading-snug">{option.label}</p>
+                        {option.meta && (
+                          <p
+                            className={`text-xs font-semibold whitespace-nowrap tabular-nums mt-0.5 ${
+                              isHighlighted ? 'text-current opacity-90' : 'text-slate-500'
+                            }`}
+                          >
+                            {option.meta}
+                          </p>
+                        )}
+                      </div>
+                      {isSelected && <Check className={`h-4 w-4 shrink-0 ${colors.check}`} />}
+                    </li>
+                  );
+                })}
+              </ul>
+              {filtered.length > 80 && (
+                <div className="border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-center text-[11px] font-semibold text-slate-500">
+                  Mostrando 80 de {filtered.length} resultados — escribe para filtrar
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

@@ -1903,10 +1903,14 @@ export class SupabaseSyncService {
           updated_at: new Date().toISOString()
         };
       });
-      const { error } = await supabase.from('productos').upsert(rows, { onConflict: 'id' });
-      if (error) {
-        console.error('[SupabaseSync] Error al sincronizar catálogo completo de productos:', error);
-        return { success: false, count: 0, error: error.message };
+      const BATCH_SIZE = 300;
+      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+        const batch = rows.slice(i, i + BATCH_SIZE);
+        const { error } = await supabase.from('productos').upsert(batch, { onConflict: 'id' });
+        if (error) {
+          console.error(`[SupabaseSync] Error al sincronizar lote de productos (${i}-${i + batch.length}):`, error);
+          return { success: false, count: i, error: error.message };
+        }
       }
       void supabaseCache.setProductos(products, false);
       return { success: true, count: rows.length };
@@ -1992,7 +1996,7 @@ export class SupabaseSyncService {
   }
 
   private async _executeFetchProductosFromSupabase(): Promise<any[] | null> {
-    const PAGE_SIZE = 150;
+    const PAGE_SIZE = 400;
     const COLUMNAS_SIN_IMAGEN =
       'id,codigo_barras,nombre,descripcion,departamento,categoria,subcategoria,marca,precio,precio_mayorista,costo,stock,stock_minimo,stock_maximo,ubicacion,unidad_medida,usa_envase,estado,updated_at';
 

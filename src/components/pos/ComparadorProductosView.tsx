@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ErpProducto, ErpProveedor } from './ProductFormModal';
 import { ErpStockMovement } from './RegistrarMovimientoView';
+import { ProductPickerInput } from './ProductPickerInput';
 
 interface ComparadorProductosViewProps {
   products: ErpProducto[];
@@ -65,18 +66,33 @@ export const ComparadorProductosView: React.FC<ComparadorProductosViewProps> = (
   const statsA = getStatsForItem(compItemA);
   const statsB = getStatsForItem(compItemB);
 
-  const optionsList =
-    compMode === 'producto'
-      ? products.map((p) => ({ val: String(p.id), text: `${p.nombre} (RD$ ${Number(p.precio || 0).toFixed(2)})` }))
-      : compMode === 'marca'
-      ? allBrands.map((b) => ({ val: b, text: b }))
-      : proveedores.map((pr) => ({ val: String(pr.id), text: pr.nombre }));
+  const productsById = useMemo(() => {
+    const map = new Map<number, ErpProducto>();
+    for (let i = 0; i < products.length; i++) {
+      map.set(products[i].id, products[i]);
+    }
+    return map;
+  }, [products]);
 
-  const entradasFiltradas = stockMovements.filter((h) => {
-    if (h.tipo.toLowerCase() !== 'entrada') return false;
-    if (!compEntradasProd) return true;
-    return String(h.producto_id) === compEntradasProd;
-  });
+  const optionsList = useMemo(
+    () =>
+      compMode === 'marca'
+        ? allBrands.map((b) => ({ val: b, text: b }))
+        : compMode === 'proveedor'
+        ? proveedores.map((pr) => ({ val: String(pr.id), text: pr.nombre }))
+        : [],
+    [compMode, allBrands, proveedores]
+  );
+
+  const entradasFiltradas = useMemo(
+    () =>
+      stockMovements.filter((h) => {
+        if (h.tipo.toLowerCase() !== 'entrada') return false;
+        if (!compEntradasProd) return true;
+        return String(h.producto_id) === compEntradasProd;
+      }),
+    [stockMovements, compEntradasProd]
+  );
 
   return (
     <div className="tsx-page-wrap" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
@@ -141,53 +157,73 @@ export const ComparadorProductosView: React.FC<ComparadorProductosViewProps> = (
 
             {/* Fila de Selección con VS (apilado vertical fluido en móvil, paralelo en PC) */}
             <div className="cmp-selection-row-tsx">
-              <select
-                className="floating-input"
-                value={compItemA}
-                onChange={(e) => setCompItemA(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '11px 14px',
-                  borderRadius: 10,
-                  background: 'var(--surface2, #0f172a)',
-                  border: '1px solid var(--border, rgba(255,255,255,0.08))',
-                  color: '#fff',
-                  fontSize: '0.9rem',
-                }}
-              >
-                <option value="">Seleccione Elemento A...</option>
-                {optionsList.map((o) => (
-                  <option key={o.val} value={o.val}>
-                    {o.text}
-                  </option>
-                ))}
-              </select>
+              {compMode === 'producto' ? (
+                <ProductPickerInput
+                  products={products}
+                  value={compItemA}
+                  onSelect={(p) => setCompItemA(String(p.id))}
+                  placeholder="Seleccione Elemento A..."
+                  formatMeta={(p) => `RD$ ${Number(p.precio || 0).toFixed(2)} • Stock: ${p.stock ?? 0}`}
+                />
+              ) : (
+                <select
+                  className="floating-input"
+                  value={compItemA}
+                  onChange={(e) => setCompItemA(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '11px 14px',
+                    borderRadius: 10,
+                    background: 'var(--surface2, #0f172a)',
+                    border: '1px solid var(--border, rgba(255,255,255,0.08))',
+                    color: '#fff',
+                    fontSize: '0.9rem',
+                  }}
+                >
+                  <option value="">Seleccione Elemento A...</option>
+                  {optionsList.map((o) => (
+                    <option key={o.val} value={o.val}>
+                      {o.text}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <div className="cmp-vs-circle-tsx">
                 VS
               </div>
 
-              <select
-                className="floating-input"
-                value={compItemB}
-                onChange={(e) => setCompItemB(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '11px 14px',
-                  borderRadius: 10,
-                  background: 'var(--surface2, #0f172a)',
-                  border: '1px solid var(--border, rgba(255,255,255,0.08))',
-                  color: '#fff',
-                  fontSize: '0.9rem',
-                }}
-              >
-                <option value="">Seleccione Elemento B...</option>
-                {optionsList.map((o) => (
-                  <option key={o.val} value={o.val}>
-                    {o.text}
-                  </option>
-                ))}
-              </select>
+              {compMode === 'producto' ? (
+                <ProductPickerInput
+                  products={products}
+                  value={compItemB}
+                  onSelect={(p) => setCompItemB(String(p.id))}
+                  placeholder="Seleccione Elemento B..."
+                  formatMeta={(p) => `RD$ ${Number(p.precio || 0).toFixed(2)} • Stock: ${p.stock ?? 0}`}
+                />
+              ) : (
+                <select
+                  className="floating-input"
+                  value={compItemB}
+                  onChange={(e) => setCompItemB(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '11px 14px',
+                    borderRadius: 10,
+                    background: 'var(--surface2, #0f172a)',
+                    border: '1px solid var(--border, rgba(255,255,255,0.08))',
+                    color: '#fff',
+                    fontSize: '0.9rem',
+                  }}
+                >
+                  <option value="">Seleccione Elemento B...</option>
+                  {optionsList.map((o) => (
+                    <option key={o.val} value={o.val}>
+                      {o.text}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             {/* Tarjetas Frente a Frente (1 columna en teléfono, 2 en PC) */}
@@ -335,28 +371,13 @@ export const ComparadorProductosView: React.FC<ComparadorProductosViewProps> = (
             </div>
 
             <div style={{ marginBottom: 14 }}>
-              <select
+              <ProductPickerInput
+                products={products}
                 value={compEntradasProd}
-                onChange={(e) => setCompEntradasProd(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '11px 14px',
-                  background: '#0d1322',
-                  border: '1px solid #243052',
-                  borderRadius: 10,
-                  color: '#f8fafc',
-                  fontSize: '0.88rem',
-                  fontWeight: 600,
-                  boxSizing: 'border-box',
-                }}
-              >
-                <option value="">📦 Todos los productos con entradas registradas</option>
-                {products.map((p) => (
-                  <option key={p.id} value={String(p.id)}>
-                    {p.nombre}
-                  </option>
-                ))}
-              </select>
+                onSelect={(p) => setCompEntradasProd(String(p.id))}
+                onClear={() => setCompEntradasProd('')}
+                placeholder="📦 Todos los productos con entradas registradas (filtrar...)"
+              />
             </div>
 
             <div className="table-scroll-wrap-tsx tsx-table-card" style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch', width: '100%', background: '#0d1322', border: '1px solid #1e293b', borderRadius: 10 }}>
@@ -374,7 +395,7 @@ export const ComparadorProductosView: React.FC<ComparadorProductosViewProps> = (
                 </thead>
                 <tbody>
                   {entradasFiltradas.map((h) => {
-                    const prod = products.find((p) => p.id === h.producto_id);
+                    const prod = productsById.get(h.producto_id);
                     const costo = Number(h.costo_unitario ?? prod?.costo ?? 0);
                     const precio = Number(h.precio_unitario ?? prod?.precio ?? 0);
                     const marg = precio > 0 ? Math.round(((precio - costo) / precio) * 100) : 0;
@@ -390,13 +411,15 @@ export const ComparadorProductosView: React.FC<ComparadorProductosViewProps> = (
                         </td>
                         <td style={{ padding: '12px 14px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                            {prod?.imagen ? (
-                              <img
-                                src={prod.imagen}
-                                alt=""
-                                style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'contain', background: '#fff', padding: 2 }}
-                              />
-                            ) : null}
+                            <img
+                              src={prod?.imagen || '/assets/products/caja-placeholder.svg'}
+                              alt=""
+                              onError={(e) => {
+                                e.currentTarget.onerror = null;
+                                e.currentTarget.src = '/assets/products/caja-placeholder.svg';
+                              }}
+                              style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'contain', background: '#fff', padding: 2 }}
+                            />
                             <strong style={{ color: '#ffffff', fontSize: '0.88rem' }}>
                               {h.producto_nombre || prod?.nombre || `#${h.producto_id}`}
                             </strong>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback, useDeferredValue } from 'react';
 import jsQR from 'jsqr';
 import {
   ShoppingCart,
@@ -57,6 +57,7 @@ import { HistorialPreciosModal } from './pos/HistorialPreciosModal';
 import { InventarioDashboardVisual } from './pos/InventarioDashboardVisual';
 import { ExcelImportExportModal } from './pos/ExcelImportExportModal';
 import { BalanzaDigitalModal, esProductoPorPeso, BalanzaConfirmData } from './pos/BalanzaDigitalModal';
+import { VirtualizedPosGrid } from './pos/VirtualizedPosGrid';
 import { cloudBackupService } from '../services/cloudBackupService';
 import { PistolaReceiverModal } from './pos/PistolaReceiverModal';
 import {
@@ -383,31 +384,41 @@ export const DEFAULT_ERP_PRODUCTS: ErpProducto[] = [
   },
 ];
 
+const ES_COLLATOR = new Intl.Collator('es', { sensitivity: 'base' });
+
+const LOCAL_DEMO_IMG_MAP: Record<string, string> = {
+  'batida de guineo': '/assets/products/batida-guineo.jpg',
+  'batido de lechosa': '/assets/products/batido-lechosa.jpg',
+  'batido de mango': '/assets/products/batido-mango.jpg',
+  'hamburguesa clasica': '/assets/products/hamburguesa-clasica.jpg',
+  'hamburguesa con huevo': '/assets/products/hamburguesa-huevo.jpg',
+  'hamburguesa doble': '/assets/products/hamburguesa-doble.jpg',
+  'hamburguesa doble especial': '/assets/products/hamburguesa-especial.jpg',
+  'hot dog brasileño': '/assets/products/hotdog-brasileno.jpg',
+  'hot dog clasico': '/assets/products/hotdog-clasico.jpg',
+  'nectar sabor pera petit 330 ml': '/assets/products/nectar-pera.jpg',
+};
+const DEFAULT_PRODUCT_BOX_IMG = '/assets/products/caja-placeholder.svg';
+const LOCAL_DEMO_IMG_ENTRIES = Object.entries(LOCAL_DEMO_IMG_MAP);
+const JUNK_IMAGE_VALUES = new Set(['null', 'undefined', 'sin imagen', 'none', 'n/a', '-', 'no image']);
+
 function sanitizarImagenesPos(prods: ErpProducto[]): ErpProducto[] {
-  const localMap: Record<string, string> = {
-    'batida de guineo': '/assets/products/batida-guineo.jpg',
-    'batido de lechosa': '/assets/products/batido-lechosa.jpg',
-    'batido de mango': '/assets/products/batido-mango.jpg',
-    'hamburguesa clasica': '/assets/products/hamburguesa-clasica.jpg',
-    'hamburguesa con huevo': '/assets/products/hamburguesa-huevo.jpg',
-    'hamburguesa doble': '/assets/products/hamburguesa-doble.jpg',
-    'hamburguesa doble especial': '/assets/products/hamburguesa-especial.jpg',
-    'hot dog brasileño': '/assets/products/hotdog-brasileno.jpg',
-    'hot dog clasico': '/assets/products/hotdog-clasico.jpg',
-    'nectar sabor pera petit 330 ml': '/assets/products/nectar-pera.jpg',
-  };
-  return prods.map(p => {
+  return prods.map((p) => {
     const key = (p.nombre || '').trim().toLowerCase();
-    let img = localMap[key] || p.imagen;
-    if (!img || img.includes('unsplash.com')) {
-      for (const [k, v] of Object.entries(localMap)) {
-        if (key.includes(k) || k.includes(key)) {
-          img = v;
+    const rawImg = typeof p.imagen === 'string' ? p.imagen.trim() : '';
+    let img = LOCAL_DEMO_IMG_MAP[key] || (JUNK_IMAGE_VALUES.has(rawImg.toLowerCase()) ? '' : rawImg);
+    if (img && img.includes('unsplash.com')) {
+      let replaced = '';
+      for (let i = 0; i < LOCAL_DEMO_IMG_ENTRIES.length; i++) {
+        const [k, v] = LOCAL_DEMO_IMG_ENTRIES[i];
+        if (key.includes(k)) {
+          replaced = v;
           break;
         }
       }
+      img = replaced;
     }
-    return { ...p, imagen: img };
+    return img === p.imagen ? p : { ...p, imagen: img };
   });
 }
 
@@ -437,23 +448,6 @@ function loadSavedProducts(isDemo: boolean): ErpProducto[] {
     }
   } catch {}
   return [];
-}
-
-function getCategoryPillInfo(cat?: string, subcat?: string) {
-  const combined = ((cat || '') + ' ' + (subcat || '')).toUpperCase();
-  if (combined.includes('COMBO') || combined.includes('KIT')) {
-    return { icon: '🍱', label: 'KIT / COMBO' };
-  }
-  if (combined.includes('BEBIDA') || combined.includes('BATIDO') || combined.includes('JUGO') || combined.includes('NECTAR')) {
-    return { icon: '🧃', label: (cat || 'BEBIDAS').toUpperCase() };
-  }
-  if (combined.includes('HAMBURGUESA') || combined.includes('BURGER')) {
-    return { icon: '🍔', label: (cat || 'HAMBURGUESA').toUpperCase() };
-  }
-  if (combined.includes('HOT DOG') || combined.includes('PERRO')) {
-    return { icon: '🌭', label: (cat || 'HOT DOGS').toUpperCase() };
-  }
-  return { icon: '🏷️', label: (cat || 'PRODUCTO').toUpperCase() };
 }
 
 interface AdminPosViewProps {
@@ -743,10 +737,6 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         }
         return p;
       });
-      try {
-        const storageKey = store.isDemoSession() ? 'mdr_pos_demo_products' : 'mdr_pos_real_products';
-        localStorage.setItem(storageKey, JSON.stringify(updated));
-      } catch {}
       return updated;
     });
   };
@@ -827,7 +817,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     const isDemo = store.isDemoSession();
     const timerId = setTimeout(() => {
       void supabaseCache.setProductos(products, isDemo);
-    }, 80);
+    }, 300);
     return () => clearTimeout(timerId);
   }, [products]);
 
@@ -1142,10 +1132,13 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
 
   // Filtros en vistas secundarias (Productos, Cotizaciones, Historial)
   const [prodTableSearch, setProdTableSearch] = useState('');
+  const deferredProdTableSearch = useDeferredValue(prodTableSearch);
   const [prodCatFilter, setProdCatFilter] = useState('Todas');
   const [prodSubCatFilter, setProdSubCatFilter] = useState('Todas');
   const [prodMarcaFilter, setProdMarcaFilter] = useState('Todas');
   const [prodEstadoFilter, setProdEstadoFilter] = useState<'Todos' | 'Activo' | 'Inactivo'>('Todos');
+  const [prodTablePage, setProdTablePage] = useState(1);
+  const PROD_TABLE_PAGE_SIZE = 50;
 
   const allSubcategorias = useMemo(() => {
     const set = new Set<string>();
@@ -1163,7 +1156,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   }, [categorias, products]);
 
   const filteredTableProducts = useMemo(() => {
-    const q = prodTableSearch.toLowerCase().trim();
+    const q = deferredProdTableSearch.toLowerCase().trim();
     return products.filter((p) => {
       if (prodCatFilter !== 'Todas' && p.categoria !== prodCatFilter) return false;
       if (prodSubCatFilter !== 'Todas' && p.subcategoria !== prodSubCatFilter) return false;
@@ -1179,7 +1172,18 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         String(p.id) === q
       );
     });
-  }, [products, prodTableSearch, prodCatFilter, prodSubCatFilter, prodMarcaFilter, prodEstadoFilter]);
+  }, [products, deferredProdTableSearch, prodCatFilter, prodSubCatFilter, prodMarcaFilter, prodEstadoFilter]);
+
+  useEffect(() => {
+    setProdTablePage(1);
+  }, [deferredProdTableSearch, prodCatFilter, prodSubCatFilter, prodMarcaFilter, prodEstadoFilter]);
+
+  const totalProdTablePages = Math.max(1, Math.ceil(filteredTableProducts.length / PROD_TABLE_PAGE_SIZE));
+  const safeProdTablePage = Math.min(prodTablePage, totalProdTablePages);
+  const paginatedTableProducts = useMemo(() => {
+    const start = (safeProdTablePage - 1) * PROD_TABLE_PAGE_SIZE;
+    return filteredTableProducts.slice(start, start + PROD_TABLE_PAGE_SIZE);
+  }, [filteredTableProducts, safeProdTablePage]);
   const [cotSearch, setCotSearch] = useState('');
   const [histSearch, setHistSearch] = useState('');
   const [histDesde, setHistDesde] = useState('');
@@ -1706,6 +1710,15 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     return Math.round(qty * unit * 100) / 100;
   };
 
+  // Mapa O(1) de productos por ID para combos y búsquedas rápidas
+  const productsByIdMap = useMemo(() => {
+    const map = new Map<number, ErpProducto>();
+    for (let i = 0; i < products.length; i++) {
+      map.set(products[i].id, products[i]);
+    }
+    return map;
+  }, [products]);
+
   // Generar productos POS para los kits y combos activos con validación dinámica de stock según sus componentes
   const comboProducts = useMemo(() => {
     return combosCatalogo
@@ -1717,7 +1730,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
           minPossible = 0;
         } else {
           for (const it of combo.items) {
-            const compProd = products.find((p) => p.id === it.productoId);
+            const compProd = productsByIdMap.get(it.productoId);
             const compStock = compProd ? Number(compProd.stock || 0) : 0;
             const required = Number(it.cantidad || 1);
             if (required <= 0) continue;
@@ -1782,10 +1795,35 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   }, [combosCatalogo, products]);
 
   // Listas únicas para selectores (incluye combos activos en primer plano y productos regulares)
+  // Pre-ordenadas una sola vez cuando cambia el catálogo, para que filtrar sea O(N) sin re-ordenar 4000+ elementos en cada tecla
   const activeProducts = useMemo(() => {
     const regular = products.filter((p) => p.estado !== 'Inactivo');
-    return [...comboProducts, ...regular];
+    const combined = [...comboProducts, ...regular];
+    combined.sort((a, b) => {
+      const hasStockA = Number(a.stock || 0) > 0;
+      const hasStockB = Number(b.stock || 0) > 0;
+      if (hasStockA && !hasStockB) return -1;
+      if (!hasStockA && hasStockB) return 1;
+      const isComboA = (a as any).es_combo ? 1 : 0;
+      const isComboB = (b as any).es_combo ? 1 : 0;
+      if (isComboA !== isComboB) return isComboB - isComboA;
+      return ES_COLLATOR.compare(a.nombre || '', b.nombre || '');
+    });
+    return combined;
   }, [products, comboProducts]);
+
+  // Índices O(1) para escáner de código de barras / ID
+  const { activeByBarcodeMap, activeByIdMap } = useMemo(() => {
+    const byBarcode = new Map<string, ErpProducto>();
+    const byId = new Map<string, ErpProducto>();
+    for (let i = 0; i < activeProducts.length; i++) {
+      const p = activeProducts[i];
+      byId.set(String(p.id), p);
+      const code = String(p.codigo_barras || '').trim();
+      if (code) byBarcode.set(code, p);
+    }
+    return { activeByBarcodeMap: byBarcode, activeByIdMap: byId };
+  }, [activeProducts]);
 
   const inactiveCategoryNames = useMemo(() => {
     const set = new Set<string>();
@@ -1823,53 +1861,49 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     return Array.from(set).sort();
   }, [activeCategorias, activeProducts, inactiveCategoryNames]);
 
-  // Productos filtrados para la grilla POS:
+  const deferredPosSearch = useDeferredValue(search);
+  const posFilterKey = `${deferredPosSearch.trim()}|${deptoFilter}|${catFilter}|${marcaFilter}|${subFilter}`;
+
+  // Productos filtrados para la grilla POS (ya vienen pre-ordenados desde activeProducts):
   // 1. Oculta automáticamente productos de categorías inactivas
   // 2. Prioriza los productos CON STOCK delante (> 0) y coloca los agotados (stock 0) al final.
   const filteredProducts = useMemo(() => {
-    const list = activeProducts.filter((p) => {
-      const catName = (p.categoria || '').trim().toLowerCase();
-      if (catName && inactiveCategoryNames.has(catName)) {
-        return false;
+    const rawSearch = deferredPosSearch.trim();
+    const isClientSearch = rawSearch ? Boolean(findClientByCode(rawSearch)) : false;
+    const q = rawSearch && !isClientSearch ? rawSearch.toLowerCase() : '';
+    const hasCatExclusions = inactiveCategoryNames.size > 0;
+
+    if (!hasCatExclusions && deptoFilter === 'all' && catFilter === 'all' && marcaFilter === 'all' && subFilter === 'all' && !q) {
+      return activeProducts;
+    }
+
+    return activeProducts.filter((p) => {
+      if (hasCatExclusions) {
+        const catName = (p.categoria || '').trim().toLowerCase();
+        if (catName && inactiveCategoryNames.has(catName)) {
+          return false;
+        }
       }
       if (deptoFilter !== 'all' && (p.departamento || '') !== deptoFilter) return false;
       if (catFilter !== 'all' && (p.categoria || '') !== catFilter) return false;
       if (marcaFilter !== 'all' && (p.marca || '') !== marcaFilter) return false;
       if (subFilter !== 'all' && (p.subcategoria || '') !== subFilter) return false;
-      if (search.trim()) {
-        // Si el término de búsqueda coincide con una cuenta o código de cliente, NO filtrar el catálogo
-        if (findClientByCode(search.trim())) {
-          return true;
-        }
-        const q = search.toLowerCase().trim();
+      if (q) {
         const matchName = (p.nombre || '').toLowerCase().includes(q);
+        if (matchName) return true;
         const matchCode = String(p.codigo_barras || '').toLowerCase().includes(q);
+        if (matchCode) return true;
         const matchDesc = (p.descripcion || '').toLowerCase().includes(q);
-        if (!matchName && !matchCode && !matchDesc) return false;
+        if (!matchDesc) return false;
       }
       return true;
     });
+  }, [activeProducts, inactiveCategoryNames, deptoFilter, catFilter, marcaFilter, subFilter, deferredPosSearch]);
 
-    // Ordenar: productos con stock (> 0) siempre DELANTE de los agotados (stock 0)
-    return [...list].sort((a, b) => {
-      const stockA = Number(a.stock || 0);
-      const stockB = Number(b.stock || 0);
-      const hasStockA = stockA > 0;
-      const hasStockB = stockB > 0;
-
-      // Prioridad 1: Los que tienen stock van primero
-      if (hasStockA && !hasStockB) return -1;
-      if (!hasStockA && hasStockB) return 1;
-
-      // Prioridad 2: Si ambos tienen stock o ambos están en 0, combos activos primero
-      const isComboA = (a as any).es_combo ? 1 : 0;
-      const isComboB = (b as any).es_combo ? 1 : 0;
-      if (isComboA !== isComboB) return isComboB - isComboA;
-
-      // Prioridad 3: Entre productos con stock, orden alfabético por nombre
-      return (a.nombre || '').localeCompare(b.nombre || '', 'es', { sensitivity: 'base' });
-    });
-  }, [activeProducts, inactiveCategoryNames, deptoFilter, catFilter, marcaFilter, subFilter, search]);
+  const handlePosProductClickRef = useRef<(p: ErpProducto) => void>(() => {});
+  const handlePosProductClick = useCallback((p: ErpProducto) => {
+    handlePosProductClickRef.current(p);
+  }, []);
 
   // Balanza Digital Helpers para productos por Libra / Peso / Dinero
   const pesoActualEnCarrito = useMemo(() => {
@@ -1964,6 +1998,23 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       }
       return [...prev, { producto: prod, cantidad: roundedInitialQty, precioUnitario: Number(prod.precio || 0) }];
     });
+  };
+
+  handlePosProductClickRef.current = (p: ErpProducto) => {
+    if (Number(p.stock || 0) <= 0) return;
+    if (esProductoPorPeso(p)) {
+      openBalanzaModal(p);
+      return;
+    }
+    setFlashProductId(null);
+    requestAnimationFrame(() => setFlashProductId(p.id));
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setFlashProductId(null), 650);
+    try { navigator.vibrate?.(25); } catch {}
+    const packQty = p.pack_cantidad ? Number(p.pack_cantidad) : 0;
+    const packPrice = p.pack_precio ? Number(p.pack_precio) : 0;
+    const hasPromoPack = packQty > 1 && packPrice > 0;
+    addToCart(p, hasPromoPack ? packQty : 1);
   };
 
   const setCartItemExactQty = (productId: number, qty: number) => {
@@ -2219,10 +2270,8 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
       }
     }, 15);
 
-    // Buscar en el catálogo de productos
-    const match = activeProducts.find(
-      (p) => String(p.codigo_barras || '').trim() === clean || String(p.id) === clean
-    );
+    // Buscar en el catálogo de productos en O(1)
+    const match = activeByBarcodeMap.get(clean) || activeByIdMap.get(clean);
     if (match) {
       if (esProductoPorPeso(match)) {
         openBalanzaModal(match);
@@ -2686,34 +2735,33 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
         }
       }
 
-      // Descontar inventario tanto de productos regulares como de componentes de kits y combos
-      setProducts((prev) => {
-        const updated = prev.map((prod) => {
-          let totalDeduction = 0;
-          cart.forEach((c) => {
-            const pAny = c.producto as any;
-            if (pAny.es_combo && Array.isArray(pAny.combo_items)) {
-              // Descontar componente según la cantidad configurada en el combo * cantidad de combos vendidos
-              const comp = pAny.combo_items.find((it: any) => it.productoId === prod.id);
-              if (comp) {
-                totalDeduction += Number(comp.cantidad || 1) * c.cantidad;
-              }
-            } else if (c.producto.id === prod.id) {
-              totalDeduction += c.cantidad;
-            }
-          });
-          if (totalDeduction === 0) return prod;
-          return {
-            ...prod,
-            stock: Math.round(Math.max(0, Number(prod.stock || 0) - totalDeduction) * 10000) / 10000,
-          };
-        });
-        try {
-          const storageKey = store.isDemoSession() ? 'mdr_pos_demo_products' : 'mdr_pos_real_products';
-          localStorage.setItem(storageKey, JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
+      // Descontar inventario tanto de productos regulares como de componentes de kits y combos (O(N) con Map)
+      const deductionMap = new Map<number, number>();
+      for (let i = 0; i < cart.length; i++) {
+        const c = cart[i];
+        const pAny = c.producto as any;
+        if (pAny.es_combo && Array.isArray(pAny.combo_items)) {
+          for (let j = 0; j < pAny.combo_items.length; j++) {
+            const it = pAny.combo_items[j];
+            const addDed = Number(it.cantidad || 1) * c.cantidad;
+            deductionMap.set(it.productoId, (deductionMap.get(it.productoId) || 0) + addDed);
+          }
+        } else {
+          deductionMap.set(c.producto.id, (deductionMap.get(c.producto.id) || 0) + c.cantidad);
+        }
+      }
+      if (deductionMap.size > 0) {
+        setProducts((prev) =>
+          prev.map((prod) => {
+            const totalDeduction = deductionMap.get(prod.id);
+            if (!totalDeduction) return prod;
+            return {
+              ...prod,
+              stock: Math.round(Math.max(0, Number(prod.stock || 0) - totalDeduction) * 10000) / 10000,
+            };
+          })
+        );
+      }
 
       const combosVendidos = cart.filter((c) => (c.producto as any).es_combo);
       if (combosVendidos.length > 0) {
@@ -3074,6 +3122,14 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     () => products.filter((p) => p.estado !== 'Inactivo' && Number(p.stock || 0) <= Number(p.stock_minimo ?? 5)),
     [products]
   );
+  const [lowStockPage, setLowStockPage] = useState(1);
+  const LOW_STOCK_PAGE_SIZE = 50;
+  const totalLowStockPages = Math.max(1, Math.ceil(lowStockProducts.length / LOW_STOCK_PAGE_SIZE));
+  const safeLowStockPage = Math.min(lowStockPage, totalLowStockPages);
+  const paginatedLowStockProducts = useMemo(() => {
+    const start = (safeLowStockPage - 1) * LOW_STOCK_PAGE_SIZE;
+    return lowStockProducts.slice(start, start + LOW_STOCK_PAGE_SIZE);
+  }, [lowStockProducts, safeLowStockPage]);
 
   const filteredVentasHistory = useMemo(() => {
     const q = histSearch.toLowerCase().trim();
@@ -3743,175 +3799,15 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                   </div>
                 </div>
 
-                <div
-                  className="products-grid"
-                  id="productsGrid"
-                  style={{
-                    gridTemplateColumns: window.innerWidth > 991
-                      ? `repeat(auto-fill, minmax(${Math.round(180 * (zoomLevel / 100))}px, 1fr))`
-                      : undefined
-                  }}
-                >
-                  {filteredProducts.length === 0 ? (
-                    <div className="empty-state" style={{ gridColumn: '1 / -1' }}>
-                      <div className="empty-state-icon">📦</div>
-                      <p>No se encontraron productos con esos filtros</p>
-                    </div>
-                  ) : (
-                    filteredProducts.map((p) => {
-                      const stock = Number(p.stock || 0);
-                      const isOut = stock <= 0;
-                      const pill = getCategoryPillInfo(p.categoria, p.subcategoria);
-                      const subtag = (p.subcategoria || p.categoria || p.marca || 'General').toUpperCase();
-                      const imgHeight = Math.round(165 * (zoomLevel / 100));
-
-                      return (
-                        <div
-                          key={p.id}
-                          className={`product-card ${isOut ? 'out-of-stock' : ''} ${flashProductId === p.id ? 'product-card-added' : ''}`}
-                          onClick={() => {
-                            if (isOut) return;
-                            if (esProductoPorPeso(p)) {
-                              openBalanzaModal(p);
-                              return;
-                            }
-                            setFlashProductId(null);
-                            requestAnimationFrame(() => setFlashProductId(p.id));
-                            if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
-                            flashTimerRef.current = window.setTimeout(() => setFlashProductId(null), 650);
-                            try { navigator.vibrate?.(25); } catch {}
-                            const packQty = p.pack_cantidad ? Number(p.pack_cantidad) : 0;
-                            const packPrice = p.pack_precio ? Number(p.pack_precio) : 0;
-                            const hasPromoPack = packQty > 1 && packPrice > 0;
-                            addToCart(p, hasPromoPack ? packQty : 1);
-                          }}
-                          style={{ cursor: isOut ? 'not-allowed' : 'pointer' }}
-                        >
-                          {flashProductId === p.id && (
-                            <span className="product-added-badge">
-                              +{Boolean(p.pack_cantidad && Number(p.pack_cantidad) > 1 && p.pack_precio && Number(p.pack_precio) > 0)
-                                ? `${p.pack_cantidad} ✓ (Oferta)`
-                                : '1 ✓'}
-                            </span>
-                          )}
-                          {/* Contenedor blanco con imagen amplia y pastillas */}
-                          <div className="product-img-box" style={{ height: `${imgHeight}px`, minHeight: `${imgHeight}px` }}>
-                            {/* Pastilla superior izquierda: [ 🧃 BEBIDAS ] o [ 🍱 KIT / COMBO ] */}
-                            <div
-                              className="product-cat-pill"
-                              style={(p as any).es_combo ? { background: 'linear-gradient(135deg, #10b981, #059669)', color: '#ffffff', fontWeight: 800 } : undefined}
-                            >
-                              <span>{(p as any).es_combo ? '🍱' : pill.icon}</span>
-                              <span>{(p as any).es_combo ? 'COMBO KIT' : pill.label}</span>
-                            </div>
-
-                            {/* Pastilla superior derecha para productos pesables */}
-                            {esProductoPorPeso(p) && (
-                              <div
-                                style={{
-                                  position: 'absolute',
-                                  top: 8,
-                                  right: 8,
-                                  background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-                                  color: '#ffffff',
-                                  fontSize: '0.66rem',
-                                  fontWeight: 900,
-                                  padding: '3px 7px',
-                                  borderRadius: 7,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 3,
-                                  boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
-                                  zIndex: 2,
-                                }}
-                              >
-                                <Scale size={11} />
-                                <span>{p.unidad_medida || 'Libra'}</span>
-                              </div>
-                            )}
-
-                            {/* Imagen que llena naturalmente el fondo blanco */}
-                            {p.imagen ? (
-                              <img
-                                src={p.imagen}
-                                alt={p.nombre}
-                                loading="lazy"
-                                onError={(e) => {
-                                  e.currentTarget.onerror = null;
-                                  e.currentTarget.src = '/assets/products/hamburguesa-clasica.jpg';
-                                }}
-                              />
-                            ) : (
-                              <span style={{ fontSize: '3rem' }}>{(p as any).es_combo ? '🍱' : '📦'}</span>
-                            )}
-                          </div>
-
-                          {/* Cuerpo de la tarjeta exactamente idéntico al diseño de referencia */}
-                          <div className="product-body">
-                            <div className="product-name-label" title={p.nombre}>
-                              {p.nombre}
-                            </div>
-
-                            <div className="product-subtag-label">
-                              <span>•</span>
-                              <span>{(p as any).es_combo ? 'KITS Y COMBOS' : subtag}</span>
-                            </div>
-
-                            {showDescriptions && p.descripcion && (
-                              <div
-                                style={{
-                                  fontSize: '0.74rem',
-                                  color: '#94a3b8',
-                                  marginBottom: 6,
-                                  whiteSpace: 'pre-line',
-                                }}
-                              >
-                                {p.descripcion}
-                              </div>
-                            )}
-
-                            <div className="product-bottom-row">
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
-                                <span className="product-price-cyan" style={{ whiteSpace: 'nowrap' }}>
-                                  {fmtUnitPrice(p.precio)}
-                                  {esProductoPorPeso(p) && (
-                                    <span style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700, marginLeft: 2 }}>
-                                      /{p.unidad_medida ? p.unidad_medida.slice(0, 3).toLowerCase() : 'lb'}
-                                    </span>
-                                  )}
-                                </span>
-                                {Boolean(p.pack_cantidad && p.pack_precio) && (
-                                  <span
-                                    title={`Oferta: ${p.pack_cantidad} unidades por RD$ ${p.pack_precio}`}
-                                    style={{
-                                      fontSize: '0.68rem',
-                                      fontWeight: 800,
-                                      color: '#7e22ce',
-                                      background: '#f3e8ff',
-                                      border: '1px solid #d8b4fe',
-                                      padding: '1px 5px',
-                                      borderRadius: '4px',
-                                      whiteSpace: 'nowrap',
-                                      width: 'fit-content',
-                                    }}
-                                  >
-                                    🎁 {p.pack_cantidad} x {fmt(Number(p.pack_precio || 0))}
-                                  </span>
-                                )}
-                              </div>
-                              <span
-                                className="product-stock-pill"
-                                style={(p as any).es_combo ? { background: '#0b101e', color: isOut ? '#ef4444' : '#34d399', border: '1px solid #1e293b' } : undefined}
-                              >
-                                {(p as any).es_combo ? (isOut ? '0 kits (Agotado)' : `${stock} kits disponibles`) : stock}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
+                <VirtualizedPosGrid
+                  products={filteredProducts}
+                  zoomLevel={zoomLevel}
+                  showDescriptions={showDescriptions}
+                  flashProductId={flashProductId}
+                  filterKey={posFilterKey}
+                  defaultBoxImg={DEFAULT_PRODUCT_BOX_IMG}
+                  onProductClick={handlePosProductClick}
+                />
               </div>
             </div>
 
@@ -3960,9 +3856,16 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                               <img
                                 src={item.producto.imagen}
                                 alt={item.producto.nombre}
+                                onError={(e) => {
+                                  e.currentTarget.onerror = null;
+                                  e.currentTarget.src = DEFAULT_PRODUCT_BOX_IMG;
+                                }}
                               />
                             ) : (
-                              <span>📦</span>
+                              <img
+                                src={DEFAULT_PRODUCT_BOX_IMG}
+                                alt={item.producto.nombre}
+                              />
                             )}
                           </div>
                           <div className="cart-item-details">
@@ -4644,10 +4547,11 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
             </div>
 
             {/* ══════════════════════════════════════════════════════════════════
-                VISTA MÓVIL: CARD LIST RESPONSIVA (Oculta en Escritorio)
+                VISTA MÓVIL: CARD LIST RESPONSIVA (Solo renderizada en móvil)
                 ══════════════════════════════════════════════════════════════════ */}
+            {isMobile && (
             <div className="productos-mobile-cards" style={{ marginTop: 16 }}>
-              {filteredTableProducts.map((p) => {
+              {paginatedTableProducts.map((p) => {
                 const precioNum = Number(p.precio || 0);
                 const costoNum = Number(p.costo || 0);
                 const gananciaNum = precioNum - costoNum;
@@ -4693,10 +4597,19 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                           <img
                             src={p.imagen}
                             alt={p.nombre}
+                            loading="lazy"
+                            onError={(e) => {
+                              e.currentTarget.onerror = null;
+                              e.currentTarget.src = DEFAULT_PRODUCT_BOX_IMG;
+                            }}
                             style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                           />
                         ) : (
-                          <span style={{ fontSize: '1.5rem' }}>📦</span>
+                          <img
+                            src={DEFAULT_PRODUCT_BOX_IMG}
+                            alt={p.nombre}
+                            style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                          />
                         )}
                       </div>
 
@@ -4971,10 +4884,12 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 </div>
               )}
             </div>
+            )}
 
             {/* ══════════════════════════════════════════════════════════════════
-                VISTA ESCRITORIO: TABLA COMPLETA (Oculta en Móvil)
+                VISTA ESCRITORIO: TABLA COMPLETA (Solo renderizada en escritorio)
                 ══════════════════════════════════════════════════════════════════ */}
+            {!isMobile && (
             <div
               className="productos-desktop-table tsx-table-card"
               style={{
@@ -5000,7 +4915,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredTableProducts.map((p) => (
+                  {paginatedTableProducts.map((p) => (
                     <tr
                       key={p.id}
                       style={{
@@ -5038,10 +4953,19 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                             <img
                               src={p.imagen}
                               alt={p.nombre}
+                              loading="lazy"
+                              onError={(e) => {
+                                e.currentTarget.onerror = null;
+                                e.currentTarget.src = DEFAULT_PRODUCT_BOX_IMG;
+                              }}
                               style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                             />
                           ) : (
-                            <span style={{ fontSize: '1.25rem' }}>📦</span>
+                            <img
+                              src={DEFAULT_PRODUCT_BOX_IMG}
+                              alt={p.nombre}
+                              style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                            />
                           )}
                         </div>
                       </td>
@@ -5173,6 +5097,72 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 </tbody>
               </table>
             </div>
+            )}
+
+            {/* Barra de Paginación de Productos */}
+            {filteredTableProducts.length > 0 && (
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: '12px 16px',
+                  background: '#121727',
+                  border: '1px solid #222d47',
+                  borderRadius: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ fontSize: '0.82rem', color: '#94a3b8', fontWeight: 600 }}>
+                  Mostrando {(safeProdTablePage - 1) * PROD_TABLE_PAGE_SIZE + 1}–{Math.min(safeProdTablePage * PROD_TABLE_PAGE_SIZE, filteredTableProducts.length)} de {filteredTableProducts.length} productos
+                </span>
+                {totalProdTablePages > 1 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      disabled={safeProdTablePage <= 1}
+                      onClick={() => setProdTablePage((p) => Math.max(1, p - 1))}
+                      style={{
+                        background: '#1a2238',
+                        border: '1px solid #2e3d5e',
+                        color: '#f8fafc',
+                        borderRadius: 8,
+                        padding: '6px 12px',
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        cursor: safeProdTablePage <= 1 ? 'not-allowed' : 'pointer',
+                        opacity: safeProdTablePage <= 1 ? 0.5 : 1,
+                      }}
+                    >
+                      ← Anterior
+                    </button>
+                    <span style={{ fontSize: '0.82rem', color: '#e2e8f0', fontWeight: 700 }}>
+                      Página {safeProdTablePage} / {totalProdTablePages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeProdTablePage >= totalProdTablePages}
+                      onClick={() => setProdTablePage((p) => Math.min(totalProdTablePages, p + 1))}
+                      style={{
+                        background: '#1a2238',
+                        border: '1px solid #2e3d5e',
+                        color: '#f8fafc',
+                        borderRadius: 8,
+                        padding: '6px 12px',
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        cursor: safeProdTablePage >= totalProdTablePages ? 'not-allowed' : 'pointer',
+                        opacity: safeProdTablePage >= totalProdTablePages ? 0.5 : 1,
+                      }}
+                    >
+                      Siguiente →
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -5401,14 +5391,15 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
               {/* Dashboard Visual de Alertas con Recharts */}
               <InventarioDashboardVisual products={products} />
 
-              {/* VISTA MÓVIL: Tarjetas apiladas (Fiel a Captura 8) */}
+              {/* VISTA MÓVIL: Tarjetas apiladas (Solo en móvil) */}
+              {isMobile && (
               <div className="stockbajo-mobile-cards">
               {lowStockProducts.length === 0 ? (
                 <div style={{ background: '#121727', border: '1px solid #222d47', borderRadius: 14, padding: 28, textAlign: 'center', color: '#94a3b8' }}>
                   ✅ Todos los productos tienen buen nivel de stock
                 </div>
               ) : (
-                lowStockProducts.map((p) => (
+                paginatedLowStockProducts.map((p) => (
                   <div
                     key={p.id}
                     style={{
@@ -5495,8 +5486,10 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 ))
               )}
             </div>
+            )}
 
-            {/* VISTA ESCRITORIO: Tabla (Oculta en móvil vía CSS) */}
+            {/* VISTA ESCRITORIO: Tabla (Solo en escritorio) */}
+            {!isMobile && (
             <div className="stockbajo-desktop-table tsx-table-card">
               <table className="tsx-table">
                 <thead>
@@ -5517,7 +5510,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    lowStockProducts.map((p) => (
+                    paginatedLowStockProducts.map((p) => (
                       <tr key={p.id}>
                         <td style={{ fontWeight: 700 }}>{p.nombre}</td>
                         <td>{p.categoria || 'General'}</td>
@@ -5544,6 +5537,69 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                 </tbody>
               </table>
             </div>
+            )}
+
+            {lowStockProducts.length > LOW_STOCK_PAGE_SIZE && (
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: '12px 16px',
+                  background: '#121727',
+                  border: '1px solid #222d47',
+                  borderRadius: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ fontSize: '0.82rem', color: '#94a3b8', fontWeight: 600 }}>
+                  Mostrando {(safeLowStockPage - 1) * LOW_STOCK_PAGE_SIZE + 1}–{Math.min(safeLowStockPage * LOW_STOCK_PAGE_SIZE, lowStockProducts.length)} de {lowStockProducts.length} alertas
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    disabled={safeLowStockPage <= 1}
+                    onClick={() => setLowStockPage((p) => Math.max(1, p - 1))}
+                    style={{
+                      background: '#1a2238',
+                      border: '1px solid #2e3d5e',
+                      color: '#f8fafc',
+                      borderRadius: 8,
+                      padding: '6px 12px',
+                      fontSize: '0.8rem',
+                      fontWeight: 700,
+                      cursor: safeLowStockPage <= 1 ? 'not-allowed' : 'pointer',
+                      opacity: safeLowStockPage <= 1 ? 0.5 : 1,
+                    }}
+                  >
+                    ← Anterior
+                  </button>
+                  <span style={{ fontSize: '0.82rem', color: '#e2e8f0', fontWeight: 700 }}>
+                    Página {safeLowStockPage} / {totalLowStockPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeLowStockPage >= totalLowStockPages}
+                    onClick={() => setLowStockPage((p) => Math.min(totalLowStockPages, p + 1))}
+                    style={{
+                      background: '#1a2238',
+                      border: '1px solid #2e3d5e',
+                      color: '#f8fafc',
+                      borderRadius: 8,
+                      padding: '6px 12px',
+                      fontSize: '0.8rem',
+                      fontWeight: 700,
+                      cursor: safeLowStockPage >= totalLowStockPages ? 'not-allowed' : 'pointer',
+                      opacity: safeLowStockPage >= totalLowStockPages ? 0.5 : 1,
+                    }}
+                  >
+                    Siguiente →
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

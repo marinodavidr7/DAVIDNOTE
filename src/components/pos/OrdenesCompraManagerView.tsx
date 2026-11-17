@@ -26,6 +26,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ErpProducto, ErpProveedor } from './ProductFormModal';
+import { ProductPickerInput } from './ProductPickerInput';
 import {
   purchaseOrderService,
   OrdenCompra,
@@ -1040,22 +1041,17 @@ export const OrdenesCompraManagerView: React.FC<OrdenesCompraManagerViewProps> =
                                   </div>
                                 ) : (
                                   <div>
-                                    <select
+                                    <ProductPickerInput
+                                      compact
+                                      products={products}
                                       value={linea.producto_id}
-                                      onChange={(e) =>
+                                      onSelect={(p) =>
                                         handleActualizarLinea(idx, {
-                                          producto_id: Number(e.target.value),
+                                          producto_id: Number(p.id),
                                         })
                                       }
-                                      className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                                    >
-                                      {products.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.nombre} (Stock: {p.stock} | Costo:{' '}
-                                          {fmt(p.costo || 0)})
-                                        </option>
-                                      ))}
-                                    </select>
+                                      formatMeta={(p) => `Stock: ${p.stock} | Costo: ${fmt(p.costo || 0)}`}
+                                    />
 
                                     {/* Alerta de sobreprecio visual amarilla */}
                                     {tieneSobreprecio && (

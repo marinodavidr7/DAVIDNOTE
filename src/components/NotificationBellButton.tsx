@@ -36,18 +36,19 @@ export const NotificationBellButton: React.FC<NotificationBellButtonProps> = ({
 
   return (
     <button
+      type="button"
       onClick={onClick}
       title={unreadCount > 0 ? `${unreadCount} notificaciones pendientes` : 'Centro de notificaciones'}
       aria-label={unreadCount > 0 ? `${unreadCount} notificaciones pendientes` : 'Centro de notificaciones'}
-      className={`relative transition flex items-center justify-center cursor-pointer active:scale-95 ${
+      className={`relative shrink-0 transition flex items-center justify-center cursor-pointer active:scale-95 ${
         className ? className : `p-2.5 rounded-2xl border ${defaultStyles}`
       }`}
     >
-      <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
+      <Bell className="w-5 h-5 shrink-0" />
 
       {/* Unread Counter Badge */}
       {unreadCount > 0 ? (
-        <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-red-600 text-white text-[10px] font-black rounded-full flex items-center justify-center shadow-lg border-2 border-slate-900 animate-pulse">
+        <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-[20px] px-1 bg-red-600 text-white text-[10px] font-black leading-none whitespace-nowrap rounded-full flex items-center justify-center shadow-lg border-2 border-slate-900 animate-pulse">
           {unreadCount > 9 ? '9+' : unreadCount}
         </span>
       ) : !hasPermission ? (

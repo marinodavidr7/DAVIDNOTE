@@ -125,37 +125,41 @@ function getUnifiedCategoriesAndDeptos(
   unifiedCats: Array<ErpCategoriaConfig & { activa?: boolean }>;
   unifiedDeptos: string[];
 } {
-  // 1. Recopilar todos los productos disponibles en el sistema
+  // 1. Recopilar todos los productos disponibles en el sistema en O(N)
   const allProds: ErpProducto[] = [];
+  const seenProdKeys = new Set<string>();
+  const pushUniqueProd = (p: ErpProducto) => {
+    if (!p) return;
+    const key = `${p.id ?? ''}::${(p.nombre || '').trim().toLowerCase()}`;
+    if (seenProdKeys.has(key)) return;
+    seenProdKeys.add(key);
+    allProds.push(p);
+  };
+
   if (Array.isArray(propProducts) && propProducts.length > 0) {
-    allProds.push(...propProducts);
+    for (let i = 0; i < propProducts.length; i++) {
+      pushUniqueProd(propProducts[i]);
+    }
+  } else {
+    try {
+      const rawReal = localStorage.getItem('mdr_pos_real_products');
+      if (rawReal) {
+        const parsed = JSON.parse(rawReal);
+        if (Array.isArray(parsed)) {
+          for (let i = 0; i < parsed.length; i++) pushUniqueProd(parsed[i]);
+        }
+      }
+    } catch {}
+    try {
+      const rawDemo = localStorage.getItem('mdr_pos_demo_products');
+      if (rawDemo) {
+        const parsed = JSON.parse(rawDemo);
+        if (Array.isArray(parsed)) {
+          for (let i = 0; i < parsed.length; i++) pushUniqueProd(parsed[i]);
+        }
+      }
+    } catch {}
   }
-  try {
-    const rawReal = localStorage.getItem('mdr_pos_real_products');
-    if (rawReal) {
-      const parsed = JSON.parse(rawReal);
-      if (Array.isArray(parsed)) {
-        parsed.forEach((p) => {
-          if (!allProds.some((ap) => ap.id === p.id && ap.nombre === p.nombre)) {
-            allProds.push(p);
-          }
-        });
-      }
-    }
-  } catch {}
-  try {
-    const rawDemo = localStorage.getItem('mdr_pos_demo_products');
-    if (rawDemo) {
-      const parsed = JSON.parse(rawDemo);
-      if (Array.isArray(parsed)) {
-        parsed.forEach((p) => {
-          if (!allProds.some((ap) => ap.id === p.id && ap.nombre === p.nombre)) {
-            allProds.push(p);
-          }
-        });
-      }
-    }
-  } catch {}
 
   // 2. Unificar Departamentos (usando Map con clave lowercase para deduplicar limpiamente)
   const deptosMap = new Map<string, string>();
@@ -191,8 +195,15 @@ function getUnifiedCategoriesAndDeptos(
 
   // Cargar categorías existentes (props y localStorage)
   const rawSourceCats: ErpCategoriaConfig[] = [];
+  const seenCatNames = new Set<string>();
   if (Array.isArray(propCategorias)) {
-    rawSourceCats.push(...propCategorias);
+    propCategorias.forEach((c) => {
+      const key = (c.nombre || '').toLowerCase();
+      if (key && !seenCatNames.has(key)) {
+        seenCatNames.add(key);
+        rawSourceCats.push(c);
+      }
+    });
   }
   try {
     const rawSaved = localStorage.getItem('mdr_categorias_tsx');
@@ -200,7 +211,9 @@ function getUnifiedCategoriesAndDeptos(
       const parsed = JSON.parse(rawSaved);
       if (Array.isArray(parsed)) {
         parsed.forEach((c) => {
-          if (!rawSourceCats.some((sc) => (sc.nombre || '').toLowerCase() === (c.nombre || '').toLowerCase())) {
+          const key = (c.nombre || '').toLowerCase();
+          if (key && !seenCatNames.has(key)) {
+            seenCatNames.add(key);
             rawSourceCats.push(c);
           }
         });
@@ -224,7 +237,14 @@ function getUnifiedCategoriesAndDeptos(
     });
   });
 
-  // Extraer e integrar categorías, subcategorías y marcas desde los productos reales
+  // Extraer e integrar categorías, subcategorías y marcas desde los productos reales (usando Sets auxiliares O(1))
+  const subSetByCat = new Map<string, Set<string>>();
+  const marcaSetByCat = new Map<string, Set<string>>();
+  catsMap.forEach((cat, key) => {
+    subSetByCat.set(key, new Set((cat.subcategorias || []).map((s) => s.toLowerCase())));
+    marcaSetByCat.set(key, new Set((cat.marcas || []).map((m) => m.toLowerCase())));
+  });
+
   allProds.forEach((p) => {
     const catName = (p.categoria || '').trim();
     if (!catName) return;
@@ -237,20 +257,26 @@ function getUnifiedCategoriesAndDeptos(
 
     const existing = catsMap.get(catKey);
     if (existing) {
-      // Si la categoría tiene departamento 'GENERAL' pero el producto tiene uno específico, asociarla a ese departamento
       if (pDepto && (!existing.departamento || existing.departamento.toUpperCase() === 'GENERAL')) {
         existing.departamento = pDepto;
       }
-      // Añadir subcategoría del producto si aún no está en la categoría
-      if (subTrim && !existing.subcategorias?.some((s) => s.toLowerCase() === subTrim.toLowerCase())) {
-        existing.subcategorias = [...(existing.subcategorias || []), subTrim];
+      if (subTrim) {
+        const subSet = subSetByCat.get(catKey)!;
+        const subLow = subTrim.toLowerCase();
+        if (!subSet.has(subLow)) {
+          subSet.add(subLow);
+          existing.subcategorias = [...(existing.subcategorias || []), subTrim];
+        }
       }
-      // Añadir marca del producto si aún no está en la categoría
-      if (marcaTrim && !existing.marcas?.some((m) => m.toLowerCase() === marcaTrim.toLowerCase())) {
-        existing.marcas = [...(existing.marcas || []), marcaTrim];
+      if (marcaTrim) {
+        const marcaSet = marcaSetByCat.get(catKey)!;
+        const marcaLow = marcaTrim.toLowerCase();
+        if (!marcaSet.has(marcaLow)) {
+          marcaSet.add(marcaLow);
+          existing.marcas = [...(existing.marcas || []), marcaTrim];
+        }
       }
     } else {
-      // Crear nueva categoría descubierta del catálogo de productos
       catsMap.set(catKey, {
         id: `cat-real-${catKey.replace(/\s+/g, '-')}`,
         nombre: catName,
@@ -260,6 +286,8 @@ function getUnifiedCategoriesAndDeptos(
         activa: true,
         estado: 'Activo',
       });
+      subSetByCat.set(catKey, new Set(subTrim ? [subTrim.toLowerCase()] : []));
+      marcaSetByCat.set(catKey, new Set(marcaTrim ? [marcaTrim.toLowerCase()] : []));
     }
   });
 

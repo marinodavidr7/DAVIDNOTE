@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import { X, Search, Tag, ShoppingBag, Plus } from 'lucide-react';
 
 export interface ProductItem {
@@ -54,6 +54,13 @@ export const ProductsModal: React.FC<ProductsModalProps> = ({
     return DEFAULT_PRODUCTS;
   });
 
+  const [visibleLimit, setVisibleLimit] = useState(60);
+  const deferredSearch = useDeferredValue(search);
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [deferredSearch, categoriaSel]);
+
   const categories = useMemo(() => {
     const set = new Set<string>();
     products.forEach(p => set.add(p.categoria));
@@ -61,14 +68,17 @@ export const ProductsModal: React.FC<ProductsModalProps> = ({
   }, [products]);
 
   const filtered = useMemo(() => {
+    const q = deferredSearch.toLowerCase().trim();
     return products.filter(p => {
       const matchCat = categoriaSel === 'todos' || p.categoria === categoriaSel;
-      const matchSearch =
-        p.nombre.toLowerCase().includes(search.toLowerCase()) ||
-        p.categoria.toLowerCase().includes(search.toLowerCase());
-      return matchCat && matchSearch;
+      if (!matchCat) return false;
+      if (!q) return true;
+      return (
+        p.nombre.toLowerCase().includes(q) ||
+        p.categoria.toLowerCase().includes(q)
+      );
     });
-  }, [products, search, categoriaSel]);
+  }, [products, deferredSearch, categoriaSel]);
 
   if (!isOpen) return null;
 
@@ -143,54 +153,67 @@ export const ProductsModal: React.FC<ProductsModalProps> = ({
               <p className="text-xs text-slate-400 mt-1">Prueba con otro término de búsqueda</p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-3 xl:grid-cols-4 gap-4 grid-productos">
-              {filtered.map(p => (
-                <div
-                  key={p.id}
-                  className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between group"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2 mb-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
-                        {p.categoria}
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-medium capitalize">
-                        {p.unidad}
-                      </span>
-                    </div>
-                    <h4 className="font-black text-sm text-slate-900 group-hover:text-blue-700 transition">
-                      {p.nombre}
-                    </h4>
-                  </div>
-
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-3 xl:grid-cols-4 gap-4 grid-productos">
+                {filtered.slice(0, visibleLimit).map(p => (
+                  <div
+                    key={p.id}
+                    className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between group"
+                  >
                     <div>
-                      <div className="text-[10px] text-slate-400 font-semibold">Precio Colmado</div>
-                      <div className="text-lg font-black text-slate-900">
-                        RD$ {p.precio.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
+                          {p.categoria}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-medium capitalize">
+                          {p.unidad}
+                        </span>
                       </div>
+                      <h4 className="font-black text-sm text-slate-900 group-hover:text-blue-700 transition">
+                        {p.nombre}
+                      </h4>
                     </div>
 
-                    {onSelectProduct ? (
-                      <button
-                        onClick={() => {
-                          onSelectProduct(p);
-                          onClose();
-                        }}
-                        className="py-1.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-2xs transition active:scale-95"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Anotar
-                      </button>
-                    ) : (
-                      <span className="w-7 h-7 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center text-xs font-bold">
-                        <Tag className="w-3.5 h-3.5" />
-                      </span>
-                    )}
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+                      <div>
+                        <div className="text-[10px] text-slate-400 font-semibold">Precio Colmado</div>
+                        <div className="text-lg font-black text-slate-900">
+                          RD$ {p.precio.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>
+                      </div>
+
+                      {onSelectProduct ? (
+                        <button
+                          onClick={() => {
+                            onSelectProduct(p);
+                            onClose();
+                          }}
+                          className="py-1.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-2xs transition active:scale-95"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Anotar
+                        </button>
+                      ) : (
+                        <span className="w-7 h-7 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center text-xs font-bold">
+                          <Tag className="w-3.5 h-3.5" />
+                        </span>
+                      )}
+                    </div>
                   </div>
+                ))}
+              </div>
+              {filtered.length > visibleLimit && (
+                <div className="mt-5 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit(v => v + 60)}
+                    className="px-5 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs rounded-xl border border-blue-200 transition"
+                  >
+                    Mostrar más productos ({filtered.length - visibleLimit} restantes)
+                  </button>
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
 

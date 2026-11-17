@@ -154,17 +154,22 @@ class SupabaseCacheService {
   public writeProductosLocalStorageSafe(productos: any[], isDemo: boolean): void {
     if (typeof localStorage === 'undefined') return;
     const storageKey = isDemo ? 'mdr_pos_demo_products' : 'mdr_pos_real_products';
+    const compactIfNeeded = () =>
+      productos.map((p) => {
+        if (typeof p?.imagen === 'string' && p.imagen.startsWith('data:image/') && p.imagen.length > 2048) {
+          return { ...p, imagen: '' };
+        }
+        return p;
+      });
     try {
-      localStorage.setItem(storageKey, JSON.stringify(productos));
+      if (productos.length > 1500) {
+        localStorage.setItem(storageKey, JSON.stringify(compactIfNeeded()));
+      } else {
+        localStorage.setItem(storageKey, JSON.stringify(productos));
+      }
     } catch {
       try {
-        const compact = productos.map((p) => {
-          if (typeof p?.imagen === 'string' && p.imagen.startsWith('data:image/') && p.imagen.length > 2048) {
-            return { ...p, imagen: '' };
-          }
-          return p;
-        });
-        localStorage.setItem(storageKey, JSON.stringify(compact));
+        localStorage.setItem(storageKey, JSON.stringify(compactIfNeeded()));
       } catch {}
     }
   }

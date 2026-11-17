@@ -538,15 +538,15 @@ export const RegistrarMovimientoView: React.FC<RegistrarMovimientoViewProps> = (
                               padding: 2,
                             }}
                           >
-                            {p.imagen ? (
-                              <img
-                                src={p.imagen}
-                                alt={p.nombre}
-                                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                              />
-                            ) : (
-                              <span style={{ fontSize: '1.1rem' }}>📦</span>
-                            )}
+                            <img
+                              src={p.imagen || '/assets/products/caja-placeholder.svg'}
+                              alt={p.nombre}
+                              onError={(e) => {
+                                e.currentTarget.onerror = null;
+                                e.currentTarget.src = '/assets/products/caja-placeholder.svg';
+                              }}
+                              style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                            />
                           </div>
                           <div>
                             <strong style={{ color: '#fff', fontSize: '0.88rem' }}>{p.nombre}</strong>
