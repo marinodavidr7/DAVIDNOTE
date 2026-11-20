@@ -112,8 +112,8 @@ export async function generarJwtLargaDuracion(
   };
 
   const nowSec = Math.floor(Date.now() / 1000);
-  // 10 años en el futuro = sesión indefinida hasta revocación
-  const expSec = nowSec + 10 * 365 * 24 * 60 * 60;
+  // Sesión persistente acotada a 30 días (no indefinida).
+  const expSec = nowSec + 30 * 24 * 60 * 60;
   const jti =
     typeof crypto !== 'undefined' && crypto.randomUUID
       ? crypto.randomUUID()
@@ -210,6 +210,23 @@ export function obtenerSesionPersistente(): {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed && parsed.token && parsed.usuario) {
+      const parts = String(parsed.token).split('.');
+      if (parts.length !== 3) return null;
+      try {
+        const payload = JSON.parse(base64UrlDecode(parts[1]));
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (!payload?.exp || payload.exp <= nowSec) {
+          localStorage.removeItem(PERSISTENT_SESSION_KEY);
+          localStorage.removeItem(PERSISTENT_TOKEN_KEY);
+          localStorage.removeItem('colmado_current_admin_user');
+          registrarTokenRevocado(payload?.jti || '');
+          return null;
+        }
+      } catch {
+        localStorage.removeItem(PERSISTENT_SESSION_KEY);
+        localStorage.removeItem(PERSISTENT_TOKEN_KEY);
+        return null;
+      }
       return parsed;
     }
     return null;
@@ -249,25 +266,22 @@ function uuidToNumericId(uuid: string): number {
   return Math.abs(hash);
 }
 
-const SUPERUSER_UUID = 'adce807a-6a87-48b2-bad2-95b5ff17af7c';
-
 function mapPerfilToUsuario(perfil: any): Usuario {
-  const isSuperDev =
-    String(perfil.id) === SUPERUSER_UUID ||
-    String(perfil.auth_user_id || '') === SUPERUSER_UUID;
+  // El rol viene ÚNICAMENTE de usuarios.rol (base de datos). Sin excepciones por UUID/email.
+  const rolRemoto = (perfil.rol || 'Cajero') as RolUsuario;
   return {
     id: uuidToNumericId(String(perfil.id)),
     uuid: String(perfil.id),
     nombre: perfil.nombre,
     email: perfil.email,
     password: '',
-    rol: isSuperDev ? ('Desarrollador' as RolUsuario) : ((perfil.rol || 'Cajero') as RolUsuario),
+    rol: rolRemoto,
     activo: perfil.activo !== false,
-    cargo: isSuperDev
-      ? 'Desarrollador Principal & Arquitectura'
-      : perfil.rol === 'Admin'
+    cargo: rolRemoto === 'Desarrollador'
+      ? 'Desarrollador'
+      : rolRemoto === 'Admin'
         ? 'Administrador'
-        : perfil.rol === 'Supervisor'
+        : rolRemoto === 'Supervisor'
           ? 'Supervisor'
           : 'Cajero',
     fechaCreacion: perfil.created_at,

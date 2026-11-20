@@ -6,6 +6,11 @@
     <title>Colmapp</title>
     <meta name="description" content="Colmapp - Sistema de gestión de fiados y clientes con soporte para Google Sheets y generación de APK / PWA móvil." />
     
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://script.google.com https://script.googleusercontent.com https://*.googleapis.com https://fonts.gstatic.com; manifest-src 'self'; worker-src 'self'">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
+    <meta http-equiv="X-Content-Type-Options" content="nosniff">
+    <meta http-equiv="Permissions-Policy" content="camera=(), microphone=(), geolocation=(), payment=()">
+
     <!-- PWA / Mobile Meta Tags -->
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#1e40af">
@@ -34,24 +39,7 @@
     <meta name="twitter:description" content="Colmapp - Sistema de gestión de fiados y clientes con soporte para Google Sheets y generación de APK / PWA móvil." />
     <meta name="twitter:image" content="/og-image.png" />
 
-    <script>
-      (function() {
-        try {
-          var origin = window.location.origin;
-          if (origin && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
-            var fullImg = origin + '/og-image.png';
-            var ogImg = document.querySelector('meta[property="og:image"]');
-            var ogSec = document.querySelector('meta[property="og:image:secure_url"]');
-            var twImg = document.querySelector('meta[name="twitter:image"]');
-            var ogUrl = document.querySelector('meta[property="og:url"]');
-            if (ogImg) ogImg.setAttribute('content', fullImg);
-            if (ogSec) ogSec.setAttribute('content', fullImg);
-            if (twImg) twImg.setAttribute('content', fullImg);
-            if (ogUrl) ogUrl.setAttribute('content', origin + window.location.pathname);
-          }
-        } catch(e) {}
-      })();
-    </script>
+    <script src="/og-meta.js"></script>
 
     <!-- Icons -->
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />

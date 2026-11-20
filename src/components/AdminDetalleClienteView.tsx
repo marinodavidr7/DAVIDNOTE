@@ -21,7 +21,8 @@ import {
   X,
   ArrowDownLeft,
   ChevronRight,
-  CheckCircle
+  CheckCircle,
+  RefreshCw
 } from 'lucide-react';
 import { store } from '../services/storeService';
 import {
@@ -55,6 +56,7 @@ export interface AdminDetalleClienteViewProps {
   setVistaTablaMovimientos: (val: boolean) => void;
   diaHoyNumero: number;
   onVolver: () => void;
+  onRecalcular: (clienteId: number) => void;
   onOpenDevMovementModal: (clienteId: number) => void;
   onOpenEditCliente: (cliente: ClienteCalculado) => void;
   onOpenDeleteCliente: (cliente: ClienteCalculado) => void;
@@ -85,6 +87,7 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
   setVistaTablaMovimientos,
   diaHoyNumero,
   onVolver,
+  onRecalcular,
   onOpenDevMovementModal,
   onOpenEditCliente,
   onOpenDeleteCliente,
@@ -520,6 +523,18 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
             <button
               type="button"
               onClick={() => {
+                vibrate(12);
+                onRecalcular(selectedClientDetail.id);
+              }}
+              className="w-10 h-10 rounded-xl bg-white/20 hover:bg-white/30 text-white transition flex items-center justify-center active:scale-95 cursor-pointer border-none shadow-xs"
+              title="Recalcular deuda y sincronizar con la nube"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 vibrate(10);
                 onOpenEditCliente(selectedClientDetail);
               }}
@@ -770,6 +785,19 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
               <span>{store.isDeveloperSession() ? '+ Mov (Dev)' : '+ Mov (Admin)'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              vibrate(12);
+              onRecalcular(selectedClientDetail.id);
+            }}
+            className="py-2 px-3 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 active:scale-95 cursor-pointer"
+            title="Recalcular deuda y sincronizar con la nube"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Recalcular</span>
+          </button>
 
           <button
             type="button"

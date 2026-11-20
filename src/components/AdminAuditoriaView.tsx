@@ -1,7 +1,20 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { ArrowLeft, Shield, Activity, Search } from 'lucide-react';
+import {
+  ArrowLeft,
+  Shield,
+  Activity,
+  Search,
+  Calculator,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  ChevronDown,
+  ChevronUp
+} from 'lucide-react';
 import { Movimiento } from '../types';
-import { store } from '../services/storeService';
+import { store, type AuditoriaSaldosMasivoResultado } from '../services/storeService';
+import { supabaseSync } from '../services/supabaseSyncService';
+import { formatoMoneda } from '../utils/paymentCycle';
 import { CashFlowTrendChart } from './CashFlowTrendChart';
 
 interface AdminAuditoriaViewProps {
@@ -20,6 +33,42 @@ export const AdminAuditoriaView: React.FC<AdminAuditoriaViewProps> = ({
   const [tick, setTick] = useState(0);
   const [busqueda, setBusqueda] = useState('');
   const [filtro, setFiltro] = useState<FiltroAuditoria>('todos');
+  const [auditando, setAuditando] = useState(false);
+  const [resultadoAuditoria, setResultadoAuditoria] = useState<AuditoriaSaldosMasivoResultado | null>(null);
+  const [avisoAuditoria, setAvisoAuditoria] = useState<string | null>(null);
+  const [mostrarDetalleAuditoria, setMostrarDetalleAuditoria] = useState(true);
+
+  const ejecutarAuditoriaMasiva = async () => {
+    vibrate(10);
+    setAuditando(true);
+    setAvisoAuditoria(null);
+    try {
+      const resultado = await supabaseSync.auditarYRecalcularSaldosMasivoSupabase();
+      // Sincronizar el dispositivo con la nube después de la auditoría
+      try {
+        await store.loadDataFromSupabase();
+      } catch (e) {
+        console.warn('No se pudo refrescar el store tras la auditoría:', e);
+      }
+      setResultadoAuditoria(resultado);
+      setMostrarDetalleAuditoria(true);
+      if (!resultado.ok) {
+        setAvisoAuditoria(
+          `⚠️ Auditoría con avisos (${resultado.errores.length}): ${resultado.errores.slice(0, 3).join(' · ')}`
+        );
+      } else if (resultado.corregidos.length === 0) {
+        setAvisoAuditoria(`✅ Auditoría completada: ${resultado.revisados} cliente(s) revisados, todos los saldos están correctos.`);
+      } else {
+        setAvisoAuditoria(
+          `✅ ${resultado.revisados} revisado(s) · ${resultado.corregidos.length} corregido(s). Los saldos y el estado FIFO fueron recalculados en Supabase.`
+        );
+      }
+    } catch (err: any) {
+      setAvisoAuditoria(`No se pudo completar la auditoría: ${err?.message || err}`);
+    } finally {
+      setAuditando(false);
+    }
+  };
 
   useEffect(() => {
     const refrescar = () => setTick((prev) => prev + 1);
@@ -142,6 +191,125 @@ export const AdminAuditoriaView: React.FC<AdminAuditoriaViewProps> = ({
 
         {/* Gráfico de flujo de caja (Recharts: Fiados vs Abonos últimos 30 días) */}
         <CashFlowTrendChart movimientos={historial.length > 0 ? historial : store.getHistorialAdmin()} />
+
+        {/* Auditoría y Recálculo Masivo de Saldos */}
+        <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <h3 className="font-extrabold text-sm md:text-base text-slate-900 flex items-center gap-2">
+              <Calculator className="w-4 h-4 text-violet-600" />
+              Auditoría y Recálculo Masivo de Saldos
+            </h3>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-violet-700 bg-violet-50 border border-violet-100 rounded-full px-2.5 py-1">
+              {resultadoAuditoria?.origen === 'rpc' ? 'RPC · Base de datos' : resultadoAuditoria?.origen === 'fallback' ? 'Respaldo JS' : 'Motor local'}
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Recorre <strong>todos</strong> los clientes: suma sus fiados a crédito (excluyendo compras al contado),
+            reparte los abonos con FIFO cronológico y fija el saldo exacto en cada cuenta. Corrige discrepancias
+            provocadas por movimientos o abonos borrados/editados.
+          </p>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <button
+              type="button"
+              onClick={ejecutarAuditoriaMasiva}
+              disabled={auditando}
+              className="px-5 py-2.5 bg-violet-700 hover:bg-violet-800 active:scale-[0.98] text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              {auditando ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Auditando y recalculando...
+                </>
+              ) : (
+                <>
+                  <Calculator className="w-4 h-4" />
+                  Auditar y Recalcular Saldos
+                </>
+              )}
+            </button>
+            {avisoAuditoria && (
+              <div className="flex items-start gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                {avisoAuditoria.startsWith('⚠️') ? (
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                )}
+                <span className="leading-snug">{avisoAuditoria}</span>
+              </div>
+            )}
+          </div>
+
+          {resultadoAuditoria && (
+            <div className="rounded-2xl border border-violet-100 bg-violet-50/40 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setMostrarDetalleAuditoria((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-4 py-2.5 text-xs font-bold text-violet-900 hover:bg-violet-50 transition cursor-pointer"
+              >
+                <span>
+                  {resultadoAuditoria.revisados} revisado(s) · {resultadoAuditoria.corregidos.length} corregido(s)
+                  {resultadoAuditoria.errores.length > 0 && ` · ${resultadoAuditoria.errores.length} aviso(s)`}
+                </span>
+                {mostrarDetalleAuditoria ? (
+                  <ChevronUp className="w-4 h-4 text-violet-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-violet-500" />
+                )}
+              </button>
+
+              {mostrarDetalleAuditoria && (
+                <div className="border-t border-violet-100">
+                  {resultadoAuditoria.corregidos.length === 0 ? (
+                    <div className="px-4 py-4 text-center text-xs font-semibold text-emerald-700">
+                      ✓ Ningún cliente requería corrección.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead>
+                          <tr className="text-[10px] uppercase tracking-wider text-violet-800 bg-violet-100/60">
+                            <th className="px-4 py-2 font-extrabold">Cliente</th>
+                            <th className="px-4 py-2 font-extrabold text-right">Fiados</th>
+                            <th className="px-4 py-2 font-extrabold text-right">Abonos</th>
+                            <th className="px-4 py-2 font-extrabold text-right">Anterior</th>
+                            <th className="px-4 py-2 font-extrabold text-right">Nuevo</th>
+                            <th className="px-4 py-2 font-extrabold text-right">Ajuste</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-violet-100">
+                          {resultadoAuditoria.corregidos.map((corr) => (
+                            <tr key={corr.idCliente} className="text-slate-700">
+                              <td className="px-4 py-2 font-bold">{corr.nombre}</td>
+                              <td className="px-4 py-2 text-right tabular-nums">{formatoMoneda(corr.fiadosTotal)}</td>
+                              <td className="px-4 py-2 text-right tabular-nums">{formatoMoneda(corr.abonosTotal)}</td>
+                              <td className="px-4 py-2 text-right tabular-nums">{formatoMoneda(corr.saldoAnterior)}</td>
+                              <td className="px-4 py-2 text-right font-bold tabular-nums">{formatoMoneda(corr.saldoNuevo)}</td>
+                              <td className={`px-4 py-2 text-right font-bold tabular-nums ${corr.diferencia > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                                {corr.diferencia > 0 ? '+' : ''}{formatoMoneda(corr.diferencia)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {resultadoAuditoria.errores.length > 0 && (
+                    <ul className="px-4 py-2 border-t border-violet-100 text-[10px] text-amber-800 list-disc list-inside space-y-0.5">
+                      {resultadoAuditoria.errores.slice(0, 5).map((err, i) => (
+                        <li key={i}>{err}</li>
+                      ))}
+                      {resultadoAuditoria.errores.length > 5 && (
+                        <li>…y {resultadoAuditoria.errores.length - 5} aviso(s) más</li>
+                      )}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Registro de Auditoría y Bitácora */}
         <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs space-y-4">

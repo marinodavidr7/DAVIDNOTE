@@ -34,6 +34,7 @@ import {
   updateStaffPasswordSupabase,
   adminChangeUserPasswordSupabase
 } from './supabaseAuthService';
+import { generarCodigoQrCliente } from '../utils/qrCode';
 import { timeSyncService } from './timeSyncService';
 
 function safeParse<T>(key: string, fallback: T): T {
@@ -52,7 +53,6 @@ const DEMO_STORAGE_KEY_PREFIX = 'colmado_demo_';
 const MIGRATION_KEY_CLARIBEL_DEMO = 'colmado_david_migration_v5_claribel_demo';
 const SPREADSHEET_ID_DEFAULT = '1Jj7sEsDccarKgC55yMHFrF7ilsO33z2-3asxzRZTiJE';
 const DEVELOPER_EMAIL = 'marinodavidr06@de.com';
-const SUPERUSER_UUID = 'adce807a-6a87-48b2-bad2-95b5ff17af7c';
 
 function uuidToNumeroId(uuid: string): number {
   let hash = 0;
@@ -303,6 +303,58 @@ function getInitialDemoMovimientos(): Movimiento[] {
   ];
 }
 
+/**
+ * Motor FIFO cronológico único para movimientos de un cliente (Admin y Portal).
+ * Reparte los abonos sobre los fiados reales (esFiadoReal: Fiado que no es compra de contado)
+ * del más antiguo al más reciente, reescribe saldoPendiente/montoPagado/pagado y
+ * devuelve el saldo total pendiente. El admin y el portal usan exactamente este motor.
+ */
+export function aplicarFifoMovimientos(movs: Movimiento[]): number {
+  const fiados: Movimiento[] = [];
+  const abonos: Movimiento[] = [];
+
+  for (const m of movs) {
+    if (m.tipo === 'Fiado' && esFiadoReal(m)) {
+      m.saldoPendiente = m.monto;
+      m.montoPagado = 0;
+      m.pagado = false;
+      m.fiadosPagadosIds = undefined;
+      fiados.push(m);
+    } else if (m.tipo === 'Abono') {
+      m.fiadosPagadosIds = [];
+      abonos.push(m);
+    }
+  }
+
+  // Aplicar FIFO de los abonos sobre los fiados
+  for (const abono of abonos) {
+    let abonoRestante = abono.monto;
+    const pagadosIds: number[] = [];
+
+    for (const fiado of fiados) {
+      if (abonoRestante <= 0) break;
+      if ((fiado.saldoPendiente || 0) <= 0) continue;
+
+      const pend = fiado.saldoPendiente || 0;
+      const aplicar = Math.min(abonoRestante, pend);
+
+      fiado.saldoPendiente = Math.max(0, Math.round((pend - aplicar) * 100) / 100);
+      fiado.montoPagado = Math.round(((fiado.montoPagado || 0) + aplicar) * 100) / 100;
+      fiado.pagado = (fiado.saldoPendiente <= 0.009);
+
+      pagadosIds.push(fiado.idMov);
+
+      abonoRestante = Math.round((abonoRestante - aplicar) * 100) / 100;
+    }
+
+    abono.fiadosPagadosIds = pagadosIds;
+  }
+
+  // El saldo exacto del cliente es la suma de los saldos pendientes de sus fiados
+  const nuevoSaldo = fiados.reduce((acc, f) => acc + (f.saldoPendiente || 0), 0);
+  return Math.max(0, Math.round(nuevoSaldo * 100) / 100);
+}
+
 function getInitialUsuarios(): Usuario[] {
   return [
     {
@@ -385,21 +437,26 @@ function getInitialDatosColmado(): DatosColmado {
   };
 }
 
+// Resultado de la auditoría/recálculo masivo de saldos (cliente, vista y remota usan este formato).
+export interface ClienteAuditadoSaldo {
+  idCliente: number;
+  nombre: string;
+  fiadosTotal: number;
+  abonosTotal: number;
+  saldoAnterior: number;
+  saldoNuevo: number;
+  diferencia: number;
+}
+export interface AuditoriaSaldosMasivoResultado {
+  revisados: number;
+  corregidos: ClienteAuditadoSaldo[];
+  errores: string[];
+  origen?: 'local' | 'rpc' | 'fallback';
+}
+
 class StoreService {
   private demoMode: boolean = false;
   private developerMode: boolean = false;
-  private developerUser: Usuario = {
-    id: 999999,
-    uuid: 'adce807a-6a87-48b2-bad2-95b5ff17af7c',
-    nombre: 'Marino David Rincón',
-    email: 'marinodavidr06@de.com',
-    password: '4021',
-    rol: 'Desarrollador',
-    activo: true,
-    cargo: 'Desarrollador Principal & Arquitectura',
-    telefono: '829-000-0000',
-    fechaCreacion: new Date().toISOString()
-  };
   private realClientes: Cliente[] = [];
   private realAutorizados: Autorizado[] = [];
   private realMovimientos: Movimiento[] = [];
@@ -480,7 +537,7 @@ class StoreService {
     }
   }
 
-  private webAppUrl: string = 'https://script.google.com/macros/s/AKfycbwpFNZz5oxhwUHrrckxQl-ytnUFmr3FK6ABq_QiZ1JQr48LkaiBr-pLVi_PJj0a8Hu9/exec';
+  private webAppUrl: string = '';
   private offlineQueue: { id: string; action: string; payload: Record<string, any>; timestamp: string }[] = [];
   private deletedClientIds: number[] = [...DEFAULT_DELETED_CLIENT_IDS];
   private deletedClientPhones: string[] = [...DEFAULT_DELETED_CLIENT_PHONES];
@@ -681,19 +738,8 @@ class StoreService {
     this.deletedClientPhones = this.deletedClientPhones.filter(tel => clientesLimpios.some(c => c.telefono === tel));
 
     if (usuarios && usuarios.length > 0) {
+      // El rol viene de usuarios.rol en Supabase; no se promueve ni reinyecta ningún usuario fijo.
       this.realUsuarios = usuarios;
-      const devIndex = this.realUsuarios.findIndex(
-        u => u.uuid === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' || u.email.toLowerCase() === DEVELOPER_EMAIL
-      );
-      if (devIndex !== -1) {
-        this.realUsuarios[devIndex].rol = 'Desarrollador';
-        this.realUsuarios[devIndex].uuid = 'adce807a-6a87-48b2-bad2-95b5ff17af7c';
-        if (this.realUsuarios[devIndex].password) {
-          this.developerUser.password = this.realUsuarios[devIndex].password;
-        }
-      } else {
-        this.realUsuarios.unshift({ ...this.developerUser });
-      }
     }
 
     if (!this.demoMode) {
@@ -891,7 +937,7 @@ class StoreService {
 
         this.realClientes.forEach((cli, idx) => {
           if (!cli.codigoQR) {
-            cli.codigoQR = `COLMADO-DAVID-CLI-${cli.id}-${cli.telefono.replace(/[^0-9]/g, '')}`;
+            cli.codigoQR = generarCodigoQrCliente();
           }
           if (!cli.nfcUid) {
             cli.nfcUid = `NFC-${cli.id.toString().padStart(4, '0')}`;
@@ -1103,7 +1149,7 @@ class StoreService {
       const ddCol = localStorage.getItem(DEMO_STORAGE_KEY_PREFIX + 'datos_colmado');
       this.demoDatosColmado = ddCol ? JSON.parse(ddCol) : getInitialDatosColmado();
 
-      this.webAppUrl = localStorage.getItem(STORAGE_KEY_PREFIX + 'webapp_url') || 'https://script.google.com/macros/s/AKfycbwpFNZz5oxhwUHrrckxQl-ytnUFmr3FK6ABq_QiZ1JQr48LkaiBr-pLVi_PJj0a8Hu9/exec';
+      this.webAppUrl = localStorage.getItem(STORAGE_KEY_PREFIX + 'webapp_url') || '';
       this.save();
     } catch (err) {
       console.warn('Advertencia en carga de storeService, preservando datos en memoria:', err);
@@ -1119,8 +1165,9 @@ class StoreService {
       localStorage.setItem(STORAGE_KEY_PREFIX + 'clientes', clientesSinPin);
       localStorage.setItem(STORAGE_KEY_PREFIX + 'autorizados', JSON.stringify(this.realAutorizados));
       localStorage.setItem(STORAGE_KEY_PREFIX + 'movimientos', JSON.stringify(this.realMovimientos));
-      localStorage.setItem(STORAGE_KEY_PREFIX + 'auditoria', JSON.stringify(this.realAuditoria));
-      localStorage.setItem(STORAGE_KEY_PREFIX + 'usuarios', JSON.stringify(this.realUsuarios));
+      // auditoria y usuarios NO se persisten en localStorage (viven en Supabase);
+      localStorage.removeItem(STORAGE_KEY_PREFIX + 'auditoria');
+      localStorage.removeItem(STORAGE_KEY_PREFIX + 'usuarios');
       localStorage.setItem(STORAGE_KEY_PREFIX + 'datos_colmado', JSON.stringify(this.realDatosColmado));
       localStorage.setItem(STORAGE_KEY_PREFIX + 'deleted_client_ids', JSON.stringify(this.deletedClientIds));
       localStorage.setItem(STORAGE_KEY_PREFIX + 'deleted_client_phones', JSON.stringify(this.deletedClientPhones));
@@ -1129,8 +1176,8 @@ class StoreService {
       localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'clientes', JSON.stringify(this.demoClientes));
       localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'autorizados', JSON.stringify(this.demoAutorizados));
       localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'movimientos', JSON.stringify(this.demoMovimientos));
-      localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'auditoria', JSON.stringify(this.demoAuditoria));
-      localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'usuarios', JSON.stringify(this.demoUsuarios));
+      localStorage.removeItem(DEMO_STORAGE_KEY_PREFIX + 'auditoria');
+      localStorage.removeItem(DEMO_STORAGE_KEY_PREFIX + 'usuarios');
       localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'datos_colmado', JSON.stringify(this.demoDatosColmado));
     } catch (e: any) {
       console.warn('Error saving to localStorage:', e);
@@ -1145,6 +1192,34 @@ class StoreService {
           })
         );
       }
+    }
+  }
+
+  // Borrado de datos sensibles en localStorage al cerrar sesión.
+  // La app sigue operativa contra Supabase; los datos se rehidratarán en el próximo login.
+  public purgarDatosSensiblesLocales(): void {
+    try {
+      const keys = [
+        'clientes', 'movimientos', 'auditoria', 'autorizados', 'usuarios',
+        'deleted_client_ids', 'deleted_client_phones', 'deleted_client_accounts',
+        'initialized', 'colmado_current_view'
+      ];
+      for (const k of keys) {
+        try { localStorage.removeItem(STORAGE_KEY_PREFIX + k); } catch {}
+        try { localStorage.removeItem(DEMO_STORAGE_KEY_PREFIX + k); } catch {}
+      }
+      try { localStorage.removeItem('colmapp_persistent_session'); } catch {}
+      try { localStorage.removeItem('colmapp_colmadero_jwt'); } catch {}
+      try { localStorage.removeItem('colmado_current_admin_user'); } catch {}
+      this.realClientes = [];
+      this.realMovimientos = [];
+      this.realAuditoria = [];
+      this.realUsuarios = [];
+      this.deletedClientIds = [];
+      this.deletedClientPhones = [];
+      this.deletedClientAccounts = [];
+    } catch (e) {
+      console.warn('purgarDatosSensiblesLocales:', e);
     }
   }
 
@@ -1322,11 +1397,11 @@ class StoreService {
             nombre: String(c.nombre),
             apodo: c.apodo ? String(c.apodo) : prev?.apodo,
             telefono: telStr,
-            pin: String(c.pin || prev?.pin || '1234'),
+            pin: String(c.pin || prev?.pin || ''),
             saldo: parseFloat(c.saldo) || 0,
             limite: parseFloat(c.limite) || 5000,
             diasPago: diasNorm,
-            codigoQR: c.codigoQR || prev?.codigoQR || `COLMADO-DAVID-CLI-${idNum}-${telLimpio}`,
+            codigoQR: c.codigoQR || prev?.codigoQR || generarCodigoQrCliente(),
             nfcUid: c.nfcUid || prev?.nfcUid || `NFC-${idNum.toString().padStart(4, '0')}`,
             numeroCuenta: c.numeroCuenta || prev?.numeroCuenta || generarNumeroCuentaCliente(idNum),
             cuentas: prev?.cuentas,
@@ -1527,8 +1602,6 @@ class StoreService {
     // Si el Desarrollador oculto realiza una acción, no dejar rastro visible para el Administrador
     if (
       this.developerMode ||
-      usuario.toLowerCase().includes('marinodavidr06') ||
-      detalle.toLowerCase().includes('marinodavidr06') ||
       detalle.toLowerCase().includes('desarrollador')
     ) {
       return;
@@ -1592,7 +1665,7 @@ class StoreService {
     }
 
     const usuario = authResult.usuario;
-    const esDesarrollador = usuario.uuid === SUPERUSER_UUID;
+    const esDesarrollador = usuario.rol === 'Desarrollador';
 
     if (esDesarrollador) {
       usuario.rol = 'Desarrollador';
@@ -1648,18 +1721,10 @@ class StoreService {
       );
     });
 
-    // Solo el Desarrollador puede verse a sí mismo en la lista
-    if (this.developerMode) {
-      return [{ ...this.developerUser }, ...cleanReal];
-    }
-
     return cleanReal;
   }
 
   public getUsuarioById(id: number): Usuario | undefined {
-    if (this.developerMode && Number(id) === Number(this.developerUser.id)) {
-      return { ...this.developerUser };
-    }
     return this.usuarios.find(u => Number(u.id) === Number(id));
   }
 
@@ -1831,15 +1896,6 @@ class StoreService {
   ): Promise<{ success: boolean; message?: string; usuario?: Usuario }> {
     const idNum = Number(id);
 
-    // Permitir al Desarrollador editar su propio perfil en memoria
-    if (this.developerMode && idNum === Number(this.developerUser.id)) {
-      if (datos.nombre?.trim()) this.developerUser.nombre = datos.nombre.trim();
-      if (datos.password?.trim()) this.developerUser.password = datos.password.trim();
-      if (datos.telefono !== undefined) this.developerUser.telefono = datos.telefono.trim();
-      if (datos.cargo !== undefined) this.developerUser.cargo = datos.cargo.trim();
-      return { success: true, usuario: { ...this.developerUser } };
-    }
-
     const user = this.usuarios.find(u => Number(u.id) === idNum);
     if (!user) {
       return { success: false, message: 'Usuario no encontrado.' };
@@ -1933,9 +1989,6 @@ class StoreService {
     operadorNombre?: string
   ): Promise<{ success: boolean; message?: string }> {
     const idNum = Number(id);
-    if (idNum === Number(this.developerUser.id)) {
-      return { success: false, message: 'La cuenta de Desarrollador Principal está protegida por el sistema.' };
-    }
 
     const user = this.usuarios.find(u => Number(u.id) === idNum);
     if (!user) {
@@ -1983,10 +2036,6 @@ class StoreService {
     operadorNombre?: string
   ): Promise<{ success: boolean; message?: string; nuevoEstado?: boolean }> {
     const idNum = Number(id);
-    if (idNum === Number(this.developerUser.id)) {
-      return { success: false, message: 'La cuenta de Desarrollador Principal siempre permanece activa.' };
-    }
-
     const user = this.usuarios.find(u => Number(u.id) === idNum);
     if (!user) {
       return { success: false, message: 'Usuario no encontrado.' };
@@ -2043,11 +2092,6 @@ class StoreService {
     const passLimpio = (nuevoPassword || '').trim();
     if (!passLimpio) {
       return { success: false, message: 'La nueva contraseña no puede estar vacía.' };
-    }
-
-    if (this.developerMode && idNum === Number(this.developerUser.id)) {
-      this.developerUser.password = passLimpio;
-      return { success: true };
     }
 
     const user = this.usuarios.find(u => Number(u.id) === idNum);
@@ -2108,11 +2152,11 @@ class StoreService {
   public savePortalSession(telefono: string, pin: string): void {
     const cleanTel = telefono.replace(/[^0-9]/g, '');
     const cleanPin = pin.trim();
+    // El PIN vive SOLO en memoria durante la sesión SPA; jamás persiste en disco/localStorage.
     this.portalCredenciales = { telefono: cleanTel, pin: cleanPin };
     try {
       const payload = JSON.stringify({
         telefono: cleanTel,
-        pin: cleanPin,
         savedAt: Date.now()
       });
       localStorage.setItem(StoreService.CLIENT_SESSION_STORAGE_KEY, btoa(payload));
@@ -2121,13 +2165,14 @@ class StoreService {
     }
   }
 
-  public getPersistedPortalSession(): { telefono: string; pin: string } | null {
+  public getPersistedPortalSession(): { telefono: string } | null {
     try {
       const raw = localStorage.getItem(StoreService.CLIENT_SESSION_STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(atob(raw));
-      if (parsed && typeof parsed.telefono === 'string' && typeof parsed.pin === 'string') {
-        return { telefono: parsed.telefono, pin: parsed.pin };
+      // Solo se persiste el teléfono (para prellenar el login); el PIN nunca persiste.
+      if (parsed && typeof parsed.telefono === 'string' && parsed.telefono) {
+        return { telefono: parsed.telefono };
       }
     } catch {
       try {
@@ -2135,13 +2180,6 @@ class StoreService {
       } catch {}
     }
     return null;
-  }
-
-  public initPortalSessionFromPersistence(telefono: string, pin: string): void {
-    this.portalCredenciales = {
-      telefono: telefono.replace(/[^0-9]/g, ''),
-      pin: pin.trim()
-    };
   }
 
   public tienePortalActivo(): boolean {
@@ -2238,6 +2276,7 @@ class StoreService {
 
     const cliente: Cliente = {
       id: clienteId,
+      uuid: String(jsonCliente.id),
       nombre: jsonCliente.nombre || 'Cliente',
       apodo: jsonCliente.apodo || undefined,
       telefono: String(jsonCliente.telefono || ''),
@@ -2921,9 +2960,111 @@ class StoreService {
   }
 
   /**
-   * Recalcula desde cero el saldo y estado de fiados/abonos (FIFO) para un cliente,
-   * garantizando consistencia matemática absoluta entre movimientos y balance.
+   * Recalcula el FIFO local del cliente y, si hay conexión, pide a Supabase que recalcule
+   * el saldo y el estado FIFO remotos (movimientos + clientes.saldo) con el RPC
+   * recalcular_fifo_cliente. Devuelve el saldo resultante.
    */
+  public async recalcularYSyncCliente(
+    idCliente: number
+  ): Promise<{ saldo: number; sincronizado: boolean; mensaje?: string }> {
+    const saldo = this.recalcularSaldoCliente(idCliente);
+    this.save();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+    try {
+      const syncMod = await import('./supabaseSyncService');
+      const c = this.clientes.find(cli =>
+        Number(cli.id) === Number(idCliente) ||
+        (cli.uuid && String(idCliente) === cli.uuid)
+      );
+      if (c?.uuid && syncMod.supabaseSync) {
+        const res = await syncMod.supabaseSync.recalcularClienteEnSupabase(c.uuid);
+        return { saldo: res.saldo ?? saldo, sincronizado: !!res.success, mensaje: res.error };
+      }
+      return { saldo, sincronizado: false, mensaje: 'El cliente no tiene UUID remoto' };
+    } catch (e: any) {
+      return { saldo, sincronizado: false, mensaje: e?.message || 'Error al sincronizar' };
+    }
+  }
+
+  /**
+   * Auditoría y recálculo masivo de saldos: recorre todos los clientes (o uno concreto),
+   * suma sus fiados de crédito reales, aplica el FIFO sobre sus abonos, corrige
+   * saldoPendiente/montoPagado/pagado/fiadosPagadosIds y fija el saldo exacto.
+   * Registra en bitácora las correcciones y devuelve un reporte por cliente.
+   */
+  public auditarYRecalcularSaldosMasivo(clienteId?: number): AuditoriaSaldosMasivoResultado {
+    const lista = clienteId !== undefined
+      ? this.clientes.filter(cli => Number(cli.id) === Number(clienteId))
+      : [...this.clientes];
+
+    const corregidos: ClienteAuditadoSaldo[] = [];
+    const errores: string[] = [];
+
+    for (const c of lista) {
+      try {
+        const saldoAnterior = Number(c.saldo) || 0;
+        const movsCliente = this.movimientos.filter(m =>
+          Number(m.idCliente) === Number(c.id) ||
+          m.idCliente === c.id ||
+          (c.uuid && (m as any).cliente_id === c.uuid) ||
+          (m.nombreCliente && normalizarComparacion(m.nombreCliente) === normalizarComparacion(c.nombre))
+        );
+
+        const ordenados = [...movsCliente].sort(
+          (a, b) => new Date(a.fechaHora).getTime() - new Date(b.fechaHora).getTime() || a.idMov - b.idMov
+        );
+
+        // Suma de fiados de crédito reales y de abonos (excluye compras al contado)
+        const round2 = (n: number) => Math.round(n * 100) / 100;
+        const fiadosTotal = round2(
+          movsCliente
+            .filter(m => esFiadoReal(m))
+            .reduce((sum, m) => sum + (Number(m.monto) || 0), 0)
+        );
+        const abonosTotal = round2(
+          movsCliente
+            .filter(m => m.tipo === 'Abono')
+            .reduce((sum, m) => sum + (Number(m.monto) || 0), 0)
+        );
+
+        const saldoNuevo = aplicarFifoMovimientos(ordenados);
+        c.saldo = saldoNuevo;
+
+        const diferencia = round2(saldoNuevo - saldoAnterior);
+        if (Math.abs(diferencia) >= 0.01) {
+          corregidos.push({
+            idCliente: c.id,
+            nombre: c.nombre,
+            fiadosTotal,
+            abonosTotal,
+            saldoAnterior,
+            saldoNuevo,
+            diferencia
+          });
+          this.registrarLog(
+            'Colmadero',
+            'Admin',
+            'Auditoría de Saldos',
+            `Cliente: ${c.nombre} (#${c.id}), Saldo anterior: $${saldoAnterior.toFixed(2)} → Nuevo saldo: $${saldoNuevo.toFixed(2)}`
+          );
+        }
+      } catch (err: any) {
+        errores.push(`Cliente #${c.id} (${c.nombre}): ${err?.message || err}`);
+      }
+    }
+
+    if (corregidos.length > 0) {
+      this.save();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+      }
+    }
+
+    return { revisados: lista.length, corregidos, errores, origen: 'local' };
+  }
+
   public recalcularSaldoCliente(idCliente: number): number {
     const c = this.clientes.find(cli =>
       Number(cli.id) === Number(idCliente) ||
@@ -2941,51 +3082,9 @@ class StoreService {
       )
       .sort((a, b) => new Date(a.fechaHora).getTime() - new Date(b.fechaHora).getTime());
 
-    const fiados: Movimiento[] = [];
-    const abonos: Movimiento[] = [];
-
-    for (const m of movs) {
-      if (m.tipo === 'Fiado' && !m.esCompraContado) {
-        m.saldoPendiente = m.monto;
-        m.montoPagado = 0;
-        m.pagado = false;
-        m.fiadosPagadosIds = undefined;
-        fiados.push(m);
-      } else if (m.tipo === 'Abono') {
-        m.fiadosPagadosIds = [];
-        abonos.push(m);
-      }
-    }
-
-    // Aplicar FIFO de los abonos sobre los fiados
-    for (const abono of abonos) {
-      let abonoRestante = abono.monto;
-      const pagadosIds: number[] = [];
-
-      for (const fiado of fiados) {
-        if (abonoRestante <= 0) break;
-        if ((fiado.saldoPendiente || 0) <= 0) continue;
-
-        const pend = fiado.saldoPendiente || 0;
-        const aplicar = Math.min(abonoRestante, pend);
-
-        fiado.saldoPendiente = Math.max(0, Math.round((pend - aplicar) * 100) / 100);
-        fiado.montoPagado = Math.round(((fiado.montoPagado || 0) + aplicar) * 100) / 100;
-        fiado.pagado = (fiado.saldoPendiente <= 0.009);
-
-        pagadosIds.push(fiado.idMov);
-
-        abonoRestante = Math.round((abonoRestante - aplicar) * 100) / 100;
-      }
-
-      abono.fiadosPagadosIds = pagadosIds;
-    }
-
-    // El saldo exacto del cliente es la suma de los saldos pendientes de sus fiados
-    const nuevoSaldo = fiados.reduce((acc, f) => acc + (f.saldoPendiente || 0), 0);
-    c.saldo = Math.max(0, Math.round(nuevoSaldo * 100) / 100);
-
-    return c.saldo;
+    const nuevoSaldo = aplicarFifoMovimientos(movs);
+    c.saldo = nuevoSaldo;
+    return nuevoSaldo;
   }
 
   /**
@@ -3295,35 +3394,13 @@ class StoreService {
           pagadoCompleto: true
         });
       } else {
-        // PAGO PARCIAL (Opción 2):
-        // 1. El fiado original queda liquidado y cerrado con este abono
+        // PAGO PARCIAL: el fiado original conserva el saldo pendiente restante.
         const aplicado = restante;
         const pendRestante = Math.round((pendActual - aplicado) * 100) / 100;
 
         f.montoPagado = Math.round(((f.montoPagado || (f.monto - pendActual)) + aplicado) * 100) / 100;
-        f.saldoPendiente = 0;
-        f.pagado = true;
-        f.observaciones = (f.observaciones ? `${f.observaciones} · ` : '') +
-          `Abonado ${formatoMoneda(aplicado)} (Resta de ${formatoMoneda(pendRestante)} transferida a ticket nuevo)`;
-
-        // 2. Creamos un nuevo movimiento independiente para la resta pendiente
-        const nuevoIdResta = (this.movimientos.length > 0 ? Math.max(...this.movimientos.map(m => m.idMov)) : 0) + 2;
-        const nuevoMovResta: Movimiento = {
-          idMov: nuevoIdResta,
-          uuid: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
-          idCliente: Number(idCliente),
-          idAutorizado: f.idAutorizado ?? null,
-          autorizadoNombre: f.autorizadoNombre,
-          tipo: 'Fiado',
-          monto: pendRestante,
-          saldoPendiente: pendRestante,
-          montoPagado: 0,
-          pagado: false,
-          fechaHora: fechaHoraFinal,
-          observaciones: `Pendiente del abono pasado (Resta de ticket #${f.idMov} de ${formatoMoneda(f.monto)})`
-        };
-
-        this.movimientos.unshift(nuevoMovResta);
+        f.saldoPendiente = pendRestante;
+        f.pagado = false;
 
         restante = 0;
         targetFiadosIds.push(f.idMov);
@@ -3331,8 +3408,8 @@ class StoreService {
           idMov: f.idMov,
           montoOriginal: f.monto,
           aplicado,
-          saldoPendiente: 0,
-          pagadoCompleto: true
+          saldoPendiente: pendRestante,
+          pagadoCompleto: false
         });
         break;
       }
@@ -3416,7 +3493,7 @@ class StoreService {
       saldo: 0,
       limite: limiteNum,
       diasPago: diasPagoFinal,
-      codigoQR: `COLMADO-DAVID-CLI-${nuevoId}-${telLimpio}`,
+      codigoQR: generarCodigoQrCliente(),
       nfcUid: `NFC-${nuevoId.toString().padStart(4, '0')}`,
       numeroCuenta: numeroCuentaNuevo,
       cuentas: [{ numeroCuenta: numeroCuentaNuevo, tipo: 'Principal', activa: true }]
@@ -3650,8 +3727,12 @@ class StoreService {
     // Limpiar sesión local si el cliente eliminado era el que estaba navegando en el portal de cliente
     if (typeof localStorage !== 'undefined') {
       const activeClientId = localStorage.getItem('colmado_current_client_id');
-      if (activeClientId && Number(activeClientId) === idNum) {
-        localStorage.removeItem('colmado_current_client_id');
+      if (activeClientId) {
+        const activoComoUuid = !!c.uuid && String(activeClientId) === String(c.uuid);
+        const activoComoNumero = Number(activeClientId) === idNum;
+        if (activoComoUuid || activoComoNumero) {
+          localStorage.removeItem('colmado_current_client_id');
+        }
       }
     }
 
@@ -3666,7 +3747,7 @@ class StoreService {
     if (!this.demoMode) {
       // Eliminar en Supabase en segundo plano si está disponible
       import('./supabaseSyncService')
-        .then(m => m.supabaseSync.deleteClienteFromSupabase({ id: idNum, telefono: cleanTel, numeroCuenta: numCuenta, nombre: nombreEliminado }))
+        .then(m => m.supabaseSync.deleteClienteFromSupabase({ id: idNum, uuid: c.uuid || null, telefono: cleanTel, numeroCuenta: numCuenta, nombre: nombreEliminado }))
         .catch(() => {});
 
       // Eliminar en Google Apps Script si está configurado
@@ -3822,10 +3903,12 @@ class StoreService {
     const c = this.clientes.find(cli => cli.id === Number(idCliente));
     if (!c) return { success: false, message: 'Cliente no encontrado' };
 
-    if (pinActual !== undefined && pinActual.trim()) {
-      if (c.pin && c.pin.trim() !== pinActual.trim()) {
-        return { success: false, message: 'El PIN actual ingresado es incorrecto' };
-      }
+    // El PIN actual es obligatorio: lo valida el servidor (nunca el cliente).
+    if (!pinActual || !String(pinActual).trim()) {
+      return { success: false, message: 'Ingresa el PIN actual para cambiarlo' };
+    }
+    if (c.pin && c.pin.trim() && c.pin.trim() !== String(pinActual).trim()) {
+      return { success: false, message: 'El PIN actual ingresado es incorrecto' };
     }
 
     let pinSincronizadoEnSupabase = false;
@@ -4369,10 +4452,7 @@ class StoreService {
     const visibleAuditoria = this.developerMode
       ? this.auditoria
       : this.auditoria.filter(
-          a =>
-            !a.usuario.toLowerCase().includes('marinodavidr06') &&
-            !a.detalle.toLowerCase().includes('marinodavidr06') &&
-            !a.detalle.toLowerCase().includes('desarrollador')
+          a => !a.detalle.toLowerCase().includes('desarrollador')
         );
 
     for (const a of visibleAuditoria) {
@@ -4393,9 +4473,8 @@ class StoreService {
       ? [...this.auditoria]
       : this.auditoria.filter(
           l =>
-            !l.usuario.toLowerCase().includes('marinodavidr06') &&
-            !l.detalle.toLowerCase().includes('marinodavidr06') &&
-            !l.detalle.toLowerCase().includes('desarrollador')
+            !(l.usuario || '').toLowerCase().includes('desarrollador') &&
+            !(l.detalle || '').toLowerCase().includes('desarrollador')
         );
     if (filtros && filtros.tipo) {
       logs = logs.filter(l => l.tipo === filtros.tipo);

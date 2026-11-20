@@ -1,9 +1,10 @@
 import { supabase, testSupabaseConnection, SupabaseConnectionStatus, isSupabaseConfigured } from '../lib/supabaseClient';
-import { store, DEMO_CLIENT_PHONES } from './storeService';
+import { store, DEMO_CLIENT_PHONES, aplicarFifoMovimientos, type AuditoriaSaldosMasivoResultado, type ClienteAuditadoSaldo } from './storeService';
 import { Cliente, CuentaCliente, IdentificadorCliente, Movimiento, Autorizado, DatosColmado, Usuario, RolUsuario, generarNumeroCuentaCliente } from '../types';
 import { timeSyncService } from './timeSyncService';
 import { inventoryService, EntradaInventarioInput, EntradaInventarioResult } from './inventoryService';
 import { supabaseCache } from './supabaseCacheService';
+import { generarCodigoQrCliente } from '../utils/qrCode';
 
 const normalizarComparacion = (valor?: string | null) =>
   (valor || '')
@@ -18,6 +19,16 @@ const esRegistroDemo = (nombre?: string | null, telefono?: string | null): boole
   const telLimpio = (telefono || '').replace(/[^0-9]/g, '');
   return DEMO_CLIENT_PHONES.includes(telLimpio) || DEMO_CLIENT_PHONES.includes(telLimpio.slice(-10));
 };
+
+// Plan de reparación de titulares duplicados en Supabase (acción explícita, nunca automática).
+export interface AccionReparacionTitular {
+  accion: 'renombrar' | 'eliminar_duplicado';
+  autorizadoId: string;
+  clienteId: string;
+  nombreCliente: string;
+  nombreActual: string;
+  nombreCorregido?: string;
+}
 
 export interface SyncResult {
   success: boolean;
@@ -35,7 +46,7 @@ export class SupabaseSyncService {
   private lastCheckStatus: SupabaseConnectionStatus | null = null;
   private isSyncing = false;
   private inFlightPullPromise: Promise<SyncResult> | null = null;
-  private inFlightProductosPromise: Promise<any[] | null> | null = null;
+  private inFlightProductosPromise: Promise<{ items: any[]; parcial: boolean } | null> | null = null;
   private inFlightVentasPromise: Promise<any[] | null> | null = null;
   private inFlightGastosPromise: Promise<any[] | null> | null = null;
   private offlineMovQueue: Array<{
@@ -44,7 +55,37 @@ export class SupabaseSyncService {
     numeroCuenta?: string;
     nuevoSaldo?: number;
     timestamp: string;
+    intentos?: number;
   }> = [];
+  private offlineVentasQueue: Array<{
+    venta: any;
+    timestamp: string;
+    intentos?: number;
+  }> = [];
+  private offlineMovFailed: Array<{
+    mov: Movimiento;
+    telefono?: string;
+    numeroCuenta?: string;
+    nuevoSaldo?: number;
+    timestamp: string;
+    intentos: number;
+    fallido: string;
+  }> = [];
+  private offlineVentasFailed: Array<{
+    venta: any;
+    timestamp: string;
+    intentos: number;
+    fallido: string;
+  }> = [];
+  private flushing = false;
+
+  private static readonly MAX_INTENTOS_COLA = 10;
+  private static readonly QUEUE_MOVS_KEY = 'colmado_supabase_offline_movs';
+  private static readonly QUEUE_MOVS_FALLIDOS_KEY = 'colmado_supabase_offline_movs_fallidos';
+  private static readonly QUEUE_VENTAS_KEY = 'colmado_supabase_offline_ventas';
+  private static readonly QUEUE_VENTAS_FALLIDOS_KEY = 'colmado_supabase_offline_ventas_fallidos';
+  private static readonly UUID_TO_CLIENT_ID_KEY = 'colmado_uuid_to_client_local_id';
+  private static readonly NEXT_CLIENT_ID_KEY = 'colmado_client_local_id_next';
 
   constructor() {
     this.loadOfflineQueue();
@@ -55,26 +96,86 @@ export class SupabaseSyncService {
     }
   }
 
-  private loadOfflineQueue() {
+  private esArreglo(valor: unknown): valor is any[] {
+    return Array.isArray(valor);
+  }
+
+  private leerLocalStorageJSON(clave: string): any {
     try {
-      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('colmado_supabase_offline_movs') : null;
-      this.offlineMovQueue = raw ? JSON.parse(raw) : [];
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(clave) : null;
+      if (!raw) return null;
+      return JSON.parse(raw);
     } catch {
-      this.offlineMovQueue = [];
+      return null;
     }
+  }
+
+  private loadOfflineQueue() {
+    const parsedMovs = this.leerLocalStorageJSON(SupabaseSyncService.QUEUE_MOVS_KEY);
+    this.offlineMovQueue = this.esArreglo(parsedMovs)
+      ? parsedMovs.filter(
+          (item: any) => item && item.mov && typeof item.mov === 'object' && !Number.isNaN(Number(item.mov?.monto))
+        )
+      : [];
+
+    const parsedVentas = this.leerLocalStorageJSON(SupabaseSyncService.QUEUE_VENTAS_KEY);
+    this.offlineVentasQueue = this.esArreglo(parsedVentas)
+      ? parsedVentas.filter((item: any) => item && item.venta && typeof item.venta === 'object')
+      : [];
+
+    const parsedMovFallidos = this.leerLocalStorageJSON(SupabaseSyncService.QUEUE_MOVS_FALLIDOS_KEY);
+    this.offlineMovFailed = this.esArreglo(parsedMovFallidos)
+      ? parsedMovFallidos.filter((item: any) => item && item.mov && typeof item.mov === 'object')
+      : [];
+
+    const parsedVentasFallidos = this.leerLocalStorageJSON(SupabaseSyncService.QUEUE_VENTAS_FALLIDOS_KEY);
+    this.offlineVentasFailed = this.esArreglo(parsedVentasFallidos)
+      ? parsedVentasFallidos.filter((item: any) => item && item.venta && typeof item.venta === 'object')
+      : [];
   }
 
   private saveOfflineQueue() {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('colmado_supabase_offline_movs', JSON.stringify(this.offlineMovQueue));
+        localStorage.setItem(SupabaseSyncService.QUEUE_MOVS_KEY, JSON.stringify(this.offlineMovQueue));
+        localStorage.setItem(SupabaseSyncService.QUEUE_VENTAS_KEY, JSON.stringify(this.offlineVentasQueue));
+        localStorage.setItem(SupabaseSyncService.QUEUE_MOVS_FALLIDOS_KEY, JSON.stringify(this.offlineMovFailed));
+        localStorage.setItem(SupabaseSyncService.QUEUE_VENTAS_FALLIDOS_KEY, JSON.stringify(this.offlineVentasFailed));
       }
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('colmado_supabase_queue_changed', { detail: { count: this.offlineMovQueue.length } }));
+        window.dispatchEvent(new CustomEvent('colmado_supabase_queue_changed', { detail: { count: this.offlineMovQueue.length + this.offlineVentasQueue.length } }));
+        window.dispatchEvent(new CustomEvent('colmado_supabase_failed_changed', { detail: { count: this.getFailedOfflineCount() } }));
       }
     } catch (e) {
       console.warn('Error guardando cola offline de Supabase:', e);
     }
+  }
+
+  private moverFallidoMov(item: any, intentos: number) {
+    this.offlineMovFailed.push({
+      ...item,
+      intentos,
+      fallido: timeSyncService.nowIso(),
+    });
+    if (this.offlineMovFailed.length > 50) this.offlineMovFailed = this.offlineMovFailed.slice(-50);
+  }
+
+  private moverFallidoVenta(item: any, intentos: number) {
+    this.offlineVentasFailed.push({
+      ...item,
+      intentos,
+      fallido: timeSyncService.nowIso(),
+    });
+    if (this.offlineVentasFailed.length > 50) this.offlineVentasFailed = this.offlineVentasFailed.slice(-50);
+  }
+
+  private claveItemMov(item: { mov: Movimiento; timestamp: string }): string {
+    return item.mov?.uuid ? String(item.mov.uuid) : `idmov-${item.mov?.idMov}-${item.timestamp}`;
+  }
+
+  private claveItemVenta(item: { venta: any; timestamp: string }): string {
+    const v = item.venta || {};
+    return v.numero_ticket ? `ticket-${v.numero_ticket}` : `venta-${v.id || v.fecha || item.timestamp}`;
   }
 
   public getPendingMovimientoUuids(): string[] {
@@ -82,7 +183,50 @@ export class SupabaseSyncService {
   }
 
   public getPendingOfflineCount(): number {
-    return this.offlineMovQueue.length;
+    return this.offlineMovQueue.length + this.offlineVentasQueue.length;
+  }
+
+  public getFailedOfflineCount(): number {
+    return this.offlineMovFailed.length + this.offlineVentasFailed.length;
+  }
+
+  public getFailedOfflineItems(): Array<{ descripcion: string; fallido: string }> {
+    const movs = this.offlineMovFailed.map((item) => ({
+      descripcion: `${item.mov?.tipo || 'Movimiento'} de ${this.formatearMontoSeguro(item.mov?.monto)} (${item.mov?.uuid ? String(item.mov.uuid).slice(0, 8) : `idMov ${item.mov?.idMov}`})`,
+      fallido: item.fallido,
+    }));
+    const ventas = this.offlineVentasFailed.map((item) => ({
+      descripcion: `Venta #${item.venta?.numero_ticket || item.venta?.id || '?'} · ${this.formatearMontoSeguro(item.venta?.total)}`,
+      fallido: item.fallido,
+    }));
+    return [...movs, ...ventas];
+  }
+
+  private formatearMontoSeguro(valor: unknown): string {
+    const numero = Number(valor);
+    return Number.isFinite(numero) ? `RD$${numero.toFixed(2)}` : 'RD$?';
+  }
+
+  public async reintentarFallidos(): Promise<number> {
+    const total = this.getFailedOfflineCount();
+    if (total === 0) return 0;
+    for (const item of this.offlineMovFailed) {
+      this.offlineMovQueue.push({ ...item, intentos: 0 });
+    }
+    for (const item of this.offlineVentasFailed) {
+      this.offlineVentasQueue.push({ ...item, intentos: 0 });
+    }
+    this.offlineMovFailed = [];
+    this.offlineVentasFailed = [];
+    this.saveOfflineQueue();
+    await this.flushOfflineQueue();
+    return total;
+  }
+
+  public clearFailedOfflineItems(): void {
+    this.offlineMovFailed = [];
+    this.offlineVentasFailed = [];
+    this.saveOfflineQueue();
   }
 
   public enqueueMovimiento(mov: Movimiento, telefono?: string, numeroCuenta?: string, nuevoSaldo?: number) {
@@ -101,29 +245,448 @@ export class SupabaseSyncService {
   }
 
   public async flushOfflineQueue(): Promise<{ processed: number; failed: number }> {
-    if (!isSupabaseConfigured || this.offlineMovQueue.length === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    if (this.flushing) {
       return { processed: 0, failed: 0 };
     }
-    const queueToProcess = [...this.offlineMovQueue];
-    const remaining: typeof this.offlineMovQueue = [];
+    if (
+      !isSupabaseConfigured ||
+      (this.offlineMovQueue.length === 0 && this.offlineVentasQueue.length === 0) ||
+      (typeof navigator !== 'undefined' && !navigator.onLine)
+    ) {
+      return { processed: 0, failed: 0 };
+    }
+
+    this.flushing = true;
+    const procesadasMov = new Set<string>();
+    const procesadasVentas = new Set<string>();
     let processed = 0;
 
-    for (const item of queueToProcess) {
-      try {
-        const ok = await this.directSyncMovimiento(item.mov, item.telefono, item.numeroCuenta, item.nuevoSaldo);
-        if (ok) {
-          processed++;
-        } else {
-          remaining.push(item);
+    try {
+      // 1. Movimientos (end-to-end directo a Supabase, con idempotencia por UUID)
+      for (const item of [...this.offlineMovQueue]) {
+        try {
+          const ok = await this.directSyncMovimiento(item.mov, item.telefono, item.numeroCuenta, item.nuevoSaldo);
+          if (ok) {
+            processed++;
+            procesadasMov.add(this.claveItemMov(item));
+            continue;
+          }
+          item.intentos = (item.intentos ?? 0) + 1;
+          if (item.intentos >= SupabaseSyncService.MAX_INTENTOS_COLA) {
+            this.moverFallidoMov(item, item.intentos);
+            procesadasMov.add(this.claveItemMov(item));
+          }
+        } catch {
+          item.intentos = (item.intentos ?? 0) + 1;
+          if (item.intentos >= SupabaseSyncService.MAX_INTENTOS_COLA) {
+            this.moverFallidoMov(item, item.intentos);
+            procesadasMov.add(this.claveItemMov(item));
+          }
         }
-      } catch {
-        remaining.push(item);
+      }
+
+      // 2. Ventas del POS (misma mecánica: reintentos con tope y lista de fallidos)
+      for (const item of [...this.offlineVentasQueue]) {
+        try {
+          const ok = await this.directSyncVenta(item.venta);
+          if (ok) {
+            processed++;
+            procesadasVentas.add(this.claveItemVenta(item));
+            continue;
+          }
+          item.intentos = (item.intentos ?? 0) + 1;
+          if (item.intentos >= SupabaseSyncService.MAX_INTENTOS_COLA) {
+            this.moverFallidoVenta(item, item.intentos);
+            procesadasVentas.add(this.claveItemVenta(item));
+          }
+        } catch {
+          item.intentos = (item.intentos ?? 0) + 1;
+          if (item.intentos >= SupabaseSyncService.MAX_INTENTOS_COLA) {
+            this.moverFallidoVenta(item, item.intentos);
+            procesadasVentas.add(this.claveItemVenta(item));
+          }
+        }
+      }
+
+      // Quitar de las colas SOLO lo procesado (éxito o agotado de reintentos),
+      // conservando lo encolado mientras tanto.
+      if (procesadasMov.size > 0) {
+        this.offlineMovQueue = this.offlineMovQueue.filter((item) => !procesadasMov.has(this.claveItemMov(item)));
+      }
+      if (procesadasVentas.size > 0) {
+        this.offlineVentasQueue = this.offlineVentasQueue.filter((item) => !procesadasVentas.has(this.claveItemVenta(item)));
+      }
+
+      this.saveOfflineQueue();
+      return { processed, failed: this.offlineMovQueue.length + this.offlineVentasQueue.length + this.getFailedOfflineCount() };
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  /**
+   * Busca UN cliente remoto de forma segura. Prueba en orden: uuid, teléfono, tarjeta.
+   * Nunca usa .maybeSingle() sobre un OR de columnas distintas: cada lookup es .eq()
+   * y detecta explícitamente conflictos (más de una fila, o teléfono y tarjeta que
+   * apuntan a clientes distintos). Devuelve { id } o { error } (nada se modifica).
+   */
+  private async buscarClienteRemoto(ref: {
+    uuid?: string | null;
+    telefono?: string | null;
+    telefonoAlternativo?: string | null;
+    numeroCuenta?: string | null;
+  }): Promise<{ id: string | null; error?: string }> {
+    try {
+      if (ref.uuid) {
+        const { data } = await supabase.from('clientes').select('id').eq('id', ref.uuid).limit(2);
+        if (data && data.length > 0) return { id: String(data[0].id) };
+      }
+
+      let porTelefono: string[] = [];
+      const telefonos: string[] = [];
+      for (const tel of [ref.telefono, ref.telefonoAlternativo]) {
+        const clean = String(tel || '').replace(/[^0-9]/g, '');
+        if (clean && !telefonos.includes(clean)) telefonos.push(clean);
+      }
+      for (const cleanTel of telefonos) {
+        const { data } = await supabase.from('clientes').select('id').eq('telefono', cleanTel).limit(2);
+        for (const d of data || []) {
+          const id = String((d as any).id);
+          if (!porTelefono.includes(id)) porTelefono.push(id);
+        }
+        if (porTelefono.length > 1) {
+          return { id: null, error: 'Conflicto: hay más de un cliente remoto con ese teléfono; no se tocó nada.' };
+        }
+      }
+
+      let porCuenta: string[] = [];
+      if (ref.numeroCuenta) {
+        const cuenta = String(ref.numeroCuenta).trim();
+        if (cuenta) {
+          const { data } = await supabase.from('clientes').select('id').eq('numero_cuenta', cuenta).limit(2);
+          porCuenta = (data || []).map((d: any) => String(d.id));
+          if (porCuenta.length > 1) {
+            return { id: null, error: 'Conflicto: hay más de un cliente remoto con esa tarjeta; no se tocó nada.' };
+          }
+        }
+      }
+
+      if (porTelefono.length === 1 && porCuenta.length === 1 && porTelefono[0] !== porCuenta[0]) {
+        return { id: null, error: 'Conflicto: el teléfono y la tarjeta pertenecen a clientes remotos distintos; no se tocó nada.' };
+      }
+
+      const id = porTelefono[0] || porCuenta[0] || null;
+      return { id };
+    } catch (e: any) {
+      return { id: null, error: e?.message || 'Error buscando el cliente en Supabase' };
+    }
+  }
+
+  /**
+   * Descarga TODAS las filas de una tabla paginando (400 por página).
+   * Si una página falla, devuelve error: nunca entrega datos parciales en silencio.
+   */
+  private async fetchAllRows(
+    tabla: string,
+    columnas: string,
+    orderColumna: string,
+    ascendente = true
+  ): Promise<{ data: any[] | null; error?: any }> {
+    const PAGE_SIZE = 400;
+    const acumulados: any[] = [];
+    let from = 0;
+    while (true) {
+      const to = from + PAGE_SIZE - 1;
+      const { data, error } = await supabase
+        .from(tabla)
+        .select(columnas)
+        .order(orderColumna, { ascending: ascendente })
+        .range(from, to);
+      if (error) return { data: null, error };
+      const lote = data || [];
+      acumulados.push(...lote);
+      if (lote.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+    return { data: acumulados };
+  }
+
+  /** UUID remoto del cliente local con id numérico dado (o null). */
+  private uuidDeClienteLocal(idLocal: number | null | undefined): string | null {
+    if (!idLocal) return null;
+    try {
+      const local = store.getClientesRaw().find((c) => Number(c.id) === Number(idLocal));
+      return (local as any)?.uuid || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private cargarMapaIdsLocales(clave: string): Record<string, number> {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(clave) : null;
+      const parsed = raw ? JSON.parse(raw) : {};
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      return {};
+    } catch {
+      return {};
+    }
+  }
+
+  private guardarMapaIdsLocales(clave: string, mapa: Record<string, number>): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(clave, JSON.stringify(mapa));
+      }
+    } catch (e) {
+      console.warn('[SupabaseSync] No se pudo guardar el mapa uuid→id local:', e);
+    }
+  }
+
+  /**
+   * Asigna IDs numéricos locales estables por UUID remoto.
+   * En el primer arranque siembra el mapa desde el store local (clientes que ya
+   * tienen uuid) para no cambiar los IDs existentes; los nuevos reciben el
+   * siguiente correlativo.
+   */
+  private asignarIdsLocalesEstables(
+    claveMapa: string,
+    claveContador: string,
+    uuids: string[]
+  ): Map<string, number> {
+    const mapa = this.cargarMapaIdsLocales(claveMapa);
+
+    // Semilla inicial desde el store (solo clientes locales con uuid)
+    try {
+      for (const c of store.getClientesRaw()) {
+        const uuid = (c as any)?.uuid;
+        const idLocal = Number(c.id);
+        if (uuid && Number.isFinite(idLocal) && idLocal > 0 && mapa[String(uuid)] === undefined) {
+          mapa[String(uuid)] = idLocal;
+        }
+      }
+    } catch {}
+
+    let siguiente = 1;
+    for (const key of Object.keys(mapa)) {
+      const valor = Number(mapa[key]);
+      if (Number.isFinite(valor) && valor >= siguiente) siguiente = valor + 1;
+    }
+    try {
+      const guardado = typeof localStorage !== 'undefined' ? Number(localStorage.getItem(claveContador)) : NaN;
+      if (Number.isFinite(guardado) && guardado >= siguiente) siguiente = guardado;
+    } catch {}
+
+    const resultado = new Map<string, number>();
+    for (const uuid of uuids) {
+      if (!uuid) continue;
+      const existente = mapa[String(uuid)];
+      if (existente !== undefined) {
+        resultado.set(uuid, existente);
+        continue;
+      }
+      mapa[String(uuid)] = siguiente;
+      resultado.set(uuid, siguiente);
+      siguiente += 1;
+    }
+
+    this.guardarMapaIdsLocales(claveMapa, mapa);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(claveContador, String(siguiente));
+      }
+    } catch {}
+    return resultado;
+  }
+
+  /**
+   * Auditoría y recálculo masivo de saldos directamente en Supabase.
+   * Preferencia: RPC auditar_y_recalcular_saldos_masivo (atómico, server-side).
+   * Respaldo (si la RPC aún no se ha instalado): recorre clientes y movimientos
+   * paginados, aplica FIFO en JavaScript y actualiza clientes.saldo y los campos
+   * saldo_pendiente/monto_pagado/pagado de los movimientos modificados.
+   */
+  public async auditarYRecalcularSaldosMasivoSupabase(clienteIdRemoto?: string | null): Promise<AuditoriaSaldosMasivoResultado & { ok: boolean }> {
+    if (!isSupabaseConfigured || store.isDemoSession()) {
+      return { ok: false, revisados: 0, corregidos: [], errores: ['Supabase no está disponible en este entorno.'], origen: 'rpc' };
+    }
+
+    const rpcResult = await this.auditarSaldosMasivoViaRpc(clienteIdRemoto ?? null);
+    if (rpcResult) return rpcResult;
+
+    return this.auditarSaldosMasivoFallback(clienteIdRemoto ?? null);
+  }
+
+  private async auditarSaldosMasivoViaRpc(clienteIdRemoto: string | null): Promise<AuditoriaSaldosMasivoResultado & { ok: boolean } | null> {
+    try {
+      const { data, error } = await supabase.rpc('auditar_y_recalcular_saldos_masivo', {
+        p_cliente_id: clienteIdRemoto
+      });
+      if (error) {
+        console.warn('[SupabaseSync] RPC auditar_y_recalcular_saldos_masivo no disponible, usando respaldo local:', error.message);
+        return null;
+      }
+      const parsed = typeof data === 'string' ? JSON.parse(data) : data;
+      const corregidosRaw: any[] = Array.isArray(parsed?.corregidos) ? parsed.corregidos : [];
+      const corregidos: ClienteAuditadoSaldo[] = [];
+      if (corregidosRaw.length > 0) {
+        const resNombres = await this.fetchAllRows('clientes', 'id,nombre', 'id');
+        const nombrePorId = new Map<string, string>(
+          (resNombres.data || []).map((c: any) => [String(c.id), c.nombre])
+        );
+        for (const item of corregidosRaw) {
+          corregidos.push({
+            idCliente: Number(item.cliente_id) || 0,
+            nombre: nombrePorId.get(String(item.cliente_id)) || `#${String(item.cliente_id).slice(0, 8)}`,
+            fiadosTotal: Number(item.total_fiados) || 0,
+            abonosTotal: Number(item.total_abonos) || 0,
+            saldoAnterior: Number(item.saldo_anterior) || 0,
+            saldoNuevo: Number(item.saldo_nuevo) || 0,
+            diferencia: Number(item.diferencia) || 0
+          });
+        }
+      }
+      return {
+        ok: true,
+        revisados: Number(parsed?.revisados) || 0,
+        corregidos,
+        errores: [],
+        origen: 'rpc'
+      };
+    } catch (e: any) {
+      console.warn('[SupabaseSync] Excepción en RPC auditar_y_recalcular_saldos_masivo, usando respaldo local:', e?.message || e);
+      return null;
+    }
+  }
+
+  private async auditarSaldosMasivoFallback(clienteIdRemoto: string | null): Promise<AuditoriaSaldosMasivoResultado & { ok: boolean }> {
+    const resultado: AuditoriaSaldosMasivoResultado & { ok: boolean } = {
+      ok: true,
+      revisados: 0,
+      corregidos: [],
+      errores: [],
+      origen: 'fallback'
+    };
+
+    const resClientes = await this.fetchAllRows('clientes', 'id,nombre,saldo,limite', 'id');
+    if (resClientes.error) {
+      return { ...resultado, ok: false, errores: [`No se pudieron leer los clientes: ${resClientes.error?.message || resClientes.error}`] };
+    }
+    const clientes = (resClientes.data || []).filter((c: any) =>
+      !clienteIdRemoto || String(c.id) === String(clienteIdRemoto)
+    );
+
+    const resMovs = await this.fetchAllRows(
+      'movimientos',
+      'id,cliente_id,tipo,monto,fecha_hora,observaciones,metodo_pago,codigo,pagado,saldo_pendiente,monto_pagado',
+      'id'
+    );
+    if (resMovs.error) {
+      return { ...resultado, ok: false, errores: [`No se pudieron leer los movimientos: ${resMovs.error?.message || resMovs.error}`] };
+    }
+
+    const movsPorCliente = new Map<string, any[]>();
+    for (const m of resMovs.data || []) {
+      const key = String(m.cliente_id);
+      if (!movsPorCliente.has(key)) movsPorCliente.set(key, []);
+      movsPorCliente.get(key)!.push(m);
+    }
+
+    for (const cliente of clientes) {
+      try {
+        resultado.revisados += 1;
+        const movsCliente: any[] = movsPorCliente.get(String(cliente.id)) || [];
+        const ordenados = [...movsCliente].sort(
+          (a, b) => new Date(a.fecha_hora).getTime() - new Date(b.fecha_hora).getTime() || String(a.codigo || a.id).localeCompare(String(b.codigo || b.id))
+        );
+
+        // Estado anterior por cliente
+        const saldoAnterior = Number(cliente.saldo) || 0;
+        const round2 = (n: number) => Math.round(n * 100) / 100;
+        const fiadosTotal = round2(
+          movsCliente
+            .filter((m: any) => String(m.tipo).toLowerCase() === 'fiado')
+            .reduce((sum: number, m: any) => sum + (Number(m.monto) || 0), 0)
+        );
+        const abonosTotal = round2(
+          movsCliente
+            .filter((m: any) => String(m.tipo).toLowerCase() === 'abono')
+            .reduce((sum: number, m: any) => sum + (Number(m.monto) || 0), 0)
+        );
+
+        // FIFO local sobre copias mutables
+        const movs = ordenados.map((m) => ({
+          idMov: 0,
+          idCliente: 0,
+          idAutorizado: null,
+          tipo: m.tipo as 'Fiado' | 'Abono' | 'CompraContado',
+          monto: Number(m.monto) || 0,
+          fechaHora: m.fecha_hora,
+          observaciones: m.observaciones || '',
+          pagado: !!m.pagado,
+          montoPagado: Number(m.monto_pagado) || 0,
+          saldoPendiente: typeof m.saldo_pendiente === 'number' ? Number(m.saldo_pendiente) : Number(m.monto) || 0,
+          metodoPago: m.metodo_pago || 'Crédito',
+          uuid: m.codigo || String(m.id)
+        }));
+        const saldoNuevo = aplicarFifoMovimientos(movs as any);
+        const diferencia = round2(saldoNuevo - saldoAnterior);
+
+        // Actualizar movimientos modificados (lo que la FIFO reescribe) en lotes paralelos.
+        const updates: PromiseLike<any>[] = [];
+        for (let i = 0; i < movs.length; i++) {
+          const m = movs[i];
+          const orig = ordenados[i];
+          const cambiaEstado =
+            Number(orig.saldo_pendiente) !== m.saldoPendiente ||
+            Number(orig.monto_pagado || 0) !== m.montoPagado ||
+            !!orig.pagado !== !!m.pagado;
+          if (cambiaEstado) {
+            updates.push(
+              supabase
+                .from('movimientos')
+                .update({
+                  saldo_pendiente: m.saldoPendiente,
+                  monto_pagado: m.montoPagado,
+                  pagado: m.pagado
+                })
+                .eq('id', orig.id)
+            );
+          }
+        }
+        for (let i = 0; i < updates.length; i += 25) {
+          const resultados = await Promise.all(updates.slice(i, i + 25));
+          for (const r of resultados) {
+            if (r?.error) resultado.errores.push(`Movimiento: ${r.error.message || r.error}`);
+          }
+        }
+
+        if (Math.abs(diferencia) >= 0.005) {
+          const { error: clienteErr } = await supabase
+            .from('clientes')
+            .update({ saldo: saldoNuevo })
+            .eq('id', cliente.id);
+          if (clienteErr) {
+            resultado.errores.push(`Cliente ${cliente.nombre}: ${clienteErr.message}`);
+            continue;
+          }
+          resultado.corregidos.push({
+            idCliente: Number(cliente.id) || 0,
+            nombre: cliente.nombre,
+            fiadosTotal,
+            abonosTotal,
+            saldoAnterior,
+            saldoNuevo,
+            diferencia
+          });
+        }
+      } catch (err: any) {
+        resultado.errores.push(`Cliente ${cliente.nombre || cliente.id}: ${err?.message || err}`);
       }
     }
 
-    this.offlineMovQueue = remaining;
-    this.saveOfflineQueue();
-    return { processed, failed: remaining.length };
+    if (resultado.errores.length > 0) resultado.ok = false;
+    return resultado;
   }
 
   public async getStatus(): Promise<SupabaseConnectionStatus> {
@@ -433,6 +996,36 @@ export class SupabaseSyncService {
     };
 
     try {
+      // 0. Pre-cargar las claves de movimientos ya remotos ANTES de tocar nada:
+      // si no se puede leer la tabla, se aborta sin escribir un solo registro.
+      let clavesMovimientosRemotos: Set<string>;
+      try {
+        const { data: movimientosExistentes, error: movFetchErr } = await this.fetchAllRows(
+          'movimientos',
+          'cliente_id,tipo,monto,fecha_hora',
+          'id'
+        );
+        if (movFetchErr) {
+          return {
+            success: false,
+            message: `No se pudieron leer los movimientos remotos (${movFetchErr?.message || movFetchErr}). No se subió ningún dato.`,
+            detalles
+          };
+        }
+        clavesMovimientosRemotos = new Set<string>(
+          (movimientosExistentes || []).map((m: any) => {
+            const fecha = new Date(m.fecha_hora);
+            return `${m.cliente_id}|${m.tipo}|${Number(m.monto)}|${isNaN(fecha.getTime()) ? String(m.fecha_hora) : fecha.toISOString()}`;
+          })
+        );
+      } catch (errPreview: any) {
+        return {
+          success: false,
+          message: `Error al leer movimientos remotos: ${errPreview?.message || errPreview}. No se subió ningún dato.`,
+          detalles
+        };
+      }
+
       // 1. Sincronizar Datos del Colmado
       const colmado = store.getDatosColmado();
       const { error: colmadoErr } = await supabase
@@ -473,23 +1066,34 @@ export class SupabaseSyncService {
           .map((d: string) => parseInt(d.trim(), 10))
           .filter((d: number) => !isNaN(d));
 
-        // Comprobar si ya existe por teléfono o número de cuenta
+        // Comprobar si ya existe en remoto (uuid primero, luego teléfono y tarjeta; sin .or())
         let supabaseCliId: string | null = null;
-        const { data: existing } = await supabase
-          .from('clientes')
-          .select('id, telefono, numero_cuenta, pin_hash')
-          .or(`telefono.eq.${cli.telefono}${cli.numeroCuenta ? `,numero_cuenta.eq.${cli.numeroCuenta}` : ''}`)
-          .maybeSingle();
+        let existingId: string | null = null;
+        const hallado = await this.buscarClienteRemoto({
+          uuid: (cli as any).uuid || null,
+          telefono: cli.telefono,
+          numeroCuenta: cli.numeroCuenta || null
+        });
 
-        if (existing?.id) {
-          supabaseCliId = existing.id;
-          // Actualizar cliente existente
+        if (hallado.error) {
+          detalles.errores.push(`Cliente ${cli.nombre}: ${hallado.error}`);
+          continue;
+        }
+
+        if (hallado.id) {
+          supabaseCliId = hallado.id;
+          existingId = hallado.id;
+        }
+
+        // El saldo NO se envía: lo calcula el trigger `aplicar_saldo_movimiento`
+        // a partir de los movimientos para no contar doble.
+        if (existingId) {
+          // Actualizar cliente existente (sin saldo: lo calcula el trigger)
           const { error: updErr } = await supabase
             .from('clientes')
             .update({
               nombre: cli.nombre,
               apodo: cli.apodo || null,
-              saldo: cli.saldo || 0,
               limite: cli.limite || 5000,
               dias_pago: diasArray.length > 0 ? diasArray : [15, 30],
               nfc_uid: cli.nfcUid || null,
@@ -511,7 +1115,6 @@ export class SupabaseSyncService {
               nombre: cli.nombre,
               apodo: cli.apodo || null,
               telefono: cli.telefono,
-              saldo: cli.saldo || 0,
               limite: cli.limite || 5000,
               dias_pago: diasArray.length > 0 ? diasArray : [15, 30],
               nfc_uid: cli.nfcUid || null,
@@ -533,8 +1136,9 @@ export class SupabaseSyncService {
         if (supabaseCliId) {
           clientesIdMap.set(cli.id, supabaseCliId);
 
-          // Reparar clientes existentes sin PIN (el INSERT ya lo envía)
-          if (existing?.id && !existing.pin_hash && /^\d{4}$/.test(String(cli.pin || ''))) {
+          // Cliente existente en remoto y pin conocido en local: pedir la inicialización
+          // (no-op si ya existe). El INSERT nuevo ya envía el pin (lo hashea el trigger).
+          if (existingId && /^\d{4}$/.test(String(cli.pin || ''))) {
             const pinOk = await this.syncPinClienteToSupabase(cli.telefono, String(cli.pin));
             if (!pinOk) detalles.errores.push(`Cliente ${cli.nombre}: PIN no sincronizado`);
           }
@@ -564,18 +1168,9 @@ export class SupabaseSyncService {
         }
       }
 
-      // 3. Subir Movimientos
+      // 3. Subir Movimientos (el listado de claves ya remotas se pre-cargó al inicio)
       const movimientosLocales = store.getMovimientosRaw();
-      const { data: movimientosExistentes } = await supabase
-        .from('movimientos')
-        .select('cliente_id,tipo,monto,fecha_hora')
-        .limit(10000);
-      const clavesMovimientos = new Set<string>(
-        (movimientosExistentes || []).map(m => {
-          const fecha = new Date(m.fecha_hora);
-          return `${m.cliente_id}|${m.tipo}|${Number(m.monto)}|${isNaN(fecha.getTime()) ? String(m.fecha_hora) : fecha.toISOString()}`;
-        })
-      );
+      const clavesMovimientos = clavesMovimientosRemotos;
 
       for (const mov of movimientosLocales) {
         const supabaseCliId = clientesIdMap.get(mov.idCliente);
@@ -665,48 +1260,55 @@ export class SupabaseSyncService {
   /**
    * Elimina un cliente y sus registros asociados de la base de datos de Supabase.
    */
-  public async deleteClienteFromSupabase(cliente: { id?: number; telefono?: string; numeroCuenta?: string; nombre?: string }): Promise<boolean> {
+  public async deleteClienteFromSupabase(cliente: { id?: number; uuid?: string | null; telefono?: string; numeroCuenta?: string; nombre?: string }): Promise<boolean> {
     if (!isSupabaseConfigured || store.isDemoSession()) return false;
     try {
-      if (!cliente.telefono && !cliente.numeroCuenta && !cliente.id) return false;
+      if (!cliente.telefono && !cliente.numeroCuenta && !cliente.uuid) return false;
 
-      const filters: string[] = [];
-      if (cliente.telefono) {
-        const cleanTel = cliente.telefono.replace(/[^0-9]/g, '');
-        if (cleanTel) filters.push(`telefono.eq.${cleanTel}`);
-      }
-      if (cliente.numeroCuenta) {
-        filters.push(`numero_cuenta.eq.${cliente.numeroCuenta}`);
-      }
-
-      if (filters.length === 0) return false;
-
-      const { data: found, error: findErr } = await supabase
-        .from('clientes')
-        .select('id')
-        .or(filters.join(','));
-
-      if (findErr) {
-        console.warn('Error buscando cliente en Supabase para eliminar:', findErr);
-        return false;
-      }
-
-      if (found && found.length > 0) {
-        for (const item of found) {
-          // Eliminar autorizados asociados
-          await supabase.from('autorizados').delete().eq('cliente_id', item.id);
-          // Eliminar movimientos asociados
-          await supabase.from('movimientos').delete().eq('cliente_id', item.id);
-          // Eliminar tarjetas e identificadores asociados
-          await supabase.from('identificadores_cliente').delete().eq('cliente_id', item.id);
-          await supabase.from('cuentas').delete().eq('cliente_id', item.id);
-          // Eliminar cliente
-          const { error: delErr } = await supabase.from('clientes').delete().eq('id', item.id);
-          if (delErr) {
-            console.warn('No se pudo eliminar el cliente en Supabase:', delErr.message);
-            return false;
-          }
+      let supabaseCliId: string | null = null;
+      if (cliente.uuid) {
+        const { data } = await supabase
+          .from('clientes')
+          .select('id')
+          .eq('id', cliente.uuid)
+          .limit(2);
+        supabaseCliId = data?.length === 1 ? String(data[0].id) : null;
+        if (!supabaseCliId && data && data.length > 1) {
+          console.warn('[SupabaseSync] UUID remoto devolvió más de una fila; no se borró nada.');
+          return false;
         }
+      }
+
+      if (!supabaseCliId) {
+        const hallado = await this.buscarClienteRemoto({
+          telefono: cliente.telefono || null,
+          numeroCuenta: cliente.numeroCuenta || null
+        });
+        if (hallado.error) {
+          console.warn('[SupabaseSync] Búsqueda de cliente remoto ambigua; no se borró nada:', hallado.error);
+          return false;
+        }
+        supabaseCliId = hallado.id;
+      }
+
+      if (!supabaseCliId) return true; // No hay nada que borrar en Supabase.
+
+      const { error: errAut } = await supabase.from('autorizados').delete().eq('cliente_id', supabaseCliId);
+      if (errAut) console.warn('[SupabaseSync] Error eliminando autorizados remotos:', errAut.message);
+
+      const { error: errMov } = await supabase.from('movimientos').delete().eq('cliente_id', supabaseCliId);
+      if (errMov) console.warn('[SupabaseSync] Error eliminando movimientos remotos:', errMov.message);
+
+      const { error: errIdent } = await supabase.from('identificadores_cliente').delete().eq('cliente_id', supabaseCliId);
+      if (errIdent) console.warn('[SupabaseSync] Error eliminando identificadores remotos:', errIdent.message);
+
+      const { error: errCuentas } = await supabase.from('cuentas').delete().eq('cliente_id', supabaseCliId);
+      if (errCuentas) console.warn('[SupabaseSync] Error eliminando cuentas remotas:', errCuentas.message);
+
+      const { error: delErr } = await supabase.from('clientes').delete().eq('id', supabaseCliId);
+      if (delErr) {
+        console.warn('No se pudo eliminar el cliente en Supabase:', delErr.message);
+        return false;
       }
       return true;
     } catch (e) {
@@ -741,16 +1343,18 @@ export class SupabaseSyncService {
 
       // Si no tenemos UUID guardado, buscar por teléfono nuevo, anterior o número de cuenta
       if (!supabaseCliId) {
-        let query = supabase.from('clientes').select('id, pin_hash');
-        if (cleanOldTel && cleanOldTel !== cleanTel) {
-          query = query.or(`telefono.eq.${cleanTel},telefono.eq.${cleanOldTel}`);
-        } else {
-          query = query.eq('telefono', cleanTel);
+        const hallado = await this.buscarClienteRemoto({
+          telefono: cleanTel,
+          telefonoAlternativo: cleanOldTel,
+          numeroCuenta: cliente.numeroCuenta || null
+        });
+        if (hallado.error) {
+          console.warn('[Sync] Búsqueda ambigua del cliente remoto:', hallado.error);
+          return false;
         }
-        const { data: existing } = await query.maybeSingle();
-        if (existing?.id) {
-          supabaseCliId = existing.id;
-          cliente.uuid = existing.id;
+        if (hallado.id) {
+          supabaseCliId = hallado.id;
+          cliente.uuid = hallado.id;
         }
       }
 
@@ -773,6 +1377,7 @@ export class SupabaseSyncService {
 
         if (updateError) {
           console.warn('[Sync] Advertencia al actualizar cliente en Supabase:', updateError.message);
+          return false;
         }
 
         // Actualizar datos del Titular en la tabla autorizados de Supabase
@@ -793,13 +1398,13 @@ export class SupabaseSyncService {
           await this.syncPinClienteToSupabase(cleanTel, cleanPin);
         }
       } else {
+        // El saldo no se envía: lo calcula el trigger de movimientos en remoto.
         const { data: inserted, error } = await supabase
           .from('clientes')
           .insert({
             nombre: cliente.nombre,
             apodo: cliente.apodo || null,
             telefono: cleanTel,
-            saldo: cliente.saldo || 0,
             limite: cliente.limite || 5000,
             dias_pago: diasArray.length > 0 ? diasArray : [15, 30],
             nfc_uid: cliente.nfcUid || null,
@@ -810,10 +1415,12 @@ export class SupabaseSyncService {
           .select('id')
           .single();
 
-        if (!error && inserted) {
-          supabaseCliId = inserted.id;
-          cliente.uuid = inserted.id;
+        if (error || !inserted) {
+          console.warn('[Sync] Error insertando cliente en Supabase:', error?.message);
+          return false;
         }
+        supabaseCliId = inserted.id;
+        cliente.uuid = inserted.id;
       }
 
       if (supabaseCliId) {
@@ -870,37 +1477,15 @@ export class SupabaseSyncService {
         return data === true;
       }
 
-      // Inicializa el PIN (solo si está vacío) mediante RPC: el trigger de columnas
-      // sensibles bloquea los UPDATE directos de pin_hash con la clave anónima.
-      const inicializarPorRpc = async () => {
-        const { data, error } = await supabase.rpc('portal_inicializar_pin', {
-          p_telefono: cleanTel,
-          p_pin: cleanPin
-        });
-        if (error) {
-          console.warn('No se pudo inicializar el PIN en Supabase:', error.message);
-          return false;
-        }
-        return data === true;
-      };
-
-      const { data: existing, error: findErr } = await supabase
-        .from('clientes')
-        .select('id, pin_hash')
-        .eq('telefono', cleanTel)
-        .maybeSingle();
-
-      if (findErr || !existing?.id) return inicializarPorRpc();
-
-      if (!existing.pin_hash) return inicializarPorRpc();
-
-      const { error } = await supabase
-        .from('clientes')
-        .update({ pin_hash: cleanPin })
-        .eq('id', existing.id);
-
+      // Inicializa el PIN (solo si está vacío) mediante RPC SECURITY DEFINER.
+      // Nunca se lee pin_hash en el navegador. Si ya existía un PIN, el RPC es un
+      // no-op y se considera éxito (nada que hacer); si el RPC falla, se reporta false.
+      const { error } = await supabase.rpc('portal_inicializar_pin', {
+        p_telefono: cleanTel,
+        p_pin: cleanPin
+      });
       if (error) {
-        console.warn('No se pudo actualizar el PIN en Supabase:', error.message);
+        console.warn('No se pudo inicializar el PIN en Supabase:', error.message);
         return false;
       }
       return true;
@@ -1012,24 +1597,17 @@ export class SupabaseSyncService {
   ): Promise<boolean> {
     if (!isSupabaseConfigured) return false;
     try {
-      const filterConditions: string[] = [];
-      if (clienteTelefono) {
-        const cleanTel = clienteTelefono.replace(/[^0-9]/g, '');
-        if (cleanTel) filterConditions.push(`telefono.eq.${cleanTel}`);
+      const hallado = await this.buscarClienteRemoto({
+        telefono: clienteTelefono || null,
+        numeroCuenta: clienteNumeroCuenta || null
+      });
+
+      if (hallado.error) {
+        console.warn('[SupabaseSync] directSyncMovimiento abortado por búsqueda ambigua:', hallado.error);
+        return false;
       }
-      if (clienteNumeroCuenta) {
-        filterConditions.push(`numero_cuenta.eq.${clienteNumeroCuenta}`);
-      }
-
-      if (filterConditions.length === 0) return false;
-
-      const { data: existing } = await supabase
-        .from('clientes')
-        .select('id, saldo')
-        .or(filterConditions.join(','))
-        .maybeSingle();
-
-      if (!existing?.id) return false;
+      if (!hallado.id) return false;
+      const existing = { id: hallado.id };
 
       // 1. Resolver el autorizado remoto (solo fiados)
       let autorizadoId: string | null = null;
@@ -1125,15 +1703,17 @@ export class SupabaseSyncService {
 
   private async _executePullDataFromSupabase(): Promise<SyncResult> {
     try {
-      // 1. Clientes
-      const { data: dbClientes, error: cliErr } = await supabase
-        .from('clientes')
-        .select('*')
-        .order('numero_cuenta', { ascending: true, nullsFirst: false });
-
-      if (cliErr) {
-        return { success: false, message: `Error al leer clientes: ${cliErr.message}` };
+      // 1. Clientes (paginado; si una página falla se aborta sin tocar nada local)
+      //    Sin pin_hash: el hash jamás debe llegar a la memoria del navegador.
+      const resClientes = await this.fetchAllRows(
+        'clientes',
+        'id,nombre,apodo,telefono,saldo,limite,dias_pago,bloqueada,nfc_uid,codigo_qr,numero_cuenta',
+        'id'
+      );
+      if (resClientes.error) {
+        return { success: false, message: `Error al leer clientes: ${resClientes.error?.message || resClientes.error}` };
       }
+      const dbClientes = resClientes.data || [];
 
       const dbClientesReales = (dbClientes || []).filter(
         (cli: any) => !esRegistroDemo(cli.nombre, cli.telefono)
@@ -1152,25 +1732,29 @@ export class SupabaseSyncService {
         return { success: true, message: 'No hay clientes reales aún en la base de datos de Supabase.' };
       }
 
-      // 2. Movimientos
-      const { data: dbMovimientos } = await supabase
-        .from('movimientos')
-        .select('*')
-        .order('fecha_hora', { ascending: false });
+      // 2. Movimientos (paginado; aborto limpio si falla)
+      const resMovimientos = await this.fetchAllRows('movimientos', '*', 'id');
+      if (resMovimientos.error) {
+        return { success: false, message: `Error al leer movimientos: ${resMovimientos.error?.message || resMovimientos.error}` };
+      }
+      const dbMovimientos = resMovimientos.data || [];
 
-      // 3. Autorizados
-      const { data: dbAutorizados } = await supabase
-        .from('autorizados')
-        .select('*')
-        .order('created_at', { ascending: true });
+      // 3. Autorizados (paginado; aborto limpio si falla)
+      const resAutorizados = await this.fetchAllRows('autorizados', '*', 'id');
+      if (resAutorizados.error) {
+        return { success: false, message: `Error al leer autorizados: ${resAutorizados.error?.message || resAutorizados.error}` };
+      }
+      const dbAutorizados = resAutorizados.data || [];
 
-      // Reparar o depurar titulares huérfanos/duplicados en Supabase
+      // El pull SOLO LEE. La reparación de titulares duplicados (renombrar/borrar)
+      // se ejecuta explícitamente con previewReparacionTitulares() + ejecutarReparacionTitulares().
+      // Aquí únicamente se filtran los duplicados en memoria para el mapeo local.
       const clientesRemotosPorId = new Map<string, any>(
         dbClientesReales.map((cli: any) => [String(cli.id), cli])
       );
 
       const clientesConTitularCorrecto = new Set<string>();
-      for (const autorizado of dbAutorizados || []) {
+      for (const autorizado of dbAutorizados) {
         const clienteRemoto = clientesRemotosPorId.get(String(autorizado.cliente_id));
         if (!clienteRemoto) continue;
         if (normalizarComparacion(autorizado.parentesco) !== 'titular') continue;
@@ -1179,41 +1763,30 @@ export class SupabaseSyncService {
         }
       }
 
-      for (const autorizado of dbAutorizados || []) {
+      for (const autorizado of dbAutorizados) {
         const clienteRemoto = clientesRemotosPorId.get(String(autorizado.cliente_id));
         if (!clienteRemoto) continue;
         if (normalizarComparacion(autorizado.parentesco) !== 'titular') continue;
         if (normalizarComparacion(autorizado.nombre) === normalizarComparacion(clienteRemoto.nombre)) continue;
 
         if (clientesConTitularCorrecto.has(String(clienteRemoto.id))) {
-          // Ya existe un titular con el nombre correcto; este es un duplicado residual viejo.
-          // Purgar de Supabase para que no siga reapareciendo como fantasma.
-          try {
-            await supabase.from('autorizados').delete().eq('id', autorizado.id);
-          } catch {}
+          // Duplicado residual viejo: se omite del mapeo local (sin escribir en remoto).
           (autorizado as any)._descartado = true;
           continue;
         }
 
-        try {
-          await supabase
-            .from('autorizados')
-            .update({
-              nombre: clienteRemoto.nombre,
-              telefono: clienteRemoto.telefono || null
-            })
-            .eq('id', autorizado.id);
-        } catch {}
-
+        // Titular con nombre desactualizado: corregir solo en memoria para la vista.
         autorizado.nombre = clienteRemoto.nombre;
         autorizado.telefono = clienteRemoto.telefono || autorizado.telefono || null;
         clientesConTitularCorrecto.add(String(clienteRemoto.id));
       }
 
-      // 4. Usuarios
-      const { data: dbUsuarios } = await supabase
-        .from('usuarios')
-        .select('*');
+      // 4. Usuarios (paginado; aborto limpio si falla)
+      const resUsuarios = await this.fetchAllRows('usuarios', '*', 'id');
+      if (resUsuarios.error) {
+        return { success: false, message: `Error al leer usuarios: ${resUsuarios.error?.message || resUsuarios.error}` };
+      }
+      const dbUsuarios = resUsuarios.data || [];
 
       // 4. Datos del colmado
       const { data: dbDatosColmado } = await supabase
@@ -1237,11 +1810,12 @@ export class SupabaseSyncService {
         });
       }
 
-      // 5. Cuentas / tarjetas
-      const { data: dbCuentas } = await supabase
-        .from('cuentas')
-        .select('*')
-        .order('tipo', { ascending: true });
+      // 5. Cuentas / tarjetas (paginado; aborto limpio si falla)
+      const resCuentas = await this.fetchAllRows('cuentas', '*', 'id');
+      if (resCuentas.error) {
+        return { success: false, message: `Error al leer cuentas: ${resCuentas.error?.message || resCuentas.error}` };
+      }
+      const dbCuentas = resCuentas.data || [];
       const cuentasPorCliente = new Map<string, CuentaCliente[]>();
       for (const cu of dbCuentas || []) {
         const lista = cuentasPorCliente.get(cu.cliente_id) || [];
@@ -1255,10 +1829,12 @@ export class SupabaseSyncService {
         cuentasPorCliente.set(cu.cliente_id, lista);
       }
 
-      // 6. Identificadores QR / NFC / códigos de barras
-      const { data: dbIdentificadores } = await supabase
-        .from('identificadores_cliente')
-        .select('*');
+      // 6. Identificadores QR / NFC / códigos de barras (paginado; aborto limpio si falla)
+      const resIdentificadores = await this.fetchAllRows('identificadores_cliente', '*', 'id');
+      if (resIdentificadores.error) {
+        return { success: false, message: `Error al leer identificadores: ${resIdentificadores.error?.message || resIdentificadores.error}` };
+      }
+      const dbIdentificadores = resIdentificadores.data || [];
 
       const identificadoresPorCliente = new Map<string, IdentificadorCliente[]>();
       for (const ident of dbIdentificadores || []) {
@@ -1274,18 +1850,25 @@ export class SupabaseSyncService {
         identificadoresPorCliente.set(ident.cliente_id, lista);
       }
 
-      // Conservar los PIN conocidos localmente: Supabase solo expone pin_hash,
-      // así que nunca se debe reiniciar el PIN a un valor por defecto.
-      const pinesLocalesPorTelefono = new Map<string, string>();
-      for (const cli of store.getClientesRaw()) {
-        const tel = String(cli.telefono || '').replace(/[^0-9]/g, '');
-        if (tel && cli.pin) pinesLocalesPorTelefono.set(tel.slice(-10), cli.pin);
-      }
+      // El PIN ya no se conserva ni se restaura en el estado local (pin_hash no viaja al navegador).
 
-      // UUID to numeric ID mapping
+      // UUID → ID numérico local ESTABLE (persistido entre pulls; la primera vez se
+      // siembra desde el store local para no cambiar los IDs existentes).
       const uuidToNumId = new Map<string, number>();
-      const mappedClientes: Cliente[] = dbClientesReales.map((c: any, index: number) => {
-        const numId = index + 1;
+      const idsPorUuid = this.asignarIdsLocalesEstables(
+        SupabaseSyncService.UUID_TO_CLIENT_ID_KEY,
+        SupabaseSyncService.NEXT_CLIENT_ID_KEY,
+        dbClientesReales.map((c: any) => String(c.id))
+      );
+      const idsFallback = new Set<number>(idsPorUuid.values());
+      const siguienteIdFallback = (): number => {
+        let cand = 1;
+        while (idsFallback.has(cand)) cand += 1;
+        idsFallback.add(cand);
+        return cand;
+      };
+      const mappedClientes: Cliente[] = dbClientesReales.map((c: any) => {
+        const numId = idsPorUuid.get(String(c.id)) ?? siguienteIdFallback();
         uuidToNumId.set(c.id, numId);
         const diasArr = Array.isArray(c.dias_pago) ? c.dias_pago.join(',') : (c.dias_pago || '15,30');
 
@@ -1318,7 +1901,9 @@ export class SupabaseSyncService {
 
         let codigoQR = qrActivo?.valor || c.codigo_qr || '';
         if (!codigoQR || codigoQR.trim().length < 16) {
-          codigoQR = `COLMADO-DAVID-CLI-${numId}-${String(c.telefono).replace(/[^0-9]/g, '')}`;
+          // Nunca generar un QR predecible: token aleatorio (se sincroniza a
+          // identificadores_cliente en la próxima subida de datos).
+          codigoQR = generarCodigoQrCliente();
         }
         if (!qrActivo) {
           identificadoresCliente.push({
@@ -1335,7 +1920,7 @@ export class SupabaseSyncService {
           nombre: c.nombre,
           apodo: c.apodo || undefined,
           telefono: c.telefono,
-          pin: pinesLocalesPorTelefono.get(String(c.telefono || '').replace(/[^0-9]/g, '').slice(-10)) || '',
+          pin: '',
           saldo: Number(c.saldo) || 0,
           limite: Number(c.limite) || 5000,
           diasPago: diasArr,
@@ -1434,22 +2019,20 @@ export class SupabaseSyncService {
       }
 
       const mappedUsuarios: Usuario[] = (dbUsuarios || []).map((u: any, index: number) => {
-        const isSuperDev =
-          String(u.id) === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
-          (u.email && String(u.email).toLowerCase() === 'marinodavidr06@de.com');
+        const rolRemoto = (u.rol || 'Cajero') as RolUsuario;
         return {
           id: index + 1,
           uuid: u.id,
           nombre: u.nombre,
           email: u.email,
           password: '',
-          rol: isSuperDev ? ('Desarrollador' as RolUsuario) : ((u.rol || 'Cajero') as RolUsuario),
+          rol: rolRemoto,
           activo: u.activo !== false,
-          cargo: isSuperDev
-            ? 'Desarrollador Principal & Arquitectura'
-            : u.rol === 'Admin'
+          cargo: rolRemoto === 'Desarrollador'
+            ? 'Desarrollador'
+            : rolRemoto === 'Admin'
               ? 'Administrador'
-              : u.rol === 'Supervisor'
+              : rolRemoto === 'Supervisor'
                 ? 'Supervisor'
                 : 'Cajero',
           fechaCreacion: u.created_at,
@@ -1500,17 +2083,165 @@ export class SupabaseSyncService {
     }
   }
 
+  // ─── Reparación explícita de titulares duplicados (NO destructiva por defecto) ───
+
+  private async calcularPlanReparacionTitulares(): Promise<{
+    acciones: AccionReparacionTitular[];
+    error?: string;
+  }> {
+    const resClientes = await this.fetchAllRows('clientes', 'id,nombre,telefono', 'id');
+    if (resClientes.error) {
+      return { acciones: [], error: `No se pudieron leer los clientes: ${resClientes.error?.message || resClientes.error}` };
+    }
+    const resAutorizados = await this.fetchAllRows('autorizados', 'id,cliente_id,nombre,parentesco,telefono', 'id');
+    if (resAutorizados.error) {
+      return { acciones: [], error: `No se pudieron leer los autorizados: ${resAutorizados.error?.message || resAutorizados.error}` };
+    }
+
+    const clientesPorId = new Map<string, any>(
+      (resClientes.data || []).map((cli: any) => [String(cli.id), cli])
+    );
+
+    const clientesConTitularCorrecto = new Set<string>();
+    for (const autorizado of resAutorizados.data || []) {
+      const clienteRemoto = clientesPorId.get(String(autorizado.cliente_id));
+      if (!clienteRemoto) continue;
+      if (normalizarComparacion(autorizado.parentesco) !== 'titular') continue;
+      if (normalizarComparacion(autorizado.nombre) === normalizarComparacion(clienteRemoto.nombre)) {
+        clientesConTitularCorrecto.add(String(clienteRemoto.id));
+      }
+    }
+
+    const acciones: AccionReparacionTitular[] = [];
+    for (const autorizado of resAutorizados.data || []) {
+      const clienteRemoto = clientesPorId.get(String(autorizado.cliente_id));
+      if (!clienteRemoto) continue;
+      if (normalizarComparacion(autorizado.parentesco) !== 'titular') continue;
+      if (normalizarComparacion(autorizado.nombre) === normalizarComparacion(clienteRemoto.nombre)) continue;
+
+      if (clientesConTitularCorrecto.has(String(clienteRemoto.id))) {
+        acciones.push({
+          accion: 'eliminar_duplicado',
+          autorizadoId: String(autorizado.id),
+          clienteId: String(clienteRemoto.id),
+          nombreCliente: clienteRemoto.nombre,
+          nombreActual: autorizado.nombre
+        });
+        continue;
+      }
+
+      acciones.push({
+        accion: 'renombrar',
+        autorizadoId: String(autorizado.id),
+        clienteId: String(clienteRemoto.id),
+        nombreCliente: clienteRemoto.nombre,
+        nombreActual: autorizado.nombre,
+        nombreCorregido: clienteRemoto.nombre
+      });
+      clientesConTitularCorrecto.add(String(clienteRemoto.id));
+    }
+
+    return { acciones };
+  }
+
+  /**
+   * Previsualiza qué titulares duplicados o desactualizados hay en remoto.
+   * NO modifica nada: solo lee y devuelve el plan.
+   */
+  public async previewReparacionTitulares(): Promise<{
+    total: number;
+    acciones: AccionReparacionTitular[];
+    error?: string;
+  }> {
+    if (!isSupabaseConfigured || store.isDemoSession()) {
+      return { total: 0, acciones: [], error: 'Supabase no está disponible en este entorno.' };
+    }
+    const { acciones, error } = await this.calcularPlanReparacionTitulares();
+    return { total: acciones.length, acciones, error };
+  }
+
+  /**
+   * Aplica la reparación previsualizada: renombra titulares desactualizados y
+   * elimina duplicados residuales. Ejecuta exactamente el plan calculado en
+   * este momento (no el de una previsualización vieja).
+   */
+  public async ejecutarReparacionTitulares(): Promise<{ aplicados: number; errores: string[] }> {
+    if (!isSupabaseConfigured || store.isDemoSession()) {
+      return { aplicados: 0, errores: ['Supabase no está disponible en este entorno.'] };
+    }
+    const { acciones, error } = await this.calcularPlanReparacionTitulares();
+    if (error) return { aplicados: 0, errores: [error] };
+
+    let aplicados = 0;
+    const errores: string[] = [];
+
+    for (const accion of acciones) {
+      try {
+        if (accion.accion === 'eliminar_duplicado') {
+          const { error: delErr } = await supabase.from('autorizados').delete().eq('id', accion.autorizadoId);
+          if (delErr) errores.push(`Duplicado de ${accion.nombreCliente}: ${delErr.message}`);
+          else aplicados++;
+        } else {
+          const clienteRemoto = (await supabase
+            .from('clientes')
+            .select('nombre, telefono')
+            .eq('id', accion.clienteId)
+            .maybeSingle()).data;
+          const { error: updErr } = await supabase
+            .from('autorizados')
+            .update({
+              nombre: accion.nombreCorregido || accion.nombreCliente,
+              telefono: clienteRemoto?.telefono || null
+            })
+            .eq('id', accion.autorizadoId);
+          if (updErr) errores.push(`Rename de ${accion.nombreCliente}: ${updErr.message}`);
+          else aplicados++;
+        }
+      } catch (e: any) {
+        errores.push(`${accion.nombreCliente}: ${e?.message || e}`);
+      }
+    }
+
+    return { aplicados, errores };
+  }
+
   /**
    * Ajusta el saldo de un cliente en Supabase respetando el trigger de saldo (SECURITY DEFINER).
    * delta > 0: aumenta la deuda del cliente.
    * delta < 0: reduce la deuda del cliente.
    */
+  /**
+   * Fuerza el recálculo FIFO completo de un cliente en Supabase (saldo del cliente y
+   * estado saldo_pendiente/monto_pagado/pagado de sus movimientos). Diseñado para
+   * después de crear/editar/eliminar un movimiento o abono.
+   */
+  public async recalcularClienteEnSupabase(clienteIdRemoto: string): Promise<{ success: boolean; saldo?: number; error?: string }> {
+    try {
+      if (!isSupabaseConfigured || store.isDemoSession()) {
+        return { success: false, error: 'Supabase no disponible' };
+      }
+      if (!clienteIdRemoto) return { success: false, error: 'Cliente no proporcionado' };
+
+      const { data, error } = await supabase.rpc('recalcular_fifo_cliente', {
+        p_cliente_id: clienteIdRemoto
+      });
+      if (error) {
+        console.warn('[SupabaseSync] No se pudo recalcular FIFO en remoto:', error.message);
+        return { success: false, error: error.message };
+      }
+      return { success: true, saldo: typeof data === 'number' ? data : Number(data) };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Error al recalcular en Supabase' };
+    }
+  }
+
   public async adjustRemoteClienteSaldo(
     clienteIdRemoto: string,
     delta: number,
     nuevoSaldoExacto?: number
   ): Promise<boolean> {
     try {
+      if (!clienteIdRemoto) return false;
       let saldoFinal: number;
       if (typeof nuevoSaldoExacto === 'number' && !isNaN(nuevoSaldoExacto)) {
         saldoFinal = Math.max(0, Math.round(nuevoSaldoExacto * 100) / 100);
@@ -1529,55 +2260,25 @@ export class SupabaseSyncService {
         saldoFinal = Math.max(0, Math.round(((Number(cli.saldo) || 0) + delta) * 100) / 100);
       }
 
-      // Intentar primero vía RPC con SECURITY DEFINER si está configurado en Supabase
-      try {
-        const { error: rpcErr } = await supabase.rpc('developer_ajustar_saldo_cliente', {
-          p_cliente_id: clienteIdRemoto,
-          p_nuevo_saldo: saldoFinal
-        });
-        if (!rpcErr) return true;
-      } catch (_) {}
+      // Camino oficial: RPC SECURITY DEFINER que aplica el ajuste de forma atómica.
+      // El saldo NO admite valores negativos (CHECK chk_cliente_saldo + GREATEST en trigger/RPC),
+      // así que no hay "saldo a favor" mientras la base de datos lo impida.
+      const { error: rpcErr } = await supabase.rpc('developer_ajustar_saldo_cliente', {
+        p_cliente_id: clienteIdRemoto,
+        p_nuevo_saldo: saldoFinal
+      });
+      if (!rpcErr) return true;
+      console.warn('[SupabaseSync] RPC developer_ajustar_saldo_cliente falló:', rpcErr.message);
 
+      // Reserva: UPDATE directo (puede ser bloqueado por el trigger de protección de saldo).
       const { error: updErr } = await supabase
         .from('clientes')
         .update({ saldo: saldoFinal })
         .eq('id', clienteIdRemoto);
 
       if (updErr) {
-        // Si el trigger de la base de datos bloquea el update directo con 'El saldo solo se modifica a través de movimientos',
-        // aplicamos el ajuste atómico a través del trigger nativo de movimientos de Supabase
-        const { data: curCli } = await supabase
-          .from('clientes')
-          .select('id, saldo')
-          .eq('id', clienteIdRemoto)
-          .maybeSingle();
-
-        if (curCli) {
-          const curSaldo = Number(curCli.saldo) || 0;
-          const diff = Math.round((saldoFinal - curSaldo) * 100) / 100;
-          if (Math.abs(diff) >= 0.01) {
-            const tipoMov = diff > 0 ? 'Fiado' : 'Abono';
-            const montoMov = Math.abs(diff);
-            const { data: adjMov, error: adjErr } = await supabase
-              .from('movimientos')
-              .insert({
-                cliente_id: clienteIdRemoto,
-                tipo: tipoMov,
-                monto: montoMov,
-                fecha_hora: new Date().toISOString(),
-                observaciones: 'Ajuste técnico de saldo',
-                pagado: true,
-                monto_pagado: montoMov,
-                saldo_pendiente: 0
-              })
-              .select('id')
-              .maybeSingle();
-
-            if (!adjErr && adjMov?.id) {
-              await supabase.from('movimientos').delete().eq('id', adjMov.id);
-            }
-          }
-        }
+        console.warn('[SupabaseSync] No se pudo ajustar el saldo remoto:', updErr.message);
+        return false;
       }
       return true;
     } catch (e) {
@@ -1595,28 +2296,23 @@ export class SupabaseSyncService {
     clienteNumeroCuenta?: string
   ): Promise<{ success: boolean; uuid?: string; codigo?: string; error?: string }> {
     try {
-      const filterConditions: string[] = [];
-      if (clienteTelefono) {
-        const cleanTel = clienteTelefono.replace(/[^0-9]/g, '');
-        if (cleanTel) filterConditions.push(`telefono.eq.${cleanTel}`);
-      }
-      if (clienteNumeroCuenta) {
-        filterConditions.push(`numero_cuenta.eq.${clienteNumeroCuenta}`);
-      }
-
-      if (filterConditions.length === 0) {
+      if (!clienteTelefono && !clienteNumeroCuenta) {
         return { success: false, error: 'Identificador de cliente no proporcionado' };
       }
 
-      const { data: existing } = await supabase
-        .from('clientes')
-        .select('id, saldo')
-        .or(filterConditions.join(','))
-        .maybeSingle();
+      const hallado = await this.buscarClienteRemoto({
+        telefono: clienteTelefono || null,
+        numeroCuenta: clienteNumeroCuenta || null
+      });
 
-      if (!existing?.id) {
+      if (hallado.error) {
+        return { success: false, error: hallado.error };
+      }
+      if (!hallado.id) {
         return { success: false, error: 'Cliente no encontrado en Supabase' };
       }
+
+      const existing = { id: hallado.id };
 
       let autorizadoId: string | null = null;
       if (mov.tipo === 'Fiado') {
@@ -1659,10 +2355,8 @@ export class SupabaseSyncService {
         return { success: false, error: insErr.message };
       }
 
-      // Si se creó un Fiado marcado como ya pagado, revertir el cargo al saldo del cliente directamente
-      if (mov.tipo === 'Fiado' && mov.pagado) {
-        await this.adjustRemoteClienteSaldo(existing.id, -mov.monto);
-      }
+      // Recalcular FIFO completo en remoto (saldo + estado de fiados)
+      await this.recalcularClienteEnSupabase(existing.id);
 
       return { success: true, uuid: inserted?.id, codigo: inserted?.codigo };
     } catch (e: any) {
@@ -1721,7 +2415,8 @@ export class SupabaseSyncService {
 
       const targetClienteId = clienteIdRemoto || existing?.cliente_id || updated?.cliente_id;
       if (targetClienteId) {
-        await this.adjustRemoteClienteSaldo(targetClienteId, deltaSaldoCliente || 0, nuevoSaldoExactoCliente);
+        // Recalcular FIFO completo en remoto en lugar del ajuste incremental
+        await this.recalcularClienteEnSupabase(targetClienteId);
       }
 
       return true;
@@ -1772,7 +2467,8 @@ export class SupabaseSyncService {
 
       const targetClienteId = clienteIdRemoto || existing?.cliente_id;
       if (targetClienteId) {
-        await this.adjustRemoteClienteSaldo(targetClienteId, deltaSaldoCliente || 0, nuevoSaldoExactoCliente);
+        // Recalcular FIFO completo en remoto en lugar del ajuste incremental
+        await this.recalcularClienteEnSupabase(targetClienteId);
       }
 
       return true;
@@ -1786,48 +2482,54 @@ export class SupabaseSyncService {
   // SINCRONIZACIÓN DE ERP, PRODUCTOS, VENTAS Y GASTOS OPERATIVOS
   // ══════════════════════════════════════════════════════════════════════════
 
+  /** Normaliza un producto local al formato de fila de la tabla `productos`,
+   * incluyendo los metadatos [META:...] embebidos en la descripción. */
+  private productoARow(p: any): any {
+    let descFinal = p.descripcion || '';
+    const metaObj: Record<string, any> = {};
+    if (p.factor_compra !== undefined) metaObj.fc = Number(p.factor_compra);
+    if (p.unidad_compra) metaObj.uc = p.unidad_compra;
+    if (p.factor_venta !== undefined) metaObj.fv = Number(p.factor_venta);
+    if (p.unidad_venta) metaObj.uv = p.unidad_venta;
+    if (p.costo_bruto !== undefined) metaObj.cb = Number(p.costo_bruto);
+    if (p.pack_cantidad !== undefined && p.pack_cantidad !== null && Number(p.pack_cantidad) > 0) metaObj.pkc = Number(p.pack_cantidad);
+    if (p.pack_precio !== undefined && p.pack_precio !== null && Number(p.pack_precio) > 0) metaObj.pkp = Number(p.pack_precio);
+
+    descFinal = descFinal.replace(/\[META:\{.*?\}\]/g, '').trim();
+    if (Object.keys(metaObj).length > 0) {
+      descFinal = (descFinal ? descFinal + ' ' : '') + `[META:${JSON.stringify(metaObj)}]`;
+    }
+
+    return {
+      id: p.id,
+      codigo_barras: p.codigo_barras || null,
+      nombre: p.nombre,
+      descripcion: descFinal || null,
+      departamento: p.departamento || 'General',
+      categoria: p.categoria || 'General',
+      subcategoria: p.subcategoria || null,
+      marca: p.marca || null,
+      precio: Number(p.precio) || 0,
+      precio_mayorista: Number(p.precio_mayorista) || 0,
+      costo: Number(p.costo) || 0,
+      stock: Number(p.stock) || 0,
+      stock_minimo: Number(p.stock_minimo) || 5,
+      stock_maximo: Number(p.stock_maximo) || 50,
+      ubicacion: p.ubicacion || null,
+      unidad_medida: p.unidad_medida || 'Unidad',
+      usa_envase: !!p.usa_envase,
+      imagen: p.imagen || null,
+      estado: p.estado || 'Activo',
+      updated_at: new Date().toISOString()
+    };
+  }
+
   public async syncProductToSupabase(p: any): Promise<boolean> {
     if (!isSupabaseConfigured) return false;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
 
     try {
-      let descFinal = p.descripcion || '';
-      const metaObj: Record<string, any> = {};
-      if (p.factor_compra !== undefined) metaObj.fc = Number(p.factor_compra);
-      if (p.unidad_compra) metaObj.uc = p.unidad_compra;
-      if (p.factor_venta !== undefined) metaObj.fv = Number(p.factor_venta);
-      if (p.unidad_venta) metaObj.uv = p.unidad_venta;
-      if (p.costo_bruto !== undefined) metaObj.cb = Number(p.costo_bruto);
-      if (p.pack_cantidad !== undefined && p.pack_cantidad !== null && Number(p.pack_cantidad) > 0) metaObj.pkc = Number(p.pack_cantidad);
-      if (p.pack_precio !== undefined && p.pack_precio !== null && Number(p.pack_precio) > 0) metaObj.pkp = Number(p.pack_precio);
-
-      descFinal = descFinal.replace(/\[META:\{.*?\}\]/g, '').trim();
-      if (Object.keys(metaObj).length > 0) {
-        descFinal = (descFinal ? descFinal + ' ' : '') + `[META:${JSON.stringify(metaObj)}]`;
-      }
-
-      const payload = {
-        id: p.id,
-        codigo_barras: p.codigo_barras || null,
-        nombre: p.nombre,
-        descripcion: descFinal || null,
-        departamento: p.departamento || 'General',
-        categoria: p.categoria || 'General',
-        subcategoria: p.subcategoria || null,
-        marca: p.marca || null,
-        precio: Number(p.precio) || 0,
-        precio_mayorista: Number(p.precio_mayorista) || 0,
-        costo: Number(p.costo) || 0,
-        stock: Number(p.stock) || 0,
-        stock_minimo: Number(p.stock_minimo) || 5,
-        stock_maximo: Number(p.stock_maximo) || 50,
-        ubicacion: p.ubicacion || null,
-        unidad_medida: p.unidad_medida || 'Unidad',
-        usa_envase: !!p.usa_envase,
-        imagen: p.imagen || null,
-        estado: p.estado || 'Activo',
-        updated_at: new Date().toISOString()
-      };
+      const payload = this.productoARow(p);
 
       for (let intento = 1; intento <= 2; intento++) {
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -1864,56 +2566,50 @@ export class SupabaseSyncService {
   public async syncAllProductsToSupabase(products: any[]): Promise<{ success: boolean; count: number; error?: string }> {
     try {
       if (!products || products.length === 0) return { success: true, count: 0 };
-      const rows = products.map((p) => {
-        let descFinal = p.descripcion || '';
-        const metaObj: Record<string, any> = {};
-        if (p.factor_compra !== undefined) metaObj.fc = Number(p.factor_compra);
-        if (p.unidad_compra) metaObj.uc = p.unidad_compra;
-        if (p.factor_venta !== undefined) metaObj.fv = Number(p.factor_venta);
-        if (p.unidad_venta) metaObj.uv = p.unidad_venta;
-        if (p.costo_bruto !== undefined) metaObj.cb = Number(p.costo_bruto);
-        if (p.pack_cantidad !== undefined && p.pack_cantidad !== null && Number(p.pack_cantidad) > 0) metaObj.pkc = Number(p.pack_cantidad);
-        if (p.pack_precio !== undefined && p.pack_precio !== null && Number(p.pack_precio) > 0) metaObj.pkp = Number(p.pack_precio);
+      const rows = products.map((p) => this.productoARow(p));
 
-        descFinal = descFinal.replace(/\[META:\{.*?\}\]/g, '').trim();
-        if (Object.keys(metaObj).length > 0) {
-          descFinal = (descFinal ? descFinal + ' ' : '') + `[META:${JSON.stringify(metaObj)}]`;
-        }
+      // Lotes limitados también por tamaño en bytes (~2 MB) además de 300 filas,
+      // porque las imágenes base64 inflan la petición.
+      const MAX_FILAS_POR_LOTE = 300;
+      const MAX_BYTES_POR_LOTE = 2 * 1024 * 1024;
 
-        return {
-          id: p.id,
-          codigo_barras: p.codigo_barras || null,
-          nombre: p.nombre,
-          descripcion: descFinal || null,
-          departamento: p.departamento || 'General',
-          categoria: p.categoria || 'General',
-          subcategoria: p.subcategoria || null,
-          marca: p.marca || null,
-          precio: Number(p.precio) || 0,
-          precio_mayorista: Number(p.precio_mayorista) || 0,
-          costo: Number(p.costo) || 0,
-          stock: Number(p.stock) || 0,
-          stock_minimo: Number(p.stock_minimo) || 5,
-          stock_maximo: Number(p.stock_maximo) || 50,
-          ubicacion: p.ubicacion || null,
-          unidad_medida: p.unidad_medida || 'Unidad',
-          usa_envase: !!p.usa_envase,
-          imagen: p.imagen || null,
-          estado: p.estado || 'Activo',
-          updated_at: new Date().toISOString()
-        };
-      });
-      const BATCH_SIZE = 300;
-      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-        const batch = rows.slice(i, i + BATCH_SIZE);
-        const { error } = await supabase.from('productos').upsert(batch, { onConflict: 'id' });
+      let enviados = 0;
+      let lote: any[] = [];
+      let loteBytes = 2; // corchetes '[]' del array JSON
+
+      const vaciarLote = async (): Promise<{ error?: { message?: string } } | null> => {
+        if (lote.length === 0) return null;
+        const inicio = enviados;
+        const { error } = await supabase.from('productos').upsert(lote, { onConflict: 'id' });
         if (error) {
-          console.error(`[SupabaseSync] Error al sincronizar lote de productos (${i}-${i + batch.length}):`, error);
-          return { success: false, count: i, error: error.message };
+          console.error(`[SupabaseSync] Error al sincronizar lote de productos (${inicio}-${inicio + lote.length}):`, error);
+          return { error };
         }
+        enviados += lote.length;
+        lote = [];
+        loteBytes = 2;
+        return null;
+      };
+
+      for (const row of rows) {
+        const rowBytes = JSON.stringify(row).length + 1;
+        if (lote.length >= 1 && (lote.length >= MAX_FILAS_POR_LOTE || loteBytes + rowBytes > MAX_BYTES_POR_LOTE)) {
+          const fallo = await vaciarLote();
+          if (fallo?.error) {
+            return { success: false, count: enviados, error: fallo.error.message };
+          }
+        }
+        lote.push(row);
+        loteBytes += rowBytes + 1; // coma separadora aproximada
       }
+
+      const fallo = await vaciarLote();
+      if (fallo?.error) {
+        return { success: false, count: enviados, error: fallo.error.message };
+      }
+      const count = enviados;
       void supabaseCache.setProductos(products, false);
-      return { success: true, count: rows.length };
+      return { success: true, count };
     } catch (err: any) {
       console.error('[SupabaseSync] Excepción al sincronizar catálogo completo de productos:', err);
       return { success: false, count: 0, error: err?.message || 'Error de conexión' };
@@ -1981,7 +2677,7 @@ export class SupabaseSyncService {
     return supabaseCache.getGastos();
   }
 
-  public async fetchProductosFromSupabase(): Promise<any[] | null> {
+  public async fetchProductosFromSupabase(): Promise<{ items: any[]; parcial: boolean } | null> {
     if (!isSupabaseConfigured || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       return null;
     }
@@ -1995,7 +2691,7 @@ export class SupabaseSyncService {
     return this.inFlightProductosPromise;
   }
 
-  private async _executeFetchProductosFromSupabase(): Promise<any[] | null> {
+  private async _executeFetchProductosFromSupabase(): Promise<{ items: any[]; parcial: boolean } | null> {
     const PAGE_SIZE = 400;
     const COLUMNAS_SIN_IMAGEN =
       'id,codigo_barras,nombre,descripcion,departamento,categoria,subcategoria,marca,precio,precio_mayorista,costo,stock,stock_minimo,stock_maximo,ubicacion,unidad_medida,usa_envase,estado,updated_at';
@@ -2054,8 +2750,11 @@ export class SupabaseSyncService {
             console.warn('Error al consultar productos de Supabase:', res.error);
           }
           if (acumulados.length > 0) {
+            // Página fallando a mitad de la descarga: catálogo PARCIAL.
+            // Se devuelve marcado como parcial y NO se pisa la caché local;
+            // el caller debe conservar su catálogo actual.
             const parciales = acumulados.map((item) => this.parsearProductoSupabase(item));
-            return parciales;
+            return { items: parciales, parcial: true };
           }
           return null;
         }
@@ -2084,7 +2783,7 @@ export class SupabaseSyncService {
         void supabaseCache.setProductos(parsed, false);
       }
 
-      return parsed;
+      return { items: parsed, parcial: false };
     } catch (err) {
       if (typeof navigator === 'undefined' || navigator.onLine) {
         console.warn('Error al consultar productos de Supabase:', err);
@@ -2103,13 +2802,47 @@ export class SupabaseSyncService {
     }
   }
 
-  public async syncVentaToSupabase(venta: any): Promise<boolean> {
+  public enqueueVenta(venta: any): void {
+    if (store.isDemoSession()) return;
+    const ticket = String(venta?.numero_ticket ?? '').trim();
+    if (!ticket) return;
+    const exists =
+      this.offlineVentasQueue.some((item) => String(item.venta?.numero_ticket) === ticket) ||
+      this.offlineVentasFailed.some((item) => String(item.venta?.numero_ticket) === ticket);
+    if (!exists) {
+      this.offlineVentasQueue.push({ venta, timestamp: timeSyncService.nowIso(), intentos: 0 });
+      this.saveOfflineQueue();
+    }
+  }
+
+  /**
+   * Envía una venta directamente a Supabase. Resuelve el uuid remoto del cliente
+   * (cuando la venta identifica uno) y usa el id estable local (no Date.now()).
+   */
+  public async directSyncVenta(venta: any): Promise<boolean> {
+    if (!isSupabaseConfigured || !venta) return false;
     try {
+      const numeroTicket = String(venta.numero_ticket ?? '').trim();
+      if (!numeroTicket) return false;
+      const idEstable = Number.isFinite(Number(venta.id)) && Number(venta.id) > 0 ? Number(venta.id) : Date.now();
+
+      let clienteRemotoUuid: string | null = null;
+      if (venta.cliente_uuid) {
+        clienteRemotoUuid = String(venta.cliente_uuid);
+      } else if (venta.cliente_id != null && venta.cliente_id !== '') {
+        const comoTexto = String(venta.cliente_id);
+        if (/^[0-9a-f-]{36}$/i.test(comoTexto)) {
+          clienteRemotoUuid = comoTexto;
+        } else {
+          clienteRemotoUuid = this.uuidDeClienteLocal(Number(venta.cliente_id));
+        }
+      }
+
       const { error } = await supabase.from('ventas').upsert({
-        id: Number(venta.id) || Date.now(),
-        numero_ticket: String(venta.numero_ticket),
+        id: idEstable,
+        numero_ticket: numeroTicket,
         fecha: venta.fecha || new Date().toISOString(),
-        cliente_id: null,
+        cliente_id: clienteRemotoUuid,
         cliente_nombre: venta.cliente_nombre || 'Consumidor Final',
         metodo_pago: venta.metodo_pago || 'Efectivo',
         subtotal: Number(venta.subtotal) || 0,
@@ -2120,8 +2853,33 @@ export class SupabaseSyncService {
         cambio: Number(venta.cambio) || 0,
         items: venta.items || [],
       }, { onConflict: 'numero_ticket' });
-      return !error;
+      if (error) {
+        console.warn('[SupabaseSync] Error sincronizando venta:', error.message);
+        return false;
+      }
+      return true;
+    } catch (err: any) {
+      console.warn('[SupabaseSync] Excepción sincronizando venta:', err?.message || err);
+      return false;
+    }
+  }
+
+  /**
+   * Sincroniza una venta. Si no hay red o el envío falla, la encola para
+   * reintentar igual que los movimientos (hasta MAX_INTENTOS_COLA).
+   */
+  public async syncVentaToSupabase(venta: any): Promise<boolean> {
+    if (!isSupabaseConfigured || store.isDemoSession()) return false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.enqueueVenta(venta);
+      return false;
+    }
+    try {
+      const ok = await this.directSyncVenta(venta);
+      if (!ok) this.enqueueVenta(venta);
+      return ok;
     } catch {
+      this.enqueueVenta(venta);
       return false;
     }
   }
@@ -2135,8 +2893,11 @@ export class SupabaseSyncService {
     }
     this.inFlightVentasPromise = (async () => {
       try {
-        const { data, error } = await supabase.from('ventas').select('*').order('fecha', { ascending: false });
-        if (error || !data || data.length === 0) return null;
+        const res = await this.fetchAllRows('ventas', '*', 'id');
+        if (res.error || !res.data || res.data.length === 0) return null;
+        const data = res.data.slice().sort(
+          (a: any, b: any) => new Date(b.fecha || 0).getTime() - new Date(a.fecha || 0).getTime()
+        );
         void supabaseCache.setVentas(data);
         return data;
       } catch {
@@ -2201,9 +2962,12 @@ export class SupabaseSyncService {
     }
     this.inFlightGastosPromise = (async () => {
       try {
-        const { data, error } = await supabase.from('gastos_operativos').select('*').order('fecha', { ascending: false });
-        if (error || !data || data.length === 0) return null;
-        const mapped = data.map((g: any) => ({
+        const res = await this.fetchAllRows('gastos_operativos', '*', 'id');
+        if (res.error || !res.data || res.data.length === 0) return null;
+        const ordenados = res.data.slice().sort(
+          (a: any, b: any) => new Date(b.fecha || 0).getTime() - new Date(a.fecha || 0).getTime()
+        );
+        const mapped = ordenados.map((g: any) => ({
           id: g.id,
           fecha: g.fecha,
           categoria: g.categoria,

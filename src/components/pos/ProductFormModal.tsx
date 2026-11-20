@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { normalizarUrlImagen } from '../../utils/imageUtils.ts';
+import BuscaSelect from './BuscaSelect.tsx';
 
 export interface ErpProducto {
   id: number;
@@ -122,6 +123,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [subcategoria, setSubcategoria] = useState('');
   const [marca, setMarca] = useState('');
   const [unidadMedida, setUnidadMedida] = useState('Unidad');
+  const [clasifSearch, setClasifSearch] = useState('');
 
   // 3. Envases Compuestos
   const [usaEnvase, setUsaEnvase] = useState(false);
@@ -376,11 +378,36 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     new Set([...departamentos, ...(departamento ? [departamento] : [])].filter(Boolean))
   );
 
+  // Búsqueda inteligente: filtra los cinco controles de clasificación en vivo
+  const normStr = (v: string) =>
+    String(v || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+  const clasifQ = normStr(clasifSearch);
+  const matchClasif = (v: string) => !clasifQ || normStr(v).includes(clasifQ);
+  const departamentosFiltrados = departamentosNames.filter(matchClasif);
+  const categoriasFiltradas = categoriasNames.filter(matchClasif);
+  const subcategoriasFiltradas = subcategoriasOpts.filter(matchClasif);
+  const marcasFiltradas = marcasOpts.filter(matchClasif);
+  const UNIDADES_MEDIDA_FILTRADAS = UNIDADES_MEDIDA.filter(matchClasif);
+  const clasifResultados =
+    departamentosFiltrados.length +
+    categoriasFiltradas.length +
+    subcategoriasFiltradas.length +
+    marcasFiltradas.length +
+    UNIDADES_MEDIDA_FILTRADAS.length;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     if (!nombre.trim()) {
       setFormError('El nombre del producto es obligatorio.');
+      return;
+    }
+    if (!categoria.trim()) {
+      setFormError('La categoría del producto es obligatoria.');
       return;
     }
     if (precioNum <= 0) {
@@ -539,96 +566,112 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             </div>
 
             {/* 2. CLASIFICACIÓN */}
-            <div className="pf-section-card">
-              <div className="pf-section-title">🗂️ Clasificación</div>
-
-              <div className="pf-two-cols">
-                <div className="floating-group">
-                  <select
-                    className="floating-input"
-                    value={departamento}
-                    onChange={(e) => setDepartamento(e.target.value)}
-                  >
-                    <option value="">Seleccione Departamento</option>
-                    {departamentosNames.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                  <label className="floating-label select-lbl">Departamento</label>
+            <div className="pf-classif-card">
+              <div className="pf-classif-header">
+                <div className="pf-classif-icon" aria-hidden="true">🗂️</div>
+                <div className="pf-classif-heading">
+                  <div className="pf-classif-title">Clasificación</div>
+                  <div className="pf-classif-subtitle">Cómo se busca y organiza este producto en el sistema</div>
                 </div>
-
-                <div className="floating-group">
-                  <select
-                    className="floating-input"
-                    required
-                    value={categoria}
-                    onChange={(e) => setCategoria(e.target.value)}
-                  >
-                    <option value="">Seleccione Categoría</option>
-                    {categoriasNames.map((cName) => (
-                      <option key={cName} value={cName}>
-                        {cName}
-                      </option>
-                    ))}
-                  </select>
-                  <label className="floating-label select-lbl">Categoría *</label>
-                </div>
-
-                <div className="floating-group">
-                  <input
-                    type="text"
-                    list="tsx_subcategorias_list"
-                    className="floating-input"
-                    placeholder=" "
-                    value={subcategoria}
-                    onChange={(e) => setSubcategoria(e.target.value)}
-                  />
-                  <label className="floating-label">Subcategoría</label>
-                  <datalist id="tsx_subcategorias_list">
-                    {subcategoriasOpts.map((s) => (
-                      <option key={s} value={s} />
-                    ))}
-                  </datalist>
-                </div>
-
-                <div className="floating-group">
-                  <input
-                    type="text"
-                    list="tsx_marcas_list"
-                    className="floating-input"
-                    placeholder=" "
-                    value={marca}
-                    onChange={(e) => setMarca(e.target.value)}
-                  />
-                  <label className="floating-label">Marca</label>
-                  <datalist id="tsx_marcas_list">
-                    {marcasOpts.map((m) => (
-                      <option key={m} value={m} />
-                    ))}
-                  </datalist>
-                </div>
+                {clasifQ && (
+                  <div className="pf-classif-count">{clasifResultados} coincidencia{clasifResultados === 1 ? '' : 's'}</div>
+                )}
               </div>
 
-              <div className="floating-group">
-                <select
-                  className="floating-input"
-                  value={unidadMedida}
-                  onChange={(e) => setUnidadMedida(e.target.value)}
-                >
-                  {UNIDADES_MEDIDA.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
-                <label className="floating-label select-lbl">Unidad de Medida Base</label>
-                {['libra', 'kg', 'lb', 'kilo'].includes(unidadMedida.toLowerCase()) && (
-                  <div style={{ fontSize: '0.74rem', color: '#38bdf8', marginTop: 4, fontWeight: 700 }}>
-                    ⚖️ Al vender por {unidadMedida}, el POS abrirá la Balanza Digital para pedir peso o dinero (RD$).
-                  </div>
+              <div className="pf-classif-search" role="search">
+                <span className="pf-classif-search-icon" aria-hidden="true">🔎</span>
+                <input
+                  type="text"
+                  className="pf-classif-search-input"
+                  placeholder="Buscar departamento, categoría, subcategoría, marca o unidad…"
+                  aria-label="Buscar en la clasificación"
+                  value={clasifSearch}
+                  onChange={(e) => setClasifSearch(e.target.value)}
+                />
+                {clasifSearch && (
+                  <button type="button" className="pf-classif-clear" onClick={() => setClasifSearch('')} aria-label="Limpiar búsqueda">
+                    ✕
+                  </button>
                 )}
+              </div>
+              {clasifQ && clasifResultados === 0 && (
+                <div className="pf-classif-empty">Sin coincidencias para “{clasifSearch.trim()}” — prueba con otro término.</div>
+              )}
+
+              <div className="pf-classif-grid">
+                <div className="pf-classif-field">
+                  <label className="pf-classif-label" htmlFor="cf-departamento">Departamento</label>
+                  <div className="pf-classif-control">
+                    <BuscaSelect
+                      id="cf-departamento"
+                      value={departamento}
+                      onChange={setDepartamento}
+                      options={departamentosFiltrados}
+                      placeholder="Seleccione departamento…"
+                      aria-label="Departamento"
+                    />
+                  </div>
+                </div>
+
+                <div className="pf-classif-field">
+                  <label className="pf-classif-label pf-classif-label-req" htmlFor="cf-categoria">Categoría</label>
+                  <div className="pf-classif-control">
+                    <BuscaSelect
+                      id="cf-categoria"
+                      value={categoria}
+                      onChange={setCategoria}
+                      options={categoriasFiltradas}
+                      placeholder="Seleccione categoría…"
+                      required
+                      aria-label="Categoría"
+                    />
+                  </div>
+                </div>
+
+                <div className="pf-classif-field">
+                  <label className="pf-classif-label" htmlFor="cf-subcategoria">Subcategoría</label>
+                  <BuscaSelect
+                    id="cf-subcategoria"
+                    value={subcategoria}
+                    onChange={setSubcategoria}
+                    options={subcategoriasFiltradas}
+                    placeholder="Libre, ej. Cuidado Corporal…"
+                    allowFreeText
+                    aria-label="Subcategoría"
+                  />
+                </div>
+
+                <div className="pf-classif-field">
+                  <label className="pf-classif-label" htmlFor="cf-marca">Marca</label>
+                  <BuscaSelect
+                    id="cf-marca"
+                    value={marca}
+                    onChange={setMarca}
+                    options={marcasFiltradas}
+                    placeholder="Libre, ej. Dove…"
+                    allowFreeText
+                    aria-label="Marca"
+                  />
+                </div>
+
+                <div className="pf-classif-field pf-classif-field--wide">
+                  <label className="pf-classif-label" htmlFor="cf-unidad">Unidad de Medida Base</label>
+                  <div className="pf-classif-control">
+                    <BuscaSelect
+                      id="cf-unidad"
+                      value={unidadMedida}
+                      onChange={setUnidadMedida}
+                      options={UNIDADES_MEDIDA_FILTRADAS}
+                      placeholder="Unidad…"
+                      aria-label="Unidad de Medida Base"
+                    />
+                  </div>
+                  {['libra', 'kg', 'lb', 'kilo'].includes(unidadMedida.toLowerCase()) && (
+                    <div className="pf-classif-note">
+                      ⚖️ Al vender por {unidadMedida}, el POS abrirá la Balanza Digital para pedir peso o dinero (RD$).
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 

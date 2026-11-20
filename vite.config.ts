@@ -66,9 +66,7 @@ function pistolaLocalBridgePlugin() {
             const rawEnvKey = (process.env.OPENROUTER_API_KEY || '')
               .replace(/^["'\s]+|["'\s]+$/g, '')
               .trim();
-            const apiKey =
-              rawEnvKey ||
-              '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';
+            const apiKey = rawEnvKey;
             const messages = Array.isArray(data.messages) ? data.messages : [];
             const requestedModel =
               typeof data.model === 'string' &&
@@ -220,11 +218,11 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 11 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,wasm}'],
           importScripts: ['/sw-push-handler.js'],
         },
         devOptions: {

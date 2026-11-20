@@ -13,7 +13,8 @@ import {
   ShieldCheck,
   Server
 } from 'lucide-react';
-import { supabaseSync } from '../services/supabaseSyncService';
+import { supabaseSync, type AccionReparacionTitular } from '../services/supabaseSyncService';
+import { store } from '../services/storeService';
 import { SupabaseConnectionStatus, isSupabaseConfigured, SUPABASE_URL, SUPABASE_KEY } from '../lib/supabaseClient';
 
 interface SupabaseConfigModalProps {
@@ -92,6 +93,87 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
   const [pulling, setPulling] = useState(false);
   const [copiedUnlock, setCopiedUnlock] = useState(false);
   const [copiedSeed, setCopiedSeed] = useState(false);
+  const [planReparacion, setPlanReparacion] = useState<AccionReparacionTitular[] | null>(null);
+  const [cargandoPlan, setCargandoPlan] = useState(false);
+  const [aplicandoReparacion, setAplicandoReparacion] = useState(false);
+  const [mensajeReparacion, setMensajeReparacion] = useState<string | null>(null);
+  const [auditandoRecalcular, setAuditandoRecalcular] = useState(false);
+
+  const handleAuditarYRecalcularTodos = async () => {
+    setAuditandoRecalcular(true);
+    setMessage(null);
+    try {
+      const resultado = await supabaseSync.auditarYRecalcularSaldosMasivoSupabase();
+      // Refrescar el store local con el estado ya saneado
+      try {
+        await store.loadDataFromSupabase();
+      } catch (e) {
+        console.warn('No se pudo refrescar el store tras la auditoría:', e);
+      }
+      if (!resultado.ok) {
+        setMessage({
+          type: 'error',
+          text: `Auditoría con avisos (${resultado.errores.length}). Revisados: ${resultado.revisados}. Corregidos: ${resultado.corregidos.length}. ${resultado.errores.slice(0, 3).join(' · ')}`
+        });
+      } else if (resultado.corregidos.length === 0) {
+        setMessage({
+          type: 'success',
+          text: `✅ Auditoría completada: ${resultado.revisados} cliente(s) revisados, todos los saldos correctos.`
+        });
+      } else {
+        setMessage({
+          type: 'success',
+          text: `✅ ${resultado.revisados} revisado(s) · ${resultado.corregidos.length} corregido(s). Saldo FIFO sincronizado en Supabase.`
+        });
+      }
+      if (onSynced) onSynced();
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err?.message || 'Error al auditar y recalcular saldos' });
+    } finally {
+      setAuditandoRecalcular(false);
+    }
+  };
+
+  const handlePreviewReparacion = async () => {
+    setCargandoPlan(true);
+    setMensajeReparacion(null);
+    setPlanReparacion(null);
+    try {
+      const res = await supabaseSync.previewReparacionTitulares();
+      if (res.error) {
+        setMensajeReparacion(`⚠️ ${res.error}`);
+        return;
+      }
+      if (res.total === 0) {
+        setMensajeReparacion('✅ No se detectaron titulares duplicados o desactualizados en Supabase.');
+        return;
+      }
+      setPlanReparacion(res.acciones);
+    } catch (err: any) {
+      setMensajeReparacion(err?.message || 'Error al analizar los titulares');
+    } finally {
+      setCargandoPlan(false);
+    }
+  };
+
+  const handleAplicarReparacion = async () => {
+    setAplicandoReparacion(true);
+    setMensajeReparacion(null);
+    try {
+      const res = await supabaseSync.ejecutarReparacionTitulares();
+      if (res.errores.length > 0) {
+        setMensajeReparacion(`Se aplicaron ${res.aplicados} cambio(s). Errores: ${res.errores.join('; ')}`);
+      } else {
+        setMensajeReparacion(`✅ Se aplicaron ${res.aplicados} cambio(s) correctamente.`);
+      }
+      setPlanReparacion(null);
+      if (onSynced) onSynced();
+    } catch (err: any) {
+      setMensajeReparacion(err?.message || 'Error al reparar titulares');
+    } finally {
+      setAplicandoReparacion(false);
+    }
+  };
 
   const handlePullData = async () => {
     setPulling(true);
@@ -326,6 +408,104 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
               >
                 <UploadCloud className={`w-4 h-4 ${syncing ? 'animate-bounce' : ''}`} />
                 {syncing ? 'Sincronizando con Supabase...' : 'Subir Todos los Datos a Supabase'}
+              </button>
+            </div>
+          </div>
+
+          {/* Action 2.5: Explicit Data Repair (Titleholders) */}
+          <div className="p-4 rounded-xl border border-violet-200 bg-violet-50/50 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h4 className="text-sm font-bold text-violet-950 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-violet-700" />
+                Reparar Datos: Titulares Duplicados
+              </h4>
+              <span className="text-[11px] font-semibold text-violet-800 bg-violet-100/90 px-2.5 py-0.5 rounded-full">
+                Acción Explícita
+              </span>
+            </div>
+            <p className="text-xs text-violet-900 leading-relaxed">
+              La descarga de datos nunca toca Supabase. Si detectas titulares de autorizados duplicados o desactualizados en la nube, puedes revisarlos aquí y corregirlos con un solo toque.
+            </p>
+            {mensajeReparacion && (
+              <p className="text-xs font-medium text-violet-900 bg-violet-100/70 border border-violet-200 rounded-lg px-3 py-2">
+                {mensajeReparacion}
+              </p>
+            )}
+            {planReparacion && planReparacion.length > 0 && (
+              <div className="rounded-lg border border-violet-200 bg-white overflow-hidden">
+                <div className="px-3 py-2 border-b border-violet-100 text-[11px] font-bold uppercase tracking-wider text-violet-800">
+                  Cambios que se aplicarán ({planReparacion.length})
+                </div>
+                <ul className="max-h-44 overflow-y-auto divide-y divide-violet-100">
+                  {planReparacion.slice(0, 8).map((accion) => (
+                    <li key={`${accion.accion}-${accion.autorizadoId}`} className="px-3 py-2 text-xs text-violet-950">
+                      {accion.accion === 'eliminar_duplicado' ? (
+                        <span><strong>{accion.nombreCliente}</strong>: se eliminará el duplicado «{accion.nombreActual}» (ya existe un titular correcto)</span>
+                      ) : (
+                        <span><strong>{accion.nombreCliente}</strong>: «{accion.nombreActual}» → «{accion.nombreCorregido}»</span>
+                      )}
+                    </li>
+                  ))}
+                  {planReparacion.length > 8 && (
+                    <li className="px-3 py-2 text-[11px] text-violet-700">…y {planReparacion.length - 8} cambio(s) más</li>
+                  )}
+                </ul>
+              </div>
+            )}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+              {!planReparacion || planReparacion.length === 0 ? (
+                <button
+                  onClick={handlePreviewReparacion}
+                  disabled={cargandoPlan}
+                  className="px-5 py-2.5 bg-violet-700 hover:bg-violet-800 active:scale-[0.98] text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <ShieldCheck className={`w-4 h-4 ${cargandoPlan ? 'animate-spin' : ''}`} />
+                  {cargandoPlan ? 'Analizando titulares...' : 'Previsualizar cambios'}
+                </button>
+              ) : (
+                <>
+                  <button
+                    onClick={handleAplicarReparacion}
+                    disabled={aplicandoReparacion}
+                    className="px-5 py-2.5 bg-violet-800 hover:bg-violet-900 active:scale-[0.98] text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <ShieldCheck className={`w-4 h-4 ${aplicandoReparacion ? 'animate-bounce' : ''}`} />
+                    {aplicandoReparacion ? 'Reparando...' : `Aplicar ${planReparacion.length} cambio(s)`}
+                  </button>
+                  <button
+                    onClick={() => setPlanReparacion(null)}
+                    disabled={aplicandoReparacion}
+                    className="px-4 py-2.5 border border-violet-300 text-violet-900 hover:bg-violet-100 rounded-xl text-xs font-bold transition-colors disabled:opacity-50"
+                  >
+                    Descartar
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Action 2.8: Auditoría y Recalculo Masivo de Saldos */}
+          <div className="p-4 rounded-xl border border-teal-200 bg-teal-50/50 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h4 className="text-sm font-bold text-teal-950 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-teal-700" />
+                Auditoría y Recalculo de Saldos
+              </h4>
+              <span className="text-[11px] font-semibold text-teal-800 bg-teal-100/90 px-2.5 py-0.5 rounded-full">
+                FIFO Completo
+              </span>
+            </div>
+            <p className="text-xs text-teal-900 leading-relaxed">
+              Recorre todos los clientes de Supabase, aplica el FIFO cronológico sobre sus fiados de crédito y abonos, y fija el saldo exacto en cada cuenta. Corrige discrepancias por movimientos o abonos borrados o editados.
+            </p>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+              <button
+                onClick={handleAuditarYRecalcularTodos}
+                disabled={auditandoRecalcular}
+                className="px-5 py-2.5 bg-teal-700 hover:bg-teal-800 active:scale-[0.98] text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <ShieldCheck className={`w-4 h-4 ${auditandoRecalcular ? 'animate-spin' : ''}`} />
+                {auditandoRecalcular ? 'Auditando y recalculando...' : 'Auditar y Recalcular Todos los Saldos'}
               </button>
             </div>
           </div>

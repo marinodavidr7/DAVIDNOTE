@@ -58,6 +58,8 @@ import { InventarioDashboardVisual } from './pos/InventarioDashboardVisual';
 import { ExcelImportExportModal } from './pos/ExcelImportExportModal';
 import { BalanzaDigitalModal, esProductoPorPeso, BalanzaConfirmData } from './pos/BalanzaDigitalModal';
 import { VirtualizedPosGrid } from './pos/VirtualizedPosGrid';
+import { PosProductGridSkeleton } from './Skeleton';
+import { SmartImage } from './SmartImage';
 import { cloudBackupService } from '../services/cloudBackupService';
 import { PistolaReceiverModal } from './pos/PistolaReceiverModal';
 import {
@@ -524,6 +526,9 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
 
   // Catálogos del POS
   const [products, setProducts] = useState<ErpProducto[]>(() => loadSavedProducts(store.isDemoSession()));
+  const [catalogoInicialCargando, setCatalogoInicialCargando] = useState(
+    () => !store.isDemoSession() && loadSavedProducts(false).length === 0
+  );
   const [categorias, setCategorias] = useState<ErpCategoriaConfig[]>(() => {
     try {
       const raw = localStorage.getItem('mdr_categorias_tsx');
@@ -617,9 +622,12 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     } catch {}
 
     let activo = true;
+    if (productsRef.current.length === 0) {
+      setCatalogoInicialCargando(true);
+    }
 
     // 1. Hidratación instantánea desde IndexedDB (útil si localStorage quedó vacío o excedió cuota de imágenes)
-    void supabaseCache.getProductos(false).then((cached) => {
+    const cacheProductosPromise = supabaseCache.getProductos(false).then((cached) => {
       if (!activo || !cached || cached.length === 0) return;
       const clean = sanitizarImagenesPos(cached);
       const huellaActual = supabaseCache.calcularHuellaProductos(productsRef.current);
@@ -635,14 +643,14 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
     });
 
     // 2. Refresco silencioso en segundo plano desde Supabase
-    const sincronizarRemotos = () => {
+    const sincronizarRemotos = async () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-
-      supabaseSync.fetchProductosFromSupabase().then((remotos) => {
+      try {
+        const remotos = await supabaseSync.fetchProductosFromSupabase();
         if (!activo) return;
-        if (remotos !== null) {
-          if (remotos.length > 0) {
-            const clean = sanitizarImagenesPos(remotos);
+        if (remotos !== null && !remotos.parcial) {
+          if (remotos.items.length > 0) {
+            const clean = sanitizarImagenesPos(remotos.items);
             const huellaActual = supabaseCache.calcularHuellaProductos(productsRef.current);
             const huellaRemota = supabaseCache.calcularHuellaProductos(clean);
             if (huellaRemota !== huellaActual) {
@@ -658,22 +666,34 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
             }
           }
         }
-      }).catch(() => {});
+      } catch {}
 
-      supabaseSync.fetchVentasFromSupabase().then((remotas) => {
+      try {
+        const remotas = await supabaseSync.fetchVentasFromSupabase();
         if (!activo) return;
         if (remotas && remotas.length > 0) {
           setVentasHistory(remotas);
           void supabaseCache.setVentas(remotas);
         }
-      }).catch(() => {});
+      } catch {}
     };
 
-    sincronizarRemotos();
-    window.addEventListener('online', sincronizarRemotos);
+    void (async () => {
+      try {
+        await cacheProductosPromise;
+        await sincronizarRemotos();
+      } finally {
+        if (activo) setCatalogoInicialCargando(false);
+      }
+    })();
+
+    const onOnline = () => {
+      void sincronizarRemotos();
+    };
+    window.addEventListener('online', onOnline);
     return () => {
       activo = false;
-      window.removeEventListener('online', sincronizarRemotos);
+      window.removeEventListener('online', onOnline);
     };
   }, []);
 
@@ -1188,6 +1208,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   const [histSearch, setHistSearch] = useState('');
   const [histDesde, setHistDesde] = useState('');
   const [histHasta, setHistHasta] = useState(() => obtenerFechaLocalIso());
+  const [histVisibleCount, setHistVisibleCount] = useState(30);
   const [selectedVentaModal, setSelectedVentaModal] = useState<ErpVenta | null>(null);
 
   // Toast propio de PosView.tsx
@@ -3134,16 +3155,26 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
   const filteredVentasHistory = useMemo(() => {
     const q = histSearch.toLowerCase().trim();
     return ventasHistory.filter((v) => {
-      if (histDesde && v.fecha.slice(0, 10) < histDesde) return false;
-      if (histHasta && v.fecha.slice(0, 10) > histHasta) return false;
+      const fecha = v.fecha || '';
+      if (histDesde && fecha.slice(0, 10) < histDesde) return false;
+      if (histHasta && fecha.slice(0, 10) > histHasta) return false;
       if (!q) return true;
       return (
-        v.numero_ticket.toLowerCase().includes(q) ||
-        v.cliente_nombre.toLowerCase().includes(q) ||
-        v.metodo_pago.toLowerCase().includes(q)
+        String(v.numero_ticket || '').toLowerCase().includes(q) ||
+        String(v.cliente_nombre || '').toLowerCase().includes(q) ||
+        String(v.metodo_pago || '').toLowerCase().includes(q)
       );
     });
   }, [ventasHistory, histSearch, histDesde, histHasta]);
+
+  useEffect(() => {
+    setHistVisibleCount(30);
+  }, [histSearch, histDesde, histHasta]);
+
+  const paginatedVentasHistory = useMemo(
+    () => filteredVentasHistory.slice(0, histVisibleCount),
+    [filteredVentasHistory, histVisibleCount]
+  );
 
   const totalPeriodoVentas = useMemo(
     () => filteredVentasHistory.reduce((acc, v) => acc + Number(v.total || 0), 0),
@@ -3799,15 +3830,21 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                   </div>
                 </div>
 
-                <VirtualizedPosGrid
-                  products={filteredProducts}
-                  zoomLevel={zoomLevel}
-                  showDescriptions={showDescriptions}
-                  flashProductId={flashProductId}
-                  filterKey={posFilterKey}
-                  defaultBoxImg={DEFAULT_PRODUCT_BOX_IMG}
-                  onProductClick={handlePosProductClick}
-                />
+                {catalogoInicialCargando && products.length === 0 ? (
+                  <div style={{ padding: '8px 4px' }}>
+                    <PosProductGridSkeleton count={12} />
+                  </div>
+                ) : (
+                  <VirtualizedPosGrid
+                    products={filteredProducts}
+                    zoomLevel={zoomLevel}
+                    showDescriptions={showDescriptions}
+                    flashProductId={flashProductId}
+                    filterKey={posFilterKey}
+                    defaultBoxImg={DEFAULT_PRODUCT_BOX_IMG}
+                    onProductClick={handlePosProductClick}
+                  />
+                )}
               </div>
             </div>
 
@@ -3853,7 +3890,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                         <div className="cart-item-info">
                           <div className="cart-item-thumb">
                             {item.producto.imagen ? (
-                              <img
+                              <SmartImage
                                 src={item.producto.imagen}
                                 alt={item.producto.nombre}
                                 onError={(e) => {
@@ -3862,7 +3899,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                                 }}
                               />
                             ) : (
-                              <img
+                              <SmartImage
                                 src={DEFAULT_PRODUCT_BOX_IMG}
                                 alt={item.producto.nombre}
                               />
@@ -4594,7 +4631,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                         }}
                       >
                         {p.imagen ? (
-                          <img
+                          <SmartImage
                             src={p.imagen}
                             alt={p.nombre}
                             loading="lazy"
@@ -4605,7 +4642,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                             style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                           />
                         ) : (
-                          <img
+                          <SmartImage
                             src={DEFAULT_PRODUCT_BOX_IMG}
                             alt={p.nombre}
                             style={{ width: '100%', height: '100%', objectFit: 'contain' }}
@@ -4950,7 +4987,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                           }}
                         >
                           {p.imagen ? (
-                            <img
+                            <SmartImage
                               src={p.imagen}
                               alt={p.nombre}
                               loading="lazy"
@@ -4961,7 +4998,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                               style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                             />
                           ) : (
-                            <img
+                            <SmartImage
                               src={DEFAULT_PRODUCT_BOX_IMG}
                               alt={p.nombre}
                               style={{ width: '100%', height: '100%', objectFit: 'contain' }}
@@ -5295,7 +5332,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredVentasHistory.map((v) => (
+                    paginatedVentasHistory.map((v) => (
                       <tr key={v.id}>
                         <td style={{ fontWeight: 800 }}>
                           #{v.numero_ticket}
@@ -5348,6 +5385,17 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                   )}
                 </tbody>
               </table>
+              {filteredVentasHistory.length > histVisibleCount && (
+                <div style={{ display: 'flex', justifyContent: 'center', padding: '12px 0 4px' }}>
+                  <button
+                    type="button"
+                    className="tsx-btn-secondary"
+                    onClick={() => setHistVisibleCount((c) => c + 30)}
+                  >
+                    Ver más ({filteredVentasHistory.length - histVisibleCount} restantes)
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -5755,6 +5803,17 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
             onOpenCloudBackup={() => setExcelModalOpen(true)}
             onOpenFiscalProfile={() => setFiscalProfileModalOpen(true)}
             fiscalProfile={fiscalProfile}
+            products={products}
+            onLimpiarImagenProducto={(prod) => {
+              const actualizado = { ...prod, imagen: '' } as typeof products[number];
+              setProducts((prev) => prev.map((p) => (p.id === actualizado.id ? actualizado : p)));
+              if (!store.isDemoSession()) {
+                void supabaseSync.syncProductToSupabase(actualizado);
+              }
+              void callPosSheetsApi('saveProducto', { producto: actualizado });
+              vibrate(20);
+              triggerPosToast(`🧹 Imagen de «${actualizado.nombre}» vaciada del catálogo`, 'info');
+            }}
           />
         )}
       </div>
@@ -5908,7 +5967,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
                       padding: 2,
                     }}
                   >
-                    <img
+                    <SmartImage
                       src={productToDelete.imagen}
                       alt={productToDelete.nombre}
                       style={{

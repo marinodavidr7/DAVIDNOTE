@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShoppingBag,
   ChevronLeft,
@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { store } from '../services/storeService';
 import { notificationService } from '../services/notificationService';
+import { isRealtimeConnected } from '../services/supabaseRealtimeService';
 import { DatosColmado, Usuario } from '../types';
 
 export type AdminTab = 'inicio' | 'clientes' | 'historial' | 'auditoria';
@@ -71,6 +72,16 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   forzarActualizacionYLimpiarCache,
   vibrate
 }) => {
+  const [rtActivo, setRtActivo] = useState<boolean>(() => isRealtimeConnected());
+
+  // Realtime es un snapshot sin eventos; se refresca periódicamente para reflejar la suscripción.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setRtActivo(isRealtimeConnected());
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, []);
+
   return (
     <>
       {/* Sidebar Desktop y Tablet (≥ 1024px) - Retraíble/Expandible */}
@@ -963,7 +974,24 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
               </div>
             </div>
 
-            <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-slate-100">
+            <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-slate-100 space-y-2.5">
+              <div
+                className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-[11px] font-bold ${
+                  rtActivo
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-slate-50 border-slate-200 text-slate-500'
+                }`}
+                title={rtActivo ? 'Canal de tiempo real activo (cambios en la base de datos)' : 'Tiempo real inactivo: la app usa sondeo de respaldo y reintenta con espera creciente'}
+                role="status"
+                aria-live="polite"
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    rtActivo ? 'bg-emerald-500' : 'bg-slate-400 animate-pulse'
+                  }`}
+                />
+                <span className="truncate">{rtActivo ? 'Tiempo real activo' : 'Tiempo real inactivo · sondeo cada 15s'}</span>
+              </div>
               <button
                 onClick={onLogout}
                 className="w-full py-3 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-sm rounded-xl flex items-center justify-center gap-2 transition"

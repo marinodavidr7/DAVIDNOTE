@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import AuditoriaImagenesPanel, { AuditoriaProductoMin } from './AuditoriaImagenesPanel';
 import {
   Settings,
   Percent,
@@ -35,6 +36,8 @@ interface AjustesConfigViewProps {
   onOpenCloudBackup?: () => void;
   onOpenFiscalProfile?: () => void;
   fiscalProfile?: any;
+  products?: AuditoriaProductoMin[];
+  onLimpiarImagenProducto?: (p: AuditoriaProductoMin) => void;
 }
 
 export const AjustesConfigView: React.FC<AjustesConfigViewProps> = ({
@@ -45,6 +48,8 @@ export const AjustesConfigView: React.FC<AjustesConfigViewProps> = ({
   onOpenCloudBackup,
   onOpenFiscalProfile,
   fiscalProfile,
+  products,
+  onLimpiarImagenProducto,
 }) => {
   // ITBIS State
   const [itbisEnabled, setItbisEnabled] = useState<boolean>(initialItbisEnabled);
@@ -1141,6 +1146,13 @@ export const AjustesConfigView: React.FC<AjustesConfigViewProps> = ({
           </div>
         </div>
       </form>
+      {products && onLimpiarImagenProducto && (
+        <AuditoriaImagenesPanel
+          productos={products}
+          onLimpiarImagen={onLimpiarImagenProducto}
+          showToast={showToast}
+        />
+      )}
       </div>
 
       {/* Footer / Barra de Acción Inferior Nativa Anclada */}

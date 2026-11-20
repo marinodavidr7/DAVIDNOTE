@@ -5,10 +5,14 @@ interface OfflineSyncIndicatorProps {
   isOnline: boolean;
   pendingCount: number;
   onForceSync?: () => void;
+  /** Elementos que agotaron los reintentos y quedaron en "fallidos". */
+  failedCount?: number;
+  onRetryFailed?: () => void;
+  onClearFailed?: () => void;
 }
 
-export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({ isOnline, pendingCount, onForceSync }) => {
-  if (isOnline && pendingCount === 0) return null;
+export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({ isOnline, pendingCount, onForceSync, failedCount = 0, onRetryFailed, onClearFailed }) => {
+  if (isOnline && pendingCount === 0 && failedCount === 0) return null;
 
   const offline = !isOnline;
 
@@ -61,6 +65,34 @@ export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({ isOn
             <RefreshCw className="w-3 h-3" />
             Sincronizar
           </button>
+        )}
+        {failedCount > 0 && (
+          <span
+            className="shrink-0 flex items-center gap-1 rounded-full bg-red-600/90 border border-red-300/40 text-white pl-2 pr-1 py-1 text-[11px] font-extrabold"
+            title={`${failedCount} operación(es) que agotaron los reintentos y quedaron pendientes de revisión`}
+          >
+            {failedCount} sin sincronizar
+            {onRetryFailed && (
+              <button
+                type="button"
+                onClick={onRetryFailed}
+                className="ml-1 flex items-center gap-1 bg-white/20 hover:bg-white/30 text-white px-2 py-0.5 rounded-full text-[10px] font-black transition"
+              >
+                Reintentar
+              </button>
+            )}
+            {onClearFailed && (
+              <button
+                type="button"
+                onClick={onClearFailed}
+                className="flex items-center justify-center h-5 w-5 rounded-full bg-white/20 hover:bg-white/30 text-white text-[11px] font-black transition"
+                aria-label="Descartar fallidos"
+                title="Descartar fallidos (no se vuelven a reintentar)"
+              >
+                ✕
+              </button>
+            )}
+          </span>
         )}
       </div>
     </div>

@@ -29,9 +29,9 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
     e.preventDefault();
     setError(null);
 
-    // Validar PIN actual si el cliente ya tenía uno
-    if (cliente.pin && pinActual.trim() !== cliente.pin.trim()) {
-      setError('El PIN actual no es correcto');
+    // El PIN actual siempre es obligatorio: el servidor lo verifica (nunca el cliente).
+    if (!/^\d{4}$/.test(pinActual.trim())) {
+      setError('Ingresa el PIN actual (4 dígitos)');
       return;
     }
 

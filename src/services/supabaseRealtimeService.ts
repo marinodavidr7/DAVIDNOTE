@@ -10,21 +10,56 @@ const TABLES = [
   'datos_colmado'
 ] as const;
 
+const DEBOUNCE_MS = 600;
+const DEBOUNCE_MAX_WAIT_MS = 5000;
+const RECONNECT_BASE_DELAY_MS = 2000;
+const RECONNECT_MAX_DELAY_MS = 60000;
+
 let dbChannel: RealtimeChannel | null = null;
 let broadcastChannel: RealtimeChannel | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let debounceMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
 let fallbackPollingTimer: ReturnType<typeof setInterval> | null = null;
 let currentHandler: (() => void) | null = null;
 let isRealtimeActive = false;
 let authListenerRegistered = false;
 let restarting = false;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
 
 function programarNotificacion() {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
+    if (debounceMaxWaitTimer) {
+      clearTimeout(debounceMaxWaitTimer);
+      debounceMaxWaitTimer = null;
+    }
     currentHandler?.();
-  }, 600);
+  }, DEBOUNCE_MS);
+
+  // Tope absoluto: una ráfaga continua de eventos no puede retrasar la actualización indefinidamente.
+  if (!debounceMaxWaitTimer) {
+    debounceMaxWaitTimer = setTimeout(() => {
+      debounceMaxWaitTimer = null;
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      currentHandler?.();
+    }, DEBOUNCE_MAX_WAIT_MS);
+  }
+}
+
+function detenerDebounce() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  if (debounceMaxWaitTimer) {
+    clearTimeout(debounceMaxWaitTimer);
+    debounceMaxWaitTimer = null;
+  }
 }
 
 function iniciarSondeoRespaldo() {
@@ -44,6 +79,33 @@ function detenerSondeoRespaldo() {
   }
 }
 
+function detenerReconexion() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectAttempt = 0;
+}
+
+/** Reintenta la suscripción con espera creciente (2s, 4s, 8s, ..., tope 60s). */
+function programarReconexion() {
+  if (reconnectTimer) return;
+  const delay = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempt, RECONNECT_MAX_DELAY_MS);
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (isRealtimeActive) return;
+    void restartSupabaseRealtime();
+  }, delay);
+}
+
+/** Manejo unificado de cierre/error de la suscripción: sondeo de respaldo + reintento. */
+function manejarConexionPerdida() {
+  isRealtimeActive = false;
+  iniciarSondeoRespaldo();
+  programarReconexion();
+}
+
 function initBroadcastChannel() {
   if (!isSupabaseConfigured || broadcastChannel) return;
 
@@ -56,31 +118,39 @@ function initBroadcastChannel() {
         if (!payload || !payload.clienteId) return;
         if (typeof localStorage === 'undefined') return;
         const savedClientId = localStorage.getItem('colmado_current_client_id');
-        if (savedClientId && Number(savedClientId) === Number(payload.clienteId)) {
+        if (savedClientId && String(savedClientId) === String(payload.clienteId)) {
           // Registrar inmediatamente el idMov para que la sincronización posterior de la tabla no la duplique
-          if (payload.data?.idMov) {
+          if (payload.idMov) {
             try {
               const storageKey = `colmado_notified_movs_${payload.clienteId}`;
               const raw = localStorage.getItem(storageKey);
               const set = raw ? new Set(JSON.parse(raw)) : new Set();
-              set.add(payload.data.idMov);
+              set.add(payload.idMov);
               localStorage.setItem(storageKey, JSON.stringify(Array.from(set)));
             } catch {}
           }
 
-          import('./notificationService').then(({ notificationService }) => {
-            notificationService.sendNotification({
-              tipo: payload.tipo || 'consumo',
-              titulo: payload.titulo,
-              cuerpo: payload.cuerpo,
-              targetRol: 'cliente',
-              clienteId: payload.clienteId,
-              clienteNombre: payload.clienteNombre,
-              monto: payload.monto,
-              tag: payload.data?.idMov ? `${payload.tipo || 'mov'}-${payload.clienteId}-${payload.data.idMov}` : undefined,
-              data: payload.data
+          // Nunca datos sensibles en el payload: texto genérico; el detalle se ve al abrir la app.
+          const titulo = payload.tipo === 'abono'
+            ? '💵 Abono Registrado'
+            : payload.tipo === 'limite-credito'
+              ? '⚠️ Límite de Crédito'
+              : '🛍️ Nuevo Consumo';
+          const cuerpo = 'Se registró un movimiento en tu cuenta. Abre la app para ver el detalle.';
+          import('./notificationService')
+            .then(({ notificationService }) => {
+              notificationService.sendNotification({
+                tipo: payload.tipo || 'consumo',
+                titulo,
+                cuerpo,
+                targetRol: 'cliente',
+                clienteId: payload.clienteId,
+                tag: payload.idMov ? `${payload.tipo || 'mov'}-${payload.clienteId}-${payload.idMov}` : undefined
+              });
+            })
+            .catch(() => {
+              // Si el módulo de notificaciones no carga, no es un error crítico.
             });
-          });
         }
       }
     );
@@ -89,6 +159,7 @@ function initBroadcastChannel() {
     broadcastChannel = ch;
   } catch (e) {
     console.debug('[Colmapp Broadcast] Inicialización diferida:', e);
+    broadcastChannel = null;
   }
 }
 
@@ -117,7 +188,7 @@ export function startSupabaseRealtime(onChange: () => void) {
         }
         if (currentUserId !== lastUserId) {
           lastUserId = currentUserId;
-          restartSupabaseRealtime();
+          void restartSupabaseRealtime();
         }
       });
     } catch {}
@@ -138,75 +209,82 @@ export function startSupabaseRealtime(onChange: () => void) {
       if (status === 'SUBSCRIBED') {
         isRealtimeActive = true;
         detenerSondeoRespaldo();
-      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        isRealtimeActive = false;
-        iniciarSondeoRespaldo();
-      } else if (status === 'CLOSED') {
-        isRealtimeActive = false;
+        detenerReconexion();
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        manejarConexionPerdida();
       }
     });
 
     dbChannel = ch;
   } catch {
-    isRealtimeActive = false;
-    iniciarSondeoRespaldo();
+    manejarConexionPerdida();
   }
 }
 
-export function restartSupabaseRealtime() {
+export async function restartSupabaseRealtime() {
   if (restarting) return;
   restarting = true;
-  setTimeout(() => {
-    restarting = false;
+  try {
     if (dbChannel) {
       const ch = dbChannel;
       dbChannel = null;
       try {
-        void supabase.removeChannel(ch);
+        await supabase.removeChannel(ch);
+      } catch {}
+    }
+    if (broadcastChannel) {
+      const ch = broadcastChannel;
+      broadcastChannel = null;
+      try {
+        await supabase.removeChannel(ch);
       } catch {}
     }
     if (currentHandler) {
       startSupabaseRealtime(currentHandler);
     }
-  }, 100);
+  } finally {
+    restarting = false;
+  }
 }
 
 export function isRealtimeConnected(): boolean {
   return isRealtimeActive;
 }
 
-/**
- * Emite una notificación push/en-app instantánea a los clientes conectados vía Supabase
- */
+// Emite una notificación "segura": solo un puntero, nunca nombre ni monto.
+// El receptor muestra un texto genérico y consulta los datos con su propia sesión.
 export function broadcastNotificacionCliente(payload: {
   clienteId: number;
   tipo: 'consumo' | 'abono' | 'limite-credito';
-  titulo: string;
-  cuerpo: string;
-  clienteNombre?: string;
-  monto?: number;
-  data?: Record<string, any>;
+  idMov?: number;
 }) {
   if (!isSupabaseConfigured) return;
   try {
     initBroadcastChannel();
-    const ch = broadcastChannel || supabase.channel('colmado-broadcast');
-    ch.send({
-      type: 'broadcast',
-      event: 'notificacion_cliente',
-      payload
-    }).catch?.(() => {});
+    // Si no se pudo crear el canal (p. ej. webview sin soporte), salir sin crear uno suelto cada vez.
+    if (!broadcastChannel) return;
+    const ch = broadcastChannel;
+    void Promise.resolve(
+      ch.send({
+        type: 'broadcast',
+        event: 'notificacion_cliente',
+        payload: {
+          clienteId: payload.clienteId,
+          tipo: payload.tipo,
+          idMov: payload.idMov,
+          emitidoEn: Date.now()
+        }
+      })
+    ).catch(() => {});
   } catch (err) {
     console.debug('Error emitiendo broadcast a cliente:', err);
   }
 }
 
 export function stopSupabaseRealtime() {
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = null;
-  }
+  detenerDebounce();
   detenerSondeoRespaldo();
+  detenerReconexion();
   currentHandler = null;
   isRealtimeActive = false;
 

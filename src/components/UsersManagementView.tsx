@@ -66,11 +66,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   const [formSubmitting, setFormSubmitting] = useState(false);
 
   const isDevSession = store.isDeveloperSession();
-  const isSuperPrivileged =
-    currentUser?.rol === 'Desarrollador' ||
-    currentUser?.uuid === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
-    currentUser?.email?.toLowerCase() === 'marinodavidr06@de.com' ||
-    isDevSession;
+  const isSuperPrivileged = currentUser?.rol === 'Desarrollador' || isDevSession;
 
   const [visiblePasswords, setVisiblePasswords] = useState<Record<number, boolean>>({});
   const [changePasswordUser, setChangePasswordUser] = useState<Usuario | null>(null);
@@ -658,7 +654,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                             </div>
                           )}
 
-                          {/* Ver y Cambiar Contraseña (Acceso Desarrollador / Super Admin adce807a-6a87-48b2-bad2-95b5ff17af7c) */}
+                          {/* Ver y Cambiar Contraseña (Acceso Desarrollador) */}
                           {isSuperPrivileged && (
                             <div className="mt-2.5 p-2 rounded-xl bg-amber-50/90 border border-amber-200/90 flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">

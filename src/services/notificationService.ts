@@ -368,7 +368,7 @@ class NotificationService {
     // Las alertas de consumo, abono, límites de crédito y nuevo registro deben alertar
     // inmediatamente al colmadero/administrador, y también al cliente en caso de tener sesión abierta.
     const savedClientId = typeof localStorage !== 'undefined' ? localStorage.getItem('colmado_current_client_id') : null;
-    const esParaEsteCliente = !clienteId || (savedClientId && Number(savedClientId) === clienteId);
+    const esParaEsteCliente = !clienteId || (!!savedClientId && String(savedClientId) === String(clienteId));
     const esAdminSession = typeof localStorage !== 'undefined' && !!localStorage.getItem('colmado_current_admin_user');
 
     const debeAlertarLocalmente = (() => {
@@ -599,17 +599,7 @@ class NotificationService {
         .then(m => m.broadcastNotificacionCliente({
           clienteId: info.clienteId,
           tipo: 'consumo',
-          titulo,
-          cuerpo,
-          clienteNombre: info.clienteNombre,
-          monto: info.monto,
-          data: {
-            idMov: info.idMov,
-            fechaHora: info.fechaHora,
-            nuevoSaldo: info.nuevoSaldo,
-            limite: info.limite,
-            quienCompro: info.quienCompro
-          }
+          idMov: info.idMov
         }))
         .catch(() => {});
     }
@@ -665,14 +655,7 @@ class NotificationService {
         .then(m => m.broadcastNotificacionCliente({
           clienteId: info.clienteId,
           tipo: 'abono',
-          titulo,
-          cuerpo,
-          clienteNombre: info.clienteNombre,
-          monto: info.monto,
-          data: {
-            idMov: info.idMov,
-            nuevoSaldo: info.nuevoSaldo
-          }
+          idMov: info.idMov
         }))
         .catch(() => {});
     }

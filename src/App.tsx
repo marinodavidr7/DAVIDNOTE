@@ -30,6 +30,7 @@ import {
 import { formatoMoneda, formatearFechaCorta, esDiaDePagoHoy, clienteAbonoHoy, clienteAbonoEstaSemana, obtenerQuincenaActual } from './utils/paymentCycle';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { OfflineSyncIndicator } from './components/OfflineSyncIndicator';
+import { supabaseSync } from './services/supabaseSyncService';
 import { LoginView } from './components/LoginView';
 import { AdminSidebar } from './components/AdminSidebar';
 import { DateRange } from './components/DateRangePicker';
@@ -43,13 +44,6 @@ import {
   ejecutarAperturaWhatsAppConsumo,
   ejecutarAperturaWhatsAppAbono
 } from './utils/whatsapp';
-import { segmentOrderPhrase } from './services/ventasFlashParser';
-import type {
-  EstadoMicrofonoFlash,
-  FaseVentasFlash,
-  LoteVozSegmentado
-} from './components/VentasFlashModal';
-
 // Code-split dynamic views & containers
 const AdminModalsContainer = React.lazy(() =>
   import('./components/AdminModalsContainer').then(m => ({ default: m.AdminModalsContainer }))
@@ -141,37 +135,19 @@ const extraerUidNfc = (valor: unknown): string => {
 export default function App() {
   const { isInstallable, install, isInstalled } = usePWAInstall();
 
-  // Current Admin/Staff User Session (Con soporte de sesión persistente con JWT)
   const [currentAdminUser, setCurrentAdminUser] = useState<Usuario | null>(() => {
     // 1. Verificar sesión persistente oficial con JWT
     const persistent = obtenerSesionPersistente();
     if (persistent && persistent.usuario) {
-      const u = { ...persistent.usuario };
-      if (
-        u.uuid === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
-        (u.email && String(u.email).toLowerCase() === 'marinodavidr06@de.com')
-      ) {
-        u.uuid = 'adce807a-6a87-48b2-bad2-95b5ff17af7c';
-        u.rol = 'Desarrollador';
-        store.setDeveloperSession(true);
-      }
-      return u;
+      // El rol viene de la sesión emitida por el servidor (usuarios.rol); la interfaz solo lo muestra.
+      return { ...persistent.usuario };
     }
 
     // 2. Fallback a saved local
     const saved = localStorage.getItem('colmado_current_admin_user');
     if (saved) {
       try {
-        const u = JSON.parse(saved);
-        if (
-          u.uuid === 'adce807a-6a87-48b2-bad2-95b5ff17af7c' ||
-          (u.email && String(u.email).toLowerCase() === 'marinodavidr06@de.com')
-        ) {
-          u.uuid = 'adce807a-6a87-48b2-bad2-95b5ff17af7c';
-          u.rol = 'Desarrollador';
-          store.setDeveloperSession(true);
-        }
-        return u;
+        return JSON.parse(saved) as Usuario;
       } catch {
         return null;
       }
@@ -487,15 +463,8 @@ export default function App() {
     return `${meses[Number(mm) - 1] || mm} ${y}`;
   };
 
-  // Client Session State
-  const [currentClient, setCurrentClient] = useState<ClienteCalculado | null>(() => {
-    const session = store.getPersistedPortalSession();
-    const savedId = localStorage.getItem('colmado_current_client_id');
-    if (session && savedId) {
-      return store.getClienteById(Number(savedId)) || null;
-    }
-    return null;
-  });
+  // Client Session State — nunca se rehidrata sin PIN (el PIN jamás persiste).
+  const [currentClient, setCurrentClient] = useState<ClienteCalculado | null>(() => null);
   const [clientGastos, setClientGastos] = useState<DiaGastoCliente[]>([]);
   const [clientMovimientos, setClientMovimientos] = useState<Movimiento[]>([]);
   const [clientHistorialFiltro, setClientHistorialFiltro] = useState<'todos' | 'Fiado' | 'Abono' | 'Contado'>('todos');
@@ -511,7 +480,7 @@ export default function App() {
     }
   }, [currentView, selectedClientDetail, currentClient]);
 
-  // Restaurar la sesión del cliente al recargar la página (Persistencia estilo Facebook/PWA)
+  // El PIN ya no persiste en el dispositivo: al recargar se termina la sesión del portal.
   useEffect(() => {
     const session = store.getPersistedPortalSession();
     if (!session) {
@@ -521,44 +490,13 @@ export default function App() {
       return;
     }
 
-    // Inicializar credenciales en memoria en el store inmediatamente
-    store.initPortalSessionFromPersistence(session.telefono, session.pin);
-
-    // Revalidar y refrescar datos
-    store.loginCliente(session.telefono, session.pin).then(res => {
-      if (res.encontrado && res.cliente) {
-        localStorage.setItem('colmado_current_client_id', String(res.cliente.id));
-        setCurrentClient(res.cliente);
-        const dias = store.getGastosDiariosCliente(res.cliente.id);
-        setClientGastos(dias);
-        const movs: Movimiento[] = [];
-        dias.forEach(d => movs.push(...d.movimientos));
-        setClientMovimientos(movs);
-        setClientAutorizados(store.getAutorizadosDeCliente(res.cliente.id));
-      } else {
-        // Credenciales no válidas (ej. cambio de PIN o cliente bloqueado)
-        store.clearPortalSession();
-        localStorage.removeItem('colmado_current_client_id');
-        setCurrentClient(null);
-        setCurrentView('client-login');
-        showToast('Sesión Expirada', 'Por favor ingresa tu PIN nuevamente', 'warning');
-      }
-    }).catch(err => {
-      console.warn('Modo offline: usando datos locales para portal de cliente', err);
-      const savedId = localStorage.getItem('colmado_current_client_id');
-      if (savedId) {
-        const cached = store.getClienteById(Number(savedId));
-        if (cached) {
-          setCurrentClient(cached);
-          const dias = store.getGastosDiariosCliente(cached.id);
-          setClientGastos(dias);
-          const movs: Movimiento[] = [];
-          dias.forEach(d => movs.push(...d.movimientos));
-          setClientMovimientos(movs);
-          setClientAutorizados(store.getAutorizadosDeCliente(cached.id));
-        }
-      }
-    });
+    // Quedar cerrada la sesión del portal tras una recarga: pedir PIN de nuevo.
+    localStorage.removeItem('colmado_current_client_id');
+    if (currentView !== 'client-login') {
+      setCurrentView('client-login');
+    }
+    showToast('Sesión finalizada', 'Ingresa tu PIN nuevamente para continuar', 'warning');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Restaurar y monitorear la sesión persistente del Colmadero con JWT de larga duración
@@ -627,7 +565,7 @@ export default function App() {
 
     // Detectar consumos o abonos nuevos para notificar al cliente en su propio dispositivo (solo recientes)
     try {
-      const storageKey = `colmado_notified_movs_${cli.id}`;
+      const storageKey = `colmado_notified_movs_${cli.uuid || cli.id}`;
       const rawNotified = localStorage.getItem(storageKey);
       const notifiedSet = new Set<number>(rawNotified ? JSON.parse(rawNotified) : []);
 
@@ -769,11 +707,6 @@ export default function App() {
   const [contadorRafagaFiado, setContadorRafagaFiado] = useState(0);
   const [ultimoFiadoRafaga, setUltimoFiadoRafaga] = useState<{ clienteNombre: string; monto: number } | null>(null);
   const [limpiarClienteAlGuardar, setLimpiarClienteAlGuardar] = useState(false);
-  const [ventasFlashOpen, setVentasFlashOpen] = useState(false);
-  const [ventasFlashFase, setVentasFlashFase] = useState<FaseVentasFlash>('seleccion_cliente');
-  const [ventasFlashMicEstado, setVentasFlashMicEstado] = useState<EstadoMicrofonoFlash>('pausado');
-  const [ventasFlashTextoEnVivo, setVentasFlashTextoEnVivo] = useState('');
-  const [ventasFlashLoteVoz, setVentasFlashLoteVoz] = useState<LoteVozSegmentado | null>(null);
   const [posInitialClienteId, setPosInitialClienteId] = useState<number | null>(null);
   const [formAbonoCliente, setFormAbonoCliente] = useState('');
   const [formAbonoMonto, setFormAbonoMonto] = useState('');
@@ -796,6 +729,7 @@ export default function App() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(() => store.getPendingOfflineCount());
+  const [failedSyncCount, setFailedSyncCount] = useState<number>(() => supabaseSync.getFailedOfflineCount());
 
   // Hardware & Browser Back Button Navigation Handler (Soporta Navegador móvil, PWA y APK Capacitor)
   const isNotificationModalOpenRef = useRef(isNotificationModalOpen);
@@ -1222,6 +1156,55 @@ export default function App() {
     await syncPendingQueue(true);
   };
 
+  const handleRecalcularCliente = useCallback(async (clienteId: number) => {
+    vibrate(12);
+    try {
+      const res = await store.recalcularYSyncCliente(clienteId);
+      if (res.sincronizado) {
+        showToast(
+          'Cliente recalculado',
+          `Deuda actual y estado FIFO sincronizados con la nube. Nuevo saldo: ${formatoMoneda(res.saldo)}`,
+          'success'
+        );
+      } else {
+        showToast(
+          'Recalculado localmente',
+          `No se sincronizó con la nube: ${res.mensaje || 'sin conexión'}. Saldo local: ${formatoMoneda(res.saldo)}`,
+          'warning'
+        );
+      }
+      void refreshAdminDashboard();
+    } catch (e) {
+      console.warn('Error recalculando cliente:', e);
+      showToast('Error', 'No se pudo recalcular el cliente.', 'error');
+    }
+  }, []);
+
+  const handleRetryFailedSync = async () => {
+    vibrate(10);
+    try {
+      const reintentados = await supabaseSync.reintentarFallidos();
+      setFailedSyncCount(supabaseSync.getFailedOfflineCount());
+      showToast(
+        'Reintento en marcha',
+        reintentados > 0
+          ? `Se reencolaron ${reintentados} operación(es) que habían fallado.`
+          : 'No había operaciones fallidas para reintentar.',
+        'info'
+      );
+    } catch (e) {
+      console.warn('Error reintentando fallidos:', e);
+      showToast('Error', 'No se pudieron reintentar los movimientos fallidos.', 'error');
+    }
+  };
+
+  const handleClearFailedSync = () => {
+    vibrate(10);
+    supabaseSync.clearFailedOfflineItems();
+    setFailedSyncCount(0);
+    showToast('Fallidos descartados', 'Las operaciones fallidas serán ignoradas y no se reintentarán.', 'info');
+  };
+
   // Listener para monitoreo de conexión Online / Offline y sincronización automática de la cola
   useEffect(() => {
     const handleOnline = async () => {
@@ -1240,10 +1223,16 @@ export default function App() {
     const handleQueueChange = (e: any) => {
       setPendingOfflineCount(e.detail?.count ?? store.getPendingOfflineCount());
     };
+    const handleFailedChange = (e: any) => {
+      setFailedSyncCount(e.detail?.count ?? supabaseSync.getFailedOfflineCount());
+    };
+
+    setFailedSyncCount(supabaseSync.getFailedOfflineCount());
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('colmado_offline_queue_changed', handleQueueChange);
+    window.addEventListener('colmado_supabase_failed_changed', handleFailedChange);
 
     // Al abrir la app, intenta vaciar la cola si hay conexión y operaciones pendientes
     if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -1254,6 +1243,7 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('colmado_offline_queue_changed', handleQueueChange);
+      window.removeEventListener('colmado_supabase_failed_changed', handleFailedChange);
     };
   }, []);
 
@@ -1865,259 +1855,6 @@ export default function App() {
     await ejecutarRegistroFiado(idC, idA, monto, formFiadoObs);
   };
 
-  // Motor de Web Speech API en App.tsx para modo 'despachando' (Ventas Flash por Voz)
-  const speechRecognitionRef = useRef<any>(null);
-  const speechShouldListenRef = useRef(false);
-  const speechRestartTimerRef = useRef<number | null>(null);
-  const speechLastFinalRef = useRef<{ text: string; time: number }>({ text: '', time: 0 });
-  const speechLoteSeqRef = useRef(0);
-
-  const detenerMotorWebSpeechFlash = useCallback(() => {
-    speechShouldListenRef.current = false;
-    if (speechRestartTimerRef.current !== null) {
-      window.clearTimeout(speechRestartTimerRef.current);
-      speechRestartTimerRef.current = null;
-    }
-    if (speechRecognitionRef.current) {
-      try {
-        speechRecognitionRef.current.stop();
-      } catch {}
-      speechRecognitionRef.current = null;
-    }
-    setVentasFlashTextoEnVivo('');
-  }, []);
-
-  const iniciarMotorWebSpeechFlash = useCallback(() => {
-    if (typeof window === 'undefined') return;
-    const SpeechRecognitionCtor =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognitionCtor) {
-      setVentasFlashMicEstado('no_disponible');
-      speechShouldListenRef.current = false;
-      return;
-    }
-
-    if (speechRecognitionRef.current) {
-      try {
-        speechRecognitionRef.current.stop();
-      } catch {}
-      speechRecognitionRef.current = null;
-    }
-    if (speechRestartTimerRef.current !== null) {
-      window.clearTimeout(speechRestartTimerRef.current);
-      speechRestartTimerRef.current = null;
-    }
-
-    speechShouldListenRef.current = true;
-
-    const crearEIniciar = (lang: string) => {
-      try {
-        const recognition = new SpeechRecognitionCtor();
-        recognition.continuous = true;
-        recognition.interimResults = true;
-        recognition.maxAlternatives = 1;
-        recognition.lang = lang;
-
-        // Procesamiento del evento 'result': separa transcripción en vivo y frases finales por los conectores del plan
-        const handleSpeechResult = (event: any) => {
-          let textoProvisional = '';
-          let fraseFinalAcumulada = '';
-
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            const resultado = event.results[i];
-            const transcripcion = resultado?.[0]?.transcript || '';
-            if (resultado.isFinal) {
-              fraseFinalAcumulada += ` ${transcripcion}`;
-            } else {
-              textoProvisional += ` ${transcripcion}`;
-            }
-          }
-
-          setVentasFlashTextoEnVivo(textoProvisional.trim());
-
-          const fraseLimpia = fraseFinalAcumulada.trim();
-          if (fraseLimpia) {
-            const ahora = Date.now();
-            const normalizada = fraseLimpia.toLowerCase();
-            if (
-              speechLastFinalRef.current.text === normalizada &&
-              ahora - speechLastFinalRef.current.time < 950
-            ) {
-              return;
-            }
-            speechLastFinalRef.current = { text: normalizada, time: ahora };
-            setVentasFlashTextoEnVivo('');
-
-            // Separar la frase dictada usando los conectores definidos en el plan (comas, "y", "también", "ponle", etc.)
-            const segmentos = segmentOrderPhrase(fraseLimpia);
-            if (segmentos.length > 0) {
-              speechLoteSeqRef.current += 1;
-              setVentasFlashLoteVoz({
-                id: speechLoteSeqRef.current,
-                fraseCompleta: fraseLimpia,
-                segmentos,
-              });
-            }
-          }
-        };
-
-        const handleSpeechError = (event: any) => {
-          const err = event?.error || '';
-          if (err === 'not-allowed' || err === 'service-not-allowed' || err === 'audio-capture') {
-            speechShouldListenRef.current = false;
-            setVentasFlashMicEstado('error_permiso');
-            setVentasFlashTextoEnVivo('');
-            return;
-          }
-          if (err === 'language-not-supported' && lang === 'es-DO') {
-            crearEIniciar('es-ES');
-          }
-        };
-
-        const handleSpeechEnd = () => {
-          setVentasFlashTextoEnVivo('');
-          if (speechShouldListenRef.current) {
-            if (speechRestartTimerRef.current !== null) {
-              window.clearTimeout(speechRestartTimerRef.current);
-            }
-            speechRestartTimerRef.current = window.setTimeout(() => {
-              speechRestartTimerRef.current = null;
-              if (speechShouldListenRef.current) {
-                crearEIniciar(lang);
-              }
-            }, 260);
-          }
-        };
-
-        recognition.addEventListener('result', handleSpeechResult);
-        recognition.addEventListener('error', handleSpeechError);
-        recognition.addEventListener('end', handleSpeechEnd);
-
-        speechRecognitionRef.current = recognition;
-        recognition.start();
-      } catch {
-        if (lang === 'es-DO') {
-          crearEIniciar('es-ES');
-        } else {
-          speechShouldListenRef.current = false;
-          setVentasFlashMicEstado('no_disponible');
-        }
-      }
-    };
-
-    crearEIniciar('es-DO');
-  }, []);
-
-  // Activar escucha continua únicamente en la vista admin-fiado con Ventas Flash en modo 'despachando'
-  useEffect(() => {
-    if (
-      currentView === 'admin-fiado' &&
-      ventasFlashOpen &&
-      ventasFlashFase === 'despachando' &&
-      ventasFlashMicEstado === 'escuchando'
-    ) {
-      iniciarMotorWebSpeechFlash();
-    } else {
-      detenerMotorWebSpeechFlash();
-    }
-    return () => {
-      detenerMotorWebSpeechFlash();
-    };
-  }, [
-    currentView,
-    ventasFlashOpen,
-    ventasFlashFase,
-    ventasFlashMicEstado,
-    iniciarMotorWebSpeechFlash,
-    detenerMotorWebSpeechFlash,
-  ]);
-
-  const handleAbrirVentasFlash = useCallback(() => {
-    const SpeechRecognitionCtor =
-      typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : null;
-    if (formFiadoCliente) {
-      setVentasFlashFase('despachando');
-      setVentasFlashMicEstado(SpeechRecognitionCtor ? 'escuchando' : 'no_disponible');
-    } else {
-      setVentasFlashFase('seleccion_cliente');
-      setVentasFlashMicEstado('pausado');
-    }
-    setVentasFlashTextoEnVivo('');
-    setVentasFlashOpen(true);
-  }, [formFiadoCliente]);
-
-  const handleCerrarVentasFlash = useCallback(() => {
-    detenerMotorWebSpeechFlash();
-    setVentasFlashMicEstado('pausado');
-    setVentasFlashOpen(false);
-  }, [detenerMotorWebSpeechFlash]);
-
-  const handleCambiarFaseVentasFlash = useCallback((nuevaFase: FaseVentasFlash) => {
-    setVentasFlashFase(nuevaFase);
-    if (nuevaFase === 'despachando') {
-      const SpeechRecognitionCtor =
-        typeof window !== 'undefined'
-          ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-          : null;
-      setVentasFlashMicEstado((prev) => {
-        if (prev === 'error_permiso') return prev;
-        return SpeechRecognitionCtor ? 'escuchando' : 'no_disponible';
-      });
-    } else {
-      setVentasFlashMicEstado((prev) => (prev === 'escuchando' ? 'pausado' : prev));
-    }
-  }, []);
-
-  const handleToggleMicVentasFlash = useCallback(() => {
-    vibrate(12);
-    setVentasFlashMicEstado((prev) => {
-      if (prev === 'escuchando') return 'pausado';
-      const SpeechRecognitionCtor =
-        typeof window !== 'undefined'
-          ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-          : null;
-      if (!SpeechRecognitionCtor) {
-        showToast('Voz no compatible', 'Usa el campo de texto manual para dictar productos.', 'info');
-        return 'no_disponible';
-      }
-      return 'escuchando';
-    });
-  }, []);
-
-  const handleReiniciarEscuchaVentasFlash = useCallback(() => {
-    setVentasFlashTextoEnVivo('');
-    const SpeechRecognitionCtor =
-      typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : null;
-    if (!SpeechRecognitionCtor) {
-      setVentasFlashMicEstado('no_disponible');
-      return;
-    }
-    if (ventasFlashMicEstado === 'error_permiso') return;
-    if (ventasFlashMicEstado === 'escuchando') {
-      iniciarMotorWebSpeechFlash();
-    } else {
-      setVentasFlashMicEstado('escuchando');
-    }
-  }, [ventasFlashMicEstado, iniciarMotorWebSpeechFlash]);
-
-  const handleGuardarFiadoFlash = async (payload: {
-    clienteId: number;
-    autorizadoId: number;
-    monto: number;
-    observaciones: string;
-    itemsCompra: ItemReciboPOS[];
-  }) => {
-    return ejecutarRegistroFiado(payload.clienteId, payload.autorizadoId, payload.monto, payload.observaciones, {
-      metodoPago: 'Crédito',
-      subtotal: payload.monto,
-      itemsCompra: payload.itemsCompra,
-    });
-  };
-
   // Submit Abono
   const handleGuardarAbono = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2691,6 +2428,9 @@ export default function App() {
         isOnline={isOnline}
         pendingCount={pendingOfflineCount}
         onForceSync={handleForceSync}
+        failedCount={failedSyncCount}
+        onRetryFailed={handleRetryFailedSync}
+        onClearFailed={handleClearFailedSync}
       />
 
       {/* Modals Container (Code-split lazy loaded) */}
@@ -2820,6 +2560,7 @@ export default function App() {
                   setCurrentAdminUser(null);
                   void revocarSesionPersistente();
                   void signOutStaffSupabase();
+                  store.purgarDatosSensiblesLocales();
                   stopSupabaseRealtime();
                   store.setDeveloperSession(false);
                   store.setDemoSession(false);
@@ -2916,6 +2657,7 @@ export default function App() {
                     setAdminFormOriginView(null);
                     setCurrentView('admin-dashboard');
                   }}
+                  onRecalcular={handleRecalcularCliente}
                   onOpenDevMovementModal={(clienteId) => {
                     vibrate(10);
                     setDevMovementModal({
@@ -3061,17 +2803,6 @@ export default function App() {
             onLimpiarClienteAlGuardarChange={setLimpiarClienteAlGuardar}
             vibrate={vibrate}
             showToast={showToast}
-            ventasFlashOpen={ventasFlashOpen}
-            onAbrirVentasFlash={handleAbrirVentasFlash}
-            onCerrarVentasFlash={handleCerrarVentasFlash}
-            ventasFlashFase={ventasFlashFase}
-            onVentasFlashFaseChange={handleCambiarFaseVentasFlash}
-            ventasFlashMicEstado={ventasFlashMicEstado}
-            onVentasFlashToggleMic={handleToggleMicVentasFlash}
-            onVentasFlashReiniciarEscucha={handleReiniciarEscuchaVentasFlash}
-            ventasFlashTextoEnVivo={ventasFlashTextoEnVivo}
-            ventasFlashLoteVoz={ventasFlashLoteVoz}
-            onRegistrarFiadoFlash={handleGuardarFiadoFlash}
           />
         )}
 

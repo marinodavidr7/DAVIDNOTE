@@ -94,8 +94,8 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
     });
     if (!isDemo) {
       void supabaseSync.fetchProductosFromSupabase().then((remotos) => {
-        if (activo && remotos && remotos.length > 0) {
-          setProductos(remotos);
+        if (activo && remotos && !remotos.parcial && remotos.items.length > 0) {
+          setProductos(remotos.items);
         }
       });
     }

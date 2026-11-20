@@ -344,3 +344,191 @@ commit;
 -- Verificación rápida
 -- select public.portal_dashboard('0000000000', '0000');           -- debe devolver null
 -- select public.portal_gestionar_autorizado('0000000000','0000','crear','0',null,null,null,null); -- null
+
+-- ==============================================================================
+-- COLMAPP: RECALCULAR FIFO DEL SALDO DEL CLIENTE AL INSERTAR/EDITAR/ELIMINAR
+-- (réplica del bloque en actualizar_trigger_eliminar_movimiento.sql; si ejecutas
+--  ambos archivos, la instalación es idempotente: or replace / drop if exists)
+-- ==============================================================================
+
+begin;
+
+create or replace function public.recalcular_fifo_cliente(p_cliente_id uuid)
+returns numeric
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_abono record;
+  v_fiado record;
+  v_restante numeric(12,2);
+  v_aplicar numeric(12,2);
+  v_nuevo_saldo numeric(12,2) := 0;
+begin
+  -- Evitar recursión del trigger sobre public.movimientos.
+  perform set_config('colmapp.fifo_ok', '1', true);
+
+  -- 1. Reset: los fiados de crédito vuelven a su monto completo.
+  for v_fiado in
+    select id, monto
+      from public.movimientos
+     where cliente_id = p_cliente_id
+       and tipo = 'Fiado'
+       and lower(coalesce(metodo_pago, 'Crédito')) not in ('efectivo', 'tarjeta', 'transferencia')
+       and lower(coalesce(observaciones, '')) not like 'compra de contado%'
+  loop
+    update public.movimientos
+       set saldo_pendiente = v_fiado.monto,
+           monto_pagado = 0,
+           pagado = false
+     where id = v_fiado.id;
+  end loop;
+
+  -- 2. FIFO: aplicar abonos cronológicamente.
+  for v_abono in
+    select id, monto
+      from public.movimientos
+     where cliente_id = p_cliente_id
+       and tipo = 'Abono'
+     order by fecha_hora asc, codigo asc nulls last, id asc
+  loop
+    v_restante := v_abono.monto;
+    for v_fiado in
+      select id, saldo_pendiente
+        from public.movimientos
+       where cliente_id = p_cliente_id
+         and tipo = 'Fiado'
+         and saldo_pendiente > 0
+         and lower(coalesce(metodo_pago, 'Crédito')) not in ('efectivo', 'tarjeta', 'transferencia')
+         and lower(coalesce(observaciones, '')) not like 'compra de contado%'
+       order by fecha_hora asc, codigo asc nulls last, id asc
+    loop
+      exit when v_restante <= 0.009;
+      v_aplicar := least(v_restante, v_fiado.saldo_pendiente);
+      update public.movimientos
+         set saldo_pendiente = greatest(saldo_pendiente - v_aplicar, 0),
+             monto_pagado = monto_pagado + v_aplicar,
+             pagado = (saldo_pendiente - v_aplicar) <= 0.009
+       where id = v_fiado.id;
+      v_restante := v_restante - v_aplicar;
+    end loop;
+  end loop;
+
+  -- 3. Saldo del cliente = suma de pendientes de fiados de crédito.
+  select coalesce(sum(m.saldo_pendiente), 0)
+    into v_nuevo_saldo
+    from public.movimientos m
+   where m.cliente_id = p_cliente_id
+     and m.tipo = 'Fiado'
+     and lower(coalesce(m.metodo_pago, 'Crédito')) not in ('efectivo', 'tarjeta', 'transferencia')
+     and lower(coalesce(m.observaciones, '')) not like 'compra de contado%';
+
+  update public.clientes
+     set saldo = greatest(v_nuevo_saldo, 0)
+   where id = p_cliente_id;
+
+  return greatest(v_nuevo_saldo, 0);
+end;
+$$;
+
+grant execute on function public.recalcular_fifo_cliente(uuid) to anon, authenticated;
+
+create or replace function public.trg_movimiento_fifo_recalc()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_cid uuid;
+begin
+  if current_setting('colmapp.fifo_ok', true) = '1' then
+    if tg_op = 'DELETE' then return old; else return new; end if;
+  end if;
+
+  v_cid := case when tg_op = 'DELETE' then old.cliente_id else new.cliente_id end;
+  perform public.recalcular_fifo_cliente(v_cid);
+
+  if tg_op = 'DELETE' then return old; else return new; end if;
+end;
+$$;
+
+drop trigger if exists trg_mov_saldo on public.movimientos;
+drop trigger if exists trg_mov_saldo_delete on public.movimientos;
+drop trigger if exists trg_mov_fifo_recalc on public.movimientos;
+create trigger trg_mov_fifo_recalc
+  after insert or update or delete on public.movimientos
+  for each row execute function public.trg_movimiento_fifo_recalc();
+
+create or replace function public.developer_recalcular_saldo_cliente(p_cliente_id uuid)
+returns numeric
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  return public.recalcular_fifo_cliente(p_cliente_id);
+end;
+$$;
+
+do $$
+declare
+  r record;
+begin
+  for r in select distinct cliente_id from public.movimientos loop
+    perform public.recalcular_fifo_cliente(r.cliente_id);
+  end loop;
+end $$;
+
+create or replace function public.auditar_y_recalcular_saldos_masivo(p_cliente_id uuid default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r record;
+  v_reporte jsonb := '[]'::jsonb;
+  v_revisados int := 0;
+  v_anterior numeric(12,2);
+  v_nuevo numeric(12,2);
+  v_fiados numeric(12,2);
+  v_abonos numeric(12,2);
+begin
+  for r in
+    select id
+      from public.clientes
+     where (p_cliente_id is null or id = p_cliente_id)
+     order by id
+  loop
+    v_fiados := (select coalesce(sum(m.monto), 0) from public.movimientos m
+                  where m.cliente_id = r.id and m.tipo = 'Fiado'
+                    and lower(coalesce(m.metodo_pago, 'Crédito')) not in ('efectivo', 'tarjeta', 'transferencia')
+                    and lower(coalesce(m.observaciones, '')) not like 'compra de contado%');
+    v_abonos := (select coalesce(sum(m.monto), 0) from public.movimientos m
+                  where m.cliente_id = r.id and m.tipo = 'Abono');
+    v_anterior := (select saldo from public.clientes where id = r.id);
+    v_nuevo := public.recalcular_fifo_cliente(r.id);
+    v_revisados := v_revisados + 1;
+    if abs(v_nuevo - coalesce(v_anterior, 0)) >= 0.005 then
+      v_reporte := v_reporte || jsonb_build_object(
+        'cliente_id', r.id,
+        'total_fiados', v_fiados,
+        'total_abonos', v_abonos,
+        'saldo_anterior', coalesce(v_anterior, 0),
+        'saldo_nuevo', v_nuevo,
+        'diferencia', v_nuevo - coalesce(v_anterior, 0)
+      );
+    end if;
+  end loop;
+  return jsonb_build_object('revisados', v_revisados, 'corregidos', v_reporte);
+end;
+$$;
+
+grant execute on function public.auditar_y_recalcular_saldos_masivo(uuid) to anon, authenticated;
+
+
+commit;
+
+-- select 'recalcular_fifo_cliente instalado para TODOS los clientes' as resultado;
