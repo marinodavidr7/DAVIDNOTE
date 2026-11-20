@@ -328,6 +328,8 @@ export default function App() {
   const [isSupabaseModalOpen, setIsSupabaseModalOpen] = useState(false);
   const [isColmadoSettingsOpen, setIsColmadoSettingsOpen] = useState(false);
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
+  const [isQuincenalEmailModalOpen, setIsQuincenalEmailModalOpen] = useState(false);
+  const [quincenalEmailPeriod, setQuincenalEmailPeriod] = useState<'actual' | 'anterior'>('actual');
   const [datosColmado, setDatosColmado] = useState<DatosColmado>(() => store.getDatosColmado());
 
   // Etiqueta/badge del cliente (configurable en Datos del Colmado)
@@ -715,6 +717,7 @@ export default function App() {
   const [formNewClientNombre, setFormNewClientNombre] = useState('');
   const [formNewClientApodo, setFormNewClientApodo] = useState('');
   const [formNewClientTel, setFormNewClientTel] = useState('');
+  const [formNewClientEmail, setFormNewClientEmail] = useState('');
   const [formNewClientPin, setFormNewClientPin] = useState('');
   const [formNewClientLimite, setFormNewClientLimite] = useState('5000');
   const [formNewClientDias, setFormNewClientDias] = useState('15,30');
@@ -733,6 +736,7 @@ export default function App() {
 
   // Hardware & Browser Back Button Navigation Handler (Soporta Navegador móvil, PWA y APK Capacitor)
   const isNotificationModalOpenRef = useRef(isNotificationModalOpen);
+  const isQuincenalEmailModalOpenRef = useRef(isQuincenalEmailModalOpen);
   const whatsAppModalClienteRef = useRef(whatsAppModalCliente);
   const activeQrModalClienteRef = useRef(activeQrModalCliente);
   const activeNfcModalClienteRef = useRef(activeNfcModalCliente);
@@ -753,6 +757,7 @@ export default function App() {
 
   useEffect(() => {
     isNotificationModalOpenRef.current = isNotificationModalOpen;
+    isQuincenalEmailModalOpenRef.current = isQuincenalEmailModalOpen;
     whatsAppModalClienteRef.current = whatsAppModalCliente;
     activeQrModalClienteRef.current = activeQrModalCliente;
     activeNfcModalClienteRef.current = activeNfcModalCliente;
@@ -785,6 +790,7 @@ export default function App() {
     }
 
     const hasModal = isNotificationModalOpen ||
+      isQuincenalEmailModalOpen ||
       !!whatsAppModalCliente ||
       !!activeQrModalCliente ||
       !!activeNfcModalCliente ||
@@ -817,6 +823,7 @@ export default function App() {
     adminTab,
     currentView,
     isNotificationModalOpen,
+    isQuincenalEmailModalOpen,
     whatsAppModalCliente,
     activeQrModalCliente,
     activeNfcModalCliente,
@@ -840,6 +847,10 @@ export default function App() {
       // A. Cerrar modales o menús si están abiertos
       if (isNotificationModalOpenRef.current) {
         setIsNotificationModalOpen(false);
+        return true;
+      }
+      if (isQuincenalEmailModalOpenRef.current) {
+        setIsQuincenalEmailModalOpen(false);
         return true;
       }
       if (whatsAppModalClienteRef.current) {
@@ -1942,7 +1953,8 @@ export default function App() {
         formNewClientLimite,
         formNewClientAuts,
         formNewClientDias || '15,30',
-        formNewClientApodo
+        formNewClientApodo,
+        formNewClientEmail
       );
       if (res.success) {
         // Alerta Push al Administrador: Nuevo Cliente Registrado
@@ -1958,6 +1970,7 @@ export default function App() {
         setFormNewClientNombre('');
         setFormNewClientApodo('');
         setFormNewClientTel('');
+        setFormNewClientEmail('');
         setFormNewClientPin('');
         setFormNewClientAuts([]);
         await refreshAdminDashboard();
@@ -1978,6 +1991,7 @@ export default function App() {
       nombre: string;
       apodo?: string;
       telefono: string;
+      email?: string;
       limite: number;
       diasPago: string;
       pin?: string;
@@ -1994,6 +2008,7 @@ export default function App() {
           nombre: datos.nombre,
           apodo: datos.apodo,
           telefono: datos.telefono.replace(/[^0-9]/g, ''),
+          email: datos.email !== undefined ? (datos.email.trim().toLowerCase() || undefined) : prev.email,
           limite: datos.limite,
           diasPago: datos.diasPago
         }) : null);
@@ -2461,9 +2476,17 @@ export default function App() {
           currentClient={currentClient}
           setCurrentClient={setCurrentClient}
           adminClientes={adminClientes}
+          adminHistorial={adminHistorial}
           openClientDetail={openClientDetail}
           setAdminTab={setAdminTab}
           setClientTab={setClientTab}
+          isQuincenalEmailModalOpen={isQuincenalEmailModalOpen}
+          setIsQuincenalEmailModalOpen={setIsQuincenalEmailModalOpen}
+          quincenalEmailPeriod={quincenalEmailPeriod}
+          onOpenQuincenalEmailModal={(period = 'actual') => {
+            setQuincenalEmailPeriod(period);
+            setIsQuincenalEmailModalOpen(true);
+          }}
           editLimitModal={editLimitModal}
           setEditLimitModal={setEditLimitModal}
           editPaymentDaysModal={editPaymentDaysModal}
@@ -2577,6 +2600,10 @@ export default function App() {
                   setPosInitialModule('productos');
                   setCurrentView('admin-pos');
                 }}
+                onOpenQuincenalEmailModal={() => {
+                  setQuincenalEmailPeriod('actual');
+                  setIsQuincenalEmailModalOpen(true);
+                }}
                 forzarActualizacionYLimpiarCache={forzarActualizacionYLimpiarCache}
                 vibrate={vibrate}
               />
@@ -2626,6 +2653,10 @@ export default function App() {
                   onOpenColmadoSettings={() => setIsColmadoSettingsOpen(true)}
                   onOpenSheetsConfig={() => setIsSheetsConfigOpen(true)}
                   onOpenNotificationModal={() => setIsNotificationModalOpen(true)}
+                  onOpenQuincenalEmailModal={(period = 'actual') => {
+                    setQuincenalEmailPeriod(period);
+                    setIsQuincenalEmailModalOpen(true);
+                  }}
                   setActiveReceipt={(mov) => setActiveReceipt(mov)}
                   onEditMovimiento={(mov) => {
                     vibrate(10);
@@ -2869,6 +2900,8 @@ export default function App() {
                   setFormNewClientApodo={setFormNewClientApodo}
                   formNewClientTel={formNewClientTel}
                   setFormNewClientTel={setFormNewClientTel}
+                  formNewClientEmail={formNewClientEmail}
+                  setFormNewClientEmail={setFormNewClientEmail}
                   formNewClientPin={formNewClientPin}
                   setFormNewClientPin={setFormNewClientPin}
                   formNewClientLimite={formNewClientLimite}
@@ -2904,6 +2937,10 @@ export default function App() {
             historial={adminHistorial}
             nombreColmado={datosColmado.nombre}
             onVolver={() => setCurrentView('admin-dashboard')}
+            onOpenQuincenalEmailModal={(period = 'actual') => {
+              setQuincenalEmailPeriod(period);
+              setIsQuincenalEmailModalOpen(true);
+            }}
             vibrate={vibrate}
           />
         )}

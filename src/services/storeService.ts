@@ -36,6 +36,11 @@ import {
 } from './supabaseAuthService';
 import { generarCodigoQrCliente } from '../utils/qrCode';
 import { timeSyncService } from './timeSyncService';
+import {
+  esEmailValido,
+  resolveCachedClientEmail,
+  setCachedClientEmail
+} from '../utils/clientEmailCache';
 
 function safeParse<T>(key: string, fallback: T): T {
   try {
@@ -693,7 +698,27 @@ class StoreService {
   ) {
     // Supabase es la fuente de verdad: se preservan tambien autorizados locales
     // recientemente agregados cuyos clientes existen, para que no se pierdan por latencia del pull.
-    const clientesLimpios = clientes.filter(cli => !esClienteDemoRemoto(cli));
+    const prevEmailPorId = new Map<number, string>();
+    const prevEmailPorTel = new Map<string, string>();
+    for (const prevCli of this.realClientes) {
+      if (prevCli.email) {
+        prevEmailPorId.set(Number(prevCli.id), prevCli.email);
+        const telKey = (prevCli.telefono || '').replace(/[^0-9]/g, '');
+        if (telKey) prevEmailPorTel.set(telKey, prevCli.email);
+      }
+    }
+
+    const clientesLimpios = clientes
+      .filter(cli => !esClienteDemoRemoto(cli))
+      .map(cli => {
+        const telKey = (cli.telefono || '').replace(/[^0-9]/g, '');
+        const emailResuelto =
+          cli.email ||
+          resolveCachedClientEmail({ uuid: cli.uuid, telefono: cli.telefono, id: cli.id }) ||
+          prevEmailPorId.get(Number(cli.id)) ||
+          (telKey ? prevEmailPorTel.get(telKey) : undefined);
+        return emailResuelto ? { ...cli, email: emailResuelto } : cli;
+      });
     const idsValidos = new Set(clientesLimpios.map(cli => Number(cli.id)));
     this.realClientes = clientesLimpios;
 
@@ -3457,10 +3482,16 @@ class StoreService {
     limite: number | string,
     autorizados: { nombre: string; parentesco: string }[],
     diasPago: string,
-    apodo: string = ''
+    apodo: string = '',
+    email: string = ''
   ): Promise<{ success: boolean; message?: string; id?: number; nombre?: string }> {
     if (!nombre.trim() || !telefono.trim()) {
       return { success: false, message: 'Nombre y teléfono son requeridos' };
+    }
+
+    const emailLimpio = email.trim().toLowerCase();
+    if (emailLimpio && !esEmailValido(emailLimpio)) {
+      return { success: false, message: 'El correo electrónico ingresado no tiene un formato válido.' };
     }
 
     const valTel = validarTelefonoRD(telefono);
@@ -3489,6 +3520,7 @@ class StoreService {
       nombre: nombre.trim(),
       apodo: apodo.trim() || undefined,
       telefono: telLimpio,
+      email: emailLimpio || undefined,
       pin: pinStr,
       saldo: 0,
       limite: limiteNum,
@@ -3498,6 +3530,10 @@ class StoreService {
       numeroCuenta: numeroCuentaNuevo,
       cuentas: [{ numeroCuenta: numeroCuentaNuevo, tipo: 'Principal', activa: true }]
     };
+
+    if (emailLimpio) {
+      setCachedClientEmail({ id: nuevoId, telefono: telLimpio }, emailLimpio);
+    }
 
     // Desmarcar de listas de eliminados si coincide
     this.deletedClientIds = this.deletedClientIds.filter(id => id !== nuevoId);
@@ -3576,13 +3612,51 @@ class StoreService {
     return { success: true };
   }
 
-  // EDITAR CLIENTE (Nombre, Apodo, Teléfono, Límite, Días de pago, PIN)
+  // CORREO ELECTRÓNICO DEL CLIENTE (para reportes quincenales automáticos)
+  public async actualizarEmailCliente(
+    idCliente: number,
+    email: string
+  ): Promise<{ success: boolean; message?: string; email?: string }> {
+    const c = this.clientes.find(cli => Number(cli.id) === Number(idCliente));
+    if (!c) return { success: false, message: 'Cliente no encontrado' };
+
+    const limpio = (email || '').trim().toLowerCase();
+    if (limpio && !esEmailValido(limpio)) {
+      return { success: false, message: 'Ingresa un correo electrónico válido (ej. cliente@correo.com).' };
+    }
+
+    c.email = limpio || undefined;
+    setCachedClientEmail({ id: c.id, uuid: c.uuid, telefono: c.telefono }, limpio);
+
+    this.registrarLog(
+      this.getActiveAdminUser().nombre,
+      'Admin',
+      'Actualizar Correo Cliente',
+      `Cliente: ${c.nombre} - Correo: ${limpio || 'Sin correo'}`
+    );
+    this.save();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
+    if (!this.demoMode) {
+      import('./supabaseSyncService')
+        .then(m => m.supabaseSync.syncClienteToSupabase(c))
+        .catch(() => {});
+    }
+
+    return { success: true, email: c.email };
+  }
+
+  // EDITAR CLIENTE (Nombre, Apodo, Teléfono, Correo, Límite, Días de pago, PIN)
   public async editarCliente(
     idCliente: number,
     datos: {
       nombre: string;
       apodo?: string;
       telefono: string;
+      email?: string;
       limite: number | string;
       diasPago?: string;
       pin?: string;
@@ -3603,6 +3677,13 @@ class StoreService {
     }
     const telLimpio = valTel.limpio;
 
+    if (datos.email !== undefined) {
+      const emailCheck = datos.email.trim().toLowerCase();
+      if (emailCheck && !esEmailValido(emailCheck)) {
+        return { success: false, message: 'El correo electrónico no tiene un formato válido.' };
+      }
+    }
+
     // Verificar que otro cliente no tenga ya ese teléfono
     const telExistente = this.clientes.find(
       cli => cli.id !== Number(idCliente) && cli.telefono.replace(/[^0-9]/g, '') === telLimpio
@@ -3619,6 +3700,11 @@ class StoreService {
     c.nombre = nombreLimpio;
     c.apodo = datos.apodo && datos.apodo.trim() ? datos.apodo.trim() : undefined;
     c.telefono = telLimpio;
+    if (datos.email !== undefined) {
+      const emailNorm = datos.email.trim().toLowerCase();
+      c.email = emailNorm || undefined;
+      setCachedClientEmail({ id: c.id, uuid: c.uuid, telefono: telLimpio }, emailNorm);
+    }
     const parsedLimite = parseFloat(String(datos.limite));
     c.limite = !isNaN(parsedLimite) && parsedLimite >= 0 ? parsedLimite : (c.limite ?? 5000);
     c.diasPago = parseDiasPago(datos.diasPago || '15,30').join(',');

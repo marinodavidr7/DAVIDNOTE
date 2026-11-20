@@ -34,6 +34,7 @@ export interface Cliente {
   nombre: string;
   apodo?: string; // Sobrenombre / Apodo (ej. "Ñangon")
   telefono: string;
+  email?: string; // Correo electrónico registrado para envío quincenal de reportes de deuda
   pin: string;
   saldo: number;
   limite: number;

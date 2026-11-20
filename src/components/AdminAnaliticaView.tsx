@@ -18,7 +18,8 @@ import {
   FileText,
   Check,
   Bot,
-  Sparkles
+  Sparkles,
+  Mail
 } from 'lucide-react';
 import { ClienteCalculado, Movimiento } from '../types';
 import { store } from '../services/storeService';
@@ -41,14 +42,22 @@ import { supabaseCache } from '../services/supabaseCacheService';
 import { supabaseSync } from '../services/supabaseSyncService';
 import { ColmIaChatView } from './analitica/ColmIaChatView';
 import { ColmIaDiagnosticoView } from './analitica/ColmIaDiagnosticoView';
+import { AnaliticaProgramacionCorreosView } from './analitica/AnaliticaProgramacionCorreosView';
 import { ErpProducto } from './pos/ProductFormModal';
 import { OrdenCompra } from '../services/purchaseOrderService';
+import {
+  getProgramacionReportesClientes,
+  obtenerProximoCorteQuincenal,
+  prepararClientesParaAutomatizacion
+} from '../services/clientDebtAutomationService';
+import { notificationService } from '../services/notificationService';
 
 interface AdminAnaliticaViewProps {
   clientes: ClienteCalculado[];
   historial: Movimiento[];
   nombreColmado: string;
   onVolver: () => void;
+  onOpenQuincenalEmailModal?: (period?: 'actual' | 'anterior') => void;
   vibrate: (ms?: number) => void;
 }
 
@@ -78,9 +87,10 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
   historial,
   nombreColmado,
   onVolver,
+  onOpenQuincenalEmailModal,
   vibrate
 }) => {
-  const [pestanaPrincipal, setPestanaPrincipal] = useState<'colm-ia' | 'diagnostico' | 'graficos'>('colm-ia');
+  const [pestanaPrincipal, setPestanaPrincipal] = useState<'colm-ia' | 'diagnostico' | 'graficos' | 'automatizacion'>('colm-ia');
   const [productos, setProductos] = useState<ErpProducto[]>(() => colmIaService.leerProductos());
   const [ordenes] = useState<OrdenCompra[]>(() => colmIaService.leerOrdenesCompra());
 
@@ -126,6 +136,26 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
     []
   );
 
+  // Al abrir Análisis del Negocio en día de corte quincenal, dispara recordatorio único en el servicio de notificaciones
+  useEffect(() => {
+    const cfg = getProgramacionReportesClientes();
+    if (!cfg.habilitada || !cfg.notificarPushEnCorte) return;
+    const corte = obtenerProximoCorteQuincenal(cfg);
+    if (!corte.esHoyCorte) return;
+
+    const elegibles = prepararClientesParaAutomatizacion(clientes, historial, cfg).filter(c => c.elegibleEnvio);
+    if (elegibles.length === 0) return;
+
+    const montoTotalDeuda = elegibles.reduce((acc, c) => acc + c.saldo, 0);
+    void notificationService.notifyRecordatorioCorteQuincenalClientes({
+      quincenaKey: corte.quincenaKey,
+      quincenaNombre: corte.quincenaNombre,
+      clientesConCorreoYDeuda: elegibles.length,
+      montoTotalDeuda,
+      motivo: `Hoy es día de corte quincenal (${corte.fechaTexto}).`
+    });
+  }, [clientes, historial]);
+
   const volver = () => {
     vibrate(10);
     onVolver();
@@ -162,6 +192,16 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenQuincenalEmailModal && (
+            <button
+              onClick={() => { vibrate(10); onOpenQuincenalEmailModal('actual'); }}
+              className="w-10 h-10 rounded-xl bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer"
+              title="Enviar Reporte Quincenal por Correo (Gmail)"
+              aria-label="Enviar Reporte Quincenal por Correo"
+            >
+              <Mail className="w-5 h-5 text-white" />
+            </button>
+          )}
           <button
             onClick={() => { vibrate(10); setIsReporteModalOpen(true); }}
             className="px-2.5 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white font-bold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
@@ -205,6 +245,17 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5">
+          {onOpenQuincenalEmailModal && (
+            <button
+              type="button"
+              onClick={() => { vibrate(10); onOpenQuincenalEmailModal('actual'); }}
+              className="px-4 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-black flex items-center gap-2 transition active:scale-95 cursor-pointer"
+              title="Configurar y enviar Reporte Quincenal por Gmail"
+            >
+              <Mail className="w-4 h-4 text-blue-600" />
+              <span>Correo Quincenal</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => { vibrate(10); setIsReporteModalOpen(true); }}
@@ -265,6 +316,19 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
             <BarChart3 className="w-4 h-4 text-emerald-500" />
             <span>📊 Cartera y Gráficos</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => { vibrate(10); setPestanaPrincipal('automatizacion'); }}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              pestanaPrincipal === 'automatizacion'
+                ? 'bg-gradient-to-r from-blue-700 via-indigo-700 to-purple-700 text-white shadow-md'
+                : 'text-slate-700 hover:text-slate-900 hover:bg-white/60'
+            }`}
+          >
+            <Mail className="w-4 h-4 text-sky-500" />
+            <span>📧 Envío Quincenal</span>
+          </button>
         </div>
 
         {/* 1. VISTA COLM IA (CONSEJERO ANALÍTICO-FINANCIERO) */}
@@ -292,6 +356,21 @@ export const AdminAnaliticaView: React.FC<AdminAnaliticaViewProps> = ({
             onConsultarIa={(q) => {
               vibrate(10);
               setPestanaPrincipal('colm-ia');
+            }}
+          />
+        )}
+
+        {/* 4. PROGRAMACIÓN AUTOMÁTICA QUINCENAL A CORREOS DE CLIENTES */}
+        {pestanaPrincipal === 'automatizacion' && (
+          <AnaliticaProgramacionCorreosView
+            clientes={clientes}
+            historial={historial}
+            datosColmado={store.getDatosColmado()}
+            vibrate={vibrate}
+            showToast={(titulo, msj, tipo) => {
+              vibrate(10);
+              setToastMsg({ id: Math.random().toString(), title: titulo, message: msj, type: tipo || 'info' });
+              setTimeout(() => setToastMsg(null), 4000);
             }}
           />
         )}

@@ -22,7 +22,8 @@ import {
   AlertTriangle,
   DollarSign,
   UserPlus,
-  Sparkles
+  Sparkles,
+  Mail
 } from 'lucide-react';
 import { DatosColmado } from '../types';
 import { store } from '../services/storeService';
@@ -39,6 +40,7 @@ interface ColmadoSettingsModalProps {
   vistaTablaMovimientos?: boolean;
   onToggleVistaTabla?: (val: boolean) => void;
   initialTab?: 'formulario' | 'notificaciones' | 'preview';
+  onOpenEmailReports?: () => void;
 }
 
 export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
@@ -47,7 +49,8 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
   onSaved,
   vistaTablaMovimientos = false,
   onToggleVistaTabla,
-  initialTab = 'formulario'
+  initialTab = 'formulario',
+  onOpenEmailReports
 }) => {
   const [formData, setFormData] = useState<DatosColmado>(store.getDatosColmado());
   const [tab, setTab] = useState<'formulario' | 'notificaciones' | 'preview'>(initialTab);
@@ -745,7 +748,7 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
               </div>
 
               {/* Botón de Prueba */}
-              <div className="pt-2">
+              <div className="pt-2 space-y-3">
                 <button
                   type="button"
                   onClick={handleTestAlert}
@@ -759,6 +762,34 @@ export const ColmadoSettingsModal: React.FC<ColmadoSettingsModalProps> = ({
                     </span>
                   )}
                 </button>
+
+                {onOpenEmailReports && (
+                  <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-2xl flex items-center justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                        <Mail className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-slate-800">
+                          Reportes Quincenales por Gmail
+                        </div>
+                        <div className="text-[11px] text-slate-600 mt-0.5 leading-tight">
+                          Configura tu correo destino y envía resúmenes cada quincena (1–15 y 16–fin).
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenEmailReports();
+                      }}
+                      className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition shrink-0 cursor-pointer"
+                    >
+                      Configurar
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

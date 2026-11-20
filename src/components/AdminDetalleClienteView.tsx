@@ -56,7 +56,7 @@ export interface AdminDetalleClienteViewProps {
   setVistaTablaMovimientos: (val: boolean) => void;
   diaHoyNumero: number;
   onVolver: () => void;
-  onRecalcular: (clienteId: number) => void;
+  onRecalcular: (clienteId: number) => void | Promise<void>;
   onOpenDevMovementModal: (clienteId: number) => void;
   onOpenEditCliente: (cliente: ClienteCalculado) => void;
   onOpenDeleteCliente: (cliente: ClienteCalculado) => void;
@@ -114,6 +114,18 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
   const [selectedClientEstadoFiltro, setSelectedClientEstadoFiltro] = useState<'pendientes' | 'todos'>('todos');
   const [activeTab, setActiveTab] = useState<'movimientos' | 'abonos' | 'autorizados' | 'vip'>('movimientos');
   const [mostrarOpcionesSeguridad, setMostrarOpcionesSeguridad] = useState(false);
+  const [recalculandoSaldo, setRecalculandoSaldo] = useState(false);
+
+  const handleRecalcularSaldo = async () => {
+    if (recalculandoSaldo) return;
+    vibrate(15);
+    setRecalculandoSaldo(true);
+    try {
+      await onRecalcular(selectedClientDetail.id);
+    } finally {
+      setRecalculandoSaldo(false);
+    }
+  };
 
   const totalPendientesClientDetail = useMemo(() => {
     if (selectedClientDetail.saldo <= 0) return 0;
@@ -290,6 +302,18 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
           >
             <span>{selectedClientDetail.diasPago}</span>
             <Edit2 className="w-3 h-3" />
+          </button>
+        </div>
+
+        <div className="flex justify-between items-center py-2.5 gap-2">
+          <span className="text-slate-500 font-bold uppercase tracking-wider shrink-0">Correo Reportes</span>
+          <button
+            type="button"
+            onClick={() => onOpenEditCliente(selectedClientDetail)}
+            className="font-semibold text-blue-600 flex items-center gap-1 hover:underline cursor-pointer truncate"
+          >
+            <span className="truncate">{selectedClientDetail.email || 'Registrar correo'}</span>
+            <Edit2 className="w-3 h-3 shrink-0" />
           </button>
         </div>
 
@@ -505,7 +529,7 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {onIrAPosConCliente && (
               <button
                 type="button"
@@ -513,7 +537,7 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
                   vibrate(15);
                   onIrAPosConCliente(selectedClientDetail.id);
                 }}
-                className="w-10 h-10 rounded-xl bg-white/20 hover:bg-white/30 text-white transition flex items-center justify-center active:scale-95 cursor-pointer border-none shadow-xs"
+                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/20 hover:bg-white/30 text-white transition flex items-center justify-center active:scale-95 cursor-pointer border-none shadow-xs"
                 title="Ir al Punto de Venta con este cliente cargado"
               >
                 <ShoppingCart className="w-4 h-4" />
@@ -522,14 +546,15 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
 
             <button
               type="button"
+              disabled={recalculandoSaldo}
               onClick={() => {
-                vibrate(12);
-                onRecalcular(selectedClientDetail.id);
+                void handleRecalcularSaldo();
               }}
-              className="w-10 h-10 rounded-xl bg-white/20 hover:bg-white/30 text-white transition flex items-center justify-center active:scale-95 cursor-pointer border-none shadow-xs"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/20 hover:bg-white/30 text-white transition flex items-center justify-center active:scale-95 cursor-pointer border-none shadow-xs disabled:opacity-50"
               title="Recalcular deuda y sincronizar con la nube"
+              aria-label="Recalcular saldo"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className={`w-4 h-4 ${recalculandoSaldo ? 'animate-spin' : ''}`} />
             </button>
 
             <button
@@ -788,15 +813,15 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
 
           <button
             type="button"
+            disabled={recalculandoSaldo}
             onClick={() => {
-              vibrate(12);
-              onRecalcular(selectedClientDetail.id);
+              void handleRecalcularSaldo();
             }}
-            className="py-2 px-3 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 active:scale-95 cursor-pointer"
-            title="Recalcular deuda y sincronizar con la nube"
+            className="py-2 px-3 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 active:scale-95 cursor-pointer disabled:opacity-50"
+            title="Recalcular deuda FIFO y sincronizar con la nube"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Recalcular</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${recalculandoSaldo ? 'animate-spin' : ''}`} />
+            <span>{recalculandoSaldo ? 'Recalculando...' : 'Recalcular'}</span>
           </button>
 
           <button

@@ -7,7 +7,8 @@ import {
   DollarSign,
   Calendar,
   UserCheck,
-  Trash2
+  Trash2,
+  Mail
 } from 'lucide-react';
 import { AdminFormShell } from './AdminFormShell';
 
@@ -18,6 +19,8 @@ export interface AdminCrearClienteViewProps {
   setFormNewClientApodo: (val: string) => void;
   formNewClientTel: string;
   setFormNewClientTel: (val: string) => void;
+  formNewClientEmail: string;
+  setFormNewClientEmail: (val: string) => void;
   formNewClientPin: string;
   setFormNewClientPin: (val: string) => void;
   formNewClientLimite: string;
@@ -39,6 +42,8 @@ export const AdminCrearClienteView: React.FC<AdminCrearClienteViewProps> = ({
   setFormNewClientApodo,
   formNewClientTel,
   setFormNewClientTel,
+  formNewClientEmail,
+  setFormNewClientEmail,
   formNewClientPin,
   setFormNewClientPin,
   formNewClientLimite,
@@ -93,6 +98,12 @@ export const AdminCrearClienteView: React.FC<AdminCrearClienteViewProps> = ({
                       ? `${formNewClientTel.slice(0, 3)}-${formNewClientTel.slice(3, 6)}-${formNewClientTel.slice(6)}`
                       : formNewClientTel
                     : 'Pendiente'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span className="font-medium text-slate-500">Correo</span>
+                <span className="text-right font-bold text-slate-900 truncate max-w-[160px]">
+                  {formNewClientEmail.trim() || 'Opcional'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-4">
@@ -244,6 +255,20 @@ export const AdminCrearClienteView: React.FC<AdminCrearClienteViewProps> = ({
                 El cliente usará este PIN para consultar su cuenta
               </p>
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5 flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 text-sky-600" />
+              Correo electrónico (Opcional · reportes quincenales)
+            </label>
+            <input
+              type="email"
+              value={formNewClientEmail}
+              onChange={e => setFormNewClientEmail(e.target.value)}
+              placeholder="cliente@correo.com"
+              className="w-full px-4 py-3.5 border-2 border-slate-200 rounded-2xl text-base font-semibold text-slate-800 focus:border-blue-600 focus:outline-hidden"
+            />
           </div>
 
           <div className="border-t border-slate-100 pt-5">

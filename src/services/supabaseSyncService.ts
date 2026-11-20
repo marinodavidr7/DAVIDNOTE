@@ -1426,6 +1426,13 @@ export class SupabaseSyncService {
       if (supabaseCliId) {
         await this.syncCuentasDeCliente(supabaseCliId, cliente);
         await this.syncIdentificadoresDeCliente(supabaseCliId, cliente);
+        if (cliente.email !== undefined) {
+          await supabase
+            .from('clientes')
+            .update({ email: cliente.email || null })
+            .eq('id', supabaseCliId)
+            .then(() => {}, () => {});
+        }
       }
 
       if (supabaseCliId) {
@@ -1715,6 +1722,19 @@ export class SupabaseSyncService {
       }
       const dbClientes = resClientes.data || [];
 
+      // Lectura opcional de columna email (no falla si la migración SQL aún no se ha aplicado)
+      const emailRemotoPorId = new Map<string, string>();
+      try {
+        const resEmails = await supabase.from('clientes').select('id,email');
+        if (!resEmails.error && Array.isArray(resEmails.data)) {
+          for (const row of resEmails.data as any[]) {
+            if (row?.id && row?.email) {
+              emailRemotoPorId.set(String(row.id), String(row.email).trim().toLowerCase());
+            }
+          }
+        }
+      } catch {}
+
       const dbClientesReales = (dbClientes || []).filter(
         (cli: any) => !esRegistroDemo(cli.nombre, cli.telefono)
       );
@@ -1920,6 +1940,7 @@ export class SupabaseSyncService {
           nombre: c.nombre,
           apodo: c.apodo || undefined,
           telefono: c.telefono,
+          email: emailRemotoPorId.get(String(c.id)) || undefined,
           pin: '',
           saldo: Number(c.saldo) || 0,
           limite: Number(c.limite) || 5000,
@@ -2225,11 +2246,17 @@ export class SupabaseSyncService {
       const { data, error } = await supabase.rpc('recalcular_fifo_cliente', {
         p_cliente_id: clienteIdRemoto
       });
-      if (error) {
-        console.warn('[SupabaseSync] No se pudo recalcular FIFO en remoto:', error.message);
-        return { success: false, error: error.message };
+      if (!error) {
+        return { success: true, saldo: typeof data === 'number' ? data : Number(data) };
       }
-      return { success: true, saldo: typeof data === 'number' ? data : Number(data) };
+
+      console.warn('[SupabaseSync] RPC recalcular_fifo_cliente no disponible, usando respaldo directo:', error.message);
+      const fb = await this.auditarSaldosMasivoFallback(clienteIdRemoto);
+      if (fb.ok) {
+        const corr = fb.corregidos[0];
+        return { success: true, saldo: corr ? corr.saldoNuevo : undefined };
+      }
+      return { success: false, error: fb.errores[0] || error.message };
     } catch (e: any) {
       return { success: false, error: e?.message || 'Error al recalcular en Supabase' };
     }

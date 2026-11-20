@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { X, User, Phone, DollarSign, Calendar, Lock, Tag, Save, AlertCircle } from 'lucide-react';
+import { X, User, Phone, DollarSign, Calendar, Lock, Tag, Save, AlertCircle, Mail } from 'lucide-react';
 import { Cliente } from '../types';
 import { validarTelefonoRD } from '../utils/phoneValidation';
+import { esEmailValido } from '../utils/clientEmailCache';
 
 interface EditClientModalProps {
   isOpen: boolean;
@@ -13,6 +14,7 @@ interface EditClientModalProps {
       nombre: string;
       apodo?: string;
       telefono: string;
+      email?: string;
       limite: number;
       diasPago: string;
       pin?: string;
@@ -29,6 +31,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
   const [nombre, setNombre] = useState('');
   const [apodo, setApodo] = useState('');
   const [telefono, setTelefono] = useState('');
+  const [email, setEmail] = useState('');
   const [limite, setLimite] = useState('5000');
   const [diasPago, setDiasPago] = useState('15,30');
   const [pin, setPin] = useState('');
@@ -40,6 +43,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
       setNombre(cliente.nombre || '');
       setApodo(cliente.apodo || '');
       setTelefono(cliente.telefono || '');
+      setEmail(cliente.email || '');
       setLimite(String(cliente.limite ?? 5000));
       setDiasPago(cliente.diasPago || '15,30');
       setPin(cliente.pin || '');
@@ -71,6 +75,12 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
       return;
     }
 
+    const emailLimpio = email.trim().toLowerCase();
+    if (emailLimpio && !esEmailValido(emailLimpio)) {
+      setError('El correo electrónico ingresado no tiene un formato válido.');
+      return;
+    }
+
     const parsedLimite = parseFloat(limite);
     const cleanLimite = isNaN(parsedLimite) || parsedLimite < 0 ? 5000 : parsedLimite;
 
@@ -80,6 +90,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
         nombre: cleanNombre,
         apodo: apodo.trim() || undefined,
         telefono: valTel.limpio,
+        email: emailLimpio,
         limite: cleanLimite,
         diasPago: diasPago || '15,30',
         pin: pin.trim() || undefined
@@ -164,6 +175,24 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
               />
               <p className="text-[11px] text-slate-400 mt-1">
                 Permite identificar y buscar rápidamente al cliente en el colmado.
+              </p>
+            </div>
+
+            {/* Correo electrónico */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5 flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-sky-600" />
+                Correo electrónico (Reportes quincenales)
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                placeholder="cliente@correo.com"
+                className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-200 rounded-2xl text-sm font-semibold text-slate-900 focus:bg-white focus:border-blue-600 focus:outline-hidden transition"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">
+                Opcional · recibe su estado de cuenta automático cada quincena.
               </p>
             </div>
 

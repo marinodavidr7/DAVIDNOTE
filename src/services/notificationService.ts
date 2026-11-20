@@ -749,6 +749,96 @@ class NotificationService {
     this.notifications = this.notifications.filter((n) => !visibleIds.has(n.id));
     this.saveNotifications();
   }
+
+  // --- ALERTAS DE AUTOMATIZACIÓN QUINCENAL DE REPORTES DE DEUDA A CLIENTES ---
+
+  public async notifyProgramacionReportesClientes(info: {
+    activa: boolean;
+    frecuenciaLabel: string;
+    clientesConCorreo: number;
+    googleSheetsConectado: boolean;
+    horaEnvio: string;
+  }) {
+    const estadoTexto = info.activa ? 'activada' : 'pausada';
+    const canalTexto = info.googleSheetsConectado
+      ? 'Google Sheets (Apps Script)'
+      : 'Modo local (pendiente de conectar Google Sheets)';
+
+    return this.sendNotification({
+      tipo: 'sistema',
+      titulo: info.activa
+        ? '📧 Programación Quincenal Activada'
+        : '⏸️ Programación Quincenal Pausada',
+      cuerpo: `Envío automático de reportes de deuda ${estadoTexto} (${info.frecuenciaLabel} · ${info.horaEnvio}). ${info.clientesConCorreo} cliente(s) con correo registrado. Canal: ${canalTexto}.`,
+      targetRol: 'admin',
+      data: info,
+      tag: `prog-clientes-${Date.now()}`,
+      url: '/#admin-analitica'
+    });
+  }
+
+  public async notifyEnvioReportesClientesResultado(info: {
+    quincenaNombre: string;
+    enviados: number;
+    omitidos: number;
+    fallidos: number;
+    montoTotalNotificado: number;
+    canal: 'Google Sheets (Apps Script)' | 'Gmail Directo';
+    detalle?: string;
+  }) {
+    const montoFmt = `RD$ ${info.montoTotalNotificado.toLocaleString('es-DO', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    })}`;
+    const titulo =
+      info.fallidos > 0 && info.enviados === 0
+        ? '⚠️ Error al Enviar Reportes a Clientes'
+        : '✅ Reportes de Deuda Enviados a Clientes';
+
+    return this.sendNotification({
+      tipo: 'sistema',
+      titulo,
+      cuerpo: `${info.quincenaNombre} (${info.canal}): ${info.enviados} enviado(s), ${info.omitidos} omitido(s), ${info.fallidos} con error. Cartera notificada: ${montoFmt}.${info.detalle ? ` ${info.detalle}` : ''}`,
+      targetRol: 'admin',
+      monto: info.montoTotalNotificado,
+      data: info,
+      tag: `envio-clientes-${Date.now()}`,
+      url: '/#admin-analitica'
+    });
+  }
+
+  public async notifyRecordatorioCorteQuincenalClientes(info: {
+    quincenaKey: string;
+    quincenaNombre: string;
+    clientesConCorreoYDeuda: number;
+    montoTotalDeuda: number;
+    motivo: string;
+  }): Promise<boolean> {
+    const storageKey = 'colmado_notif_corte_clientes_v1';
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const lastKey = localStorage.getItem(storageKey);
+        if (lastKey === info.quincenaKey) return false;
+        localStorage.setItem(storageKey, info.quincenaKey);
+      }
+    } catch {}
+
+    const montoFmt = `RD$ ${info.montoTotalDeuda.toLocaleString('es-DO', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    })}`;
+
+    return this.sendNotification({
+      tipo: 'sistema',
+      titulo: '📅 Corte Quincenal: Reportes a Clientes',
+      cuerpo: `${info.motivo} ${info.clientesConCorreoYDeuda} cliente(s) con correo registrado suman ${montoFmt}. Revisa la pestaña Envío Quincenal en Análisis del Negocio.`,
+      targetRol: 'admin',
+      monto: info.montoTotalDeuda,
+      data: info,
+      tag: `corte-clientes-${info.quincenaKey}`,
+      url: '/#admin-analitica'
+    });
+  }
 }
 
 export const notificationService = new NotificationService();

@@ -22,6 +22,7 @@ import { ProductsModal } from './ProductsModal';
 import { ChangePinModal } from './ChangePinModal';
 import { EditClientModal } from './EditClientModal';
 import { DeleteClientModal } from './DeleteClientModal';
+import { ReporteQuincenalEmailModal } from './ReporteQuincenalEmailModal';
 
 export interface AdminModalsContainerProps {
   activeReceipt: Movimiento | null;
@@ -49,9 +50,14 @@ export interface AdminModalsContainerProps {
   currentClient: any;
   setCurrentClient: any;
   adminClientes: any[];
+  adminHistorial: Movimiento[];
   openClientDetail: (cli: any) => void;
   setAdminTab: (tab: any) => void;
   setClientTab: (tab: any) => void;
+  isQuincenalEmailModalOpen: boolean;
+  setIsQuincenalEmailModalOpen: (val: boolean) => void;
+  quincenalEmailPeriod: 'actual' | 'anterior';
+  onOpenQuincenalEmailModal: (period?: 'actual' | 'anterior') => void;
   editLimitModal: {
     isOpen: boolean;
     targetId: number;
@@ -143,9 +149,14 @@ export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
   currentClient,
   setCurrentClient,
   adminClientes,
+  adminHistorial,
   openClientDetail,
   setAdminTab,
   setClientTab,
+  isQuincenalEmailModalOpen,
+  setIsQuincenalEmailModalOpen,
+  quincenalEmailPeriod,
+  onOpenQuincenalEmailModal,
   editLimitModal,
   setEditLimitModal,
   editPaymentDaysModal,
@@ -233,6 +244,7 @@ export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
           setDatosColmado(updated);
           showToast('Datos del Colmado Guardados', updated.nombre, 'success');
         }}
+        onOpenEmailReports={() => onOpenQuincenalEmailModal('actual')}
       />
       <NotificationCenterModal
         isOpen={isNotificationModalOpen}
@@ -404,6 +416,18 @@ export const AdminModalsContainer: React.FC<AdminModalsContainerProps> = ({
         onClose={() => setClientToDelete(null)}
         onConfirm={handleEliminarCliente}
       />
+      {!isClientSession && (
+        <ReporteQuincenalEmailModal
+          isOpen={isQuincenalEmailModalOpen}
+          onClose={() => setIsQuincenalEmailModalOpen(false)}
+          clientes={adminClientes}
+          historial={adminHistorial}
+          datosColmado={datosColmado}
+          initialPeriodType={quincenalEmailPeriod}
+          showToast={showToast}
+          vibrate={vibrate}
+        />
+      )}
     </>
   );
 };

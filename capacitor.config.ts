@@ -11,9 +11,14 @@ const config: CapacitorConfig = {
   appName: 'Colmapp',
   webDir: 'dist',
   server: {
-    // Reemplaza con tu URL de producción fija (ej: https://tu-dominio.com o https://ais-pre-...run.app)
-    // Al configurar esta URL, la APK abrirá siempre la versión en vivo de tu web.
-    // url: 'https://ais-pre-uez2wxxzteumjsyog5wcaj-414565810723.us-west1.run.app',
+    // URL de producción fija (puedes descomentarla si deseas que la APK cargue en vivo desde la web):
+    // url: 'https://colmapp.cloud.run',
+    allowNavigation: [
+      'colmapp.cloud.run',
+      '*.cloud.run',
+      '*.firebaseapp.com',
+      'accounts.google.com'
+    ],
     cleartext: false,
     androidScheme: 'https'
   },

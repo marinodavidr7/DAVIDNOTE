@@ -20,11 +20,13 @@ import {
   MessageSquare,
   Smartphone,
   RefreshCw,
-  Zap
+  Zap,
+  Mail
 } from 'lucide-react';
 import { store } from '../services/storeService';
 import { notificationService } from '../services/notificationService';
 import { isRealtimeConnected } from '../services/supabaseRealtimeService';
+import { evaluarRecordatorioQuincenal } from '../services/gmailReportService';
 import { DatosColmado, Usuario } from '../types';
 
 export type AdminTab = 'inicio' | 'clientes' | 'historial' | 'auditoria';
@@ -47,6 +49,7 @@ export interface AdminSidebarProps {
   onOpenApkGuide: () => void;
   onOpenNotificationModal: () => void;
   onOpenProductsModal: () => void;
+  onOpenQuincenalEmailModal?: () => void;
   forzarActualizacionYLimpiarCache: () => void;
   vibrate: (ms?: number) => void;
 }
@@ -69,17 +72,24 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   onOpenApkGuide,
   onOpenNotificationModal,
   onOpenProductsModal,
+  onOpenQuincenalEmailModal,
   forzarActualizacionYLimpiarCache,
   vibrate
 }) => {
   const [rtActivo, setRtActivo] = useState<boolean>(() => isRealtimeConnected());
+  const [reportePendiente, setReportePendiente] = useState<boolean>(() => evaluarRecordatorioQuincenal().pendiente);
 
   // Realtime es un snapshot sin eventos; se refresca periódicamente para reflejar la suscripción.
   useEffect(() => {
     const id = window.setInterval(() => {
       setRtActivo(isRealtimeConnected());
     }, 3000);
-    return () => window.clearInterval(id);
+    const onReporteUpdate = () => setReportePendiente(evaluarRecordatorioQuincenal().pendiente);
+    window.addEventListener('colmado_reporte_quincenal_updated', onReporteUpdate);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('colmado_reporte_quincenal_updated', onReporteUpdate);
+    };
   }, []);
 
   return (
@@ -472,6 +482,33 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             <BarChart3 className={`w-4 h-4 shrink-0 ${currentView === 'admin-analitica' ? 'text-white' : 'text-emerald-400'}`} />
             {!isSidebarCollapsed && <span className="truncate">Análisis del Negocio</span>}
           </button>
+
+          {onOpenQuincenalEmailModal && (
+            <button
+              onClick={() => {
+                vibrate();
+                onOpenQuincenalEmailModal();
+              }}
+              title="Reportes por Correo (Gmail)"
+              className={`w-full flex items-center rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer relative ${
+                isSidebarCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <Mail className="w-4 h-4 text-sky-400 shrink-0" />
+                {!isSidebarCollapsed && <span className="truncate">Reportes por Correo</span>}
+              </div>
+              {reportePendiente && (
+                !isSidebarCollapsed ? (
+                  <span className="text-[10px] bg-amber-500 text-slate-950 font-black px-1.5 py-0.5 rounded-full">
+                    Corte
+                  </span>
+                ) : (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
+                )
+              )}
+            </button>
+          )}
 
           <button
             onClick={() => {
@@ -926,6 +963,35 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     </span>
                   )}
                 </button>
+
+                {/* 11. Reportes Quincenales por Correo (Gmail) */}
+                {onOpenQuincenalEmailModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      vibrate();
+                      onOpenQuincenalEmailModal();
+                      setDrawerOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-bold text-slate-700 hover:bg-slate-50 transition-all duration-150 touch-manipulation cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                        <Mail className="w-4 h-4" />
+                      </div>
+                      <span className="truncate text-[13.5px]">Reportes por Correo</span>
+                    </div>
+                    {reportePendiente ? (
+                      <span className="inline-flex items-center text-[10px] bg-amber-100 text-amber-800 border border-amber-200 font-black px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                        Corte pendiente
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center text-[10px] bg-blue-50 text-blue-700 border border-blue-200 font-bold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                        Gmail
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
 
               {/* Sección Herramientas Desarrollador */}

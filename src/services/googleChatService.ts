@@ -1,33 +1,72 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User } from 'firebase/auth';
-
-const firebaseConfig = {
-  projectId: "river-pipe-m6tvw",
-  appId: "1:103296721510:web:3c4a5cf9ca344e8485c3a7",
-  apiKey: "AIzaSyDKZakPPo5rVbjz5OUblwqTx-hlzgGa2ug",
-  authDomain: "river-pipe-m6tvw.firebaseapp.com",
-  storageBucket: "river-pipe-m6tvw.firebasestorage.app",
-  messagingSenderId: "103296721510",
-  measurementId: ""
-};
+import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-provider.addScope('https://www.googleapis.com/auth/chat.messages');
-provider.addScope('https://www.googleapis.com/auth/chat.messages.create');
-provider.addScope('https://www.googleapis.com/auth/chat.spaces');
-provider.addScope('https://www.googleapis.com/auth/chat.spaces.readonly');
+const chatProvider = new GoogleAuthProvider();
+chatProvider.addScope('https://www.googleapis.com/auth/chat.messages');
+chatProvider.addScope('https://www.googleapis.com/auth/chat.messages.create');
+chatProvider.addScope('https://www.googleapis.com/auth/chat.spaces');
+chatProvider.addScope('https://www.googleapis.com/auth/chat.spaces.readonly');
+chatProvider.setCustomParameters({ prompt: 'select_account' });
+
+const gmailProvider = new GoogleAuthProvider();
+gmailProvider.addScope('https://www.googleapis.com/auth/gmail.send');
+gmailProvider.setCustomParameters({ prompt: 'select_account' });
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedUser: User | null = null;
+
+function mapFirebaseAuthError(error: any): Error {
+  const code = String(error?.code || '');
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'tu-dominio';
+  if (code === 'auth/popup-blocked') {
+    return new Error('El navegador bloqueó la ventana emergente de Google. Permite los popups para este sitio e intenta de nuevo.');
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return new Error('Cerraste la ventana de inicio de sesión antes de completar la autorización.');
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return new Error(
+      `El dominio "${host}" aún no está autorizado en Firebase Auth (proyecto ${firebaseConfig.projectId}). Agrégalo en Firebase Console → Authentication → Settings → Authorized domains.`
+    );
+  }
+  if (code === 'auth/internal-error') {
+    return new Error(
+      `No se pudo completar Google Sign-In en "${host}" (auth/internal-error). Verifica que "${host}" esté agregado en Authorized domains de Firebase (${firebaseConfig.projectId}) y que no haya bloqueadores de scripts o popups.`
+    );
+  }
+  return error instanceof Error ? error : new Error(error?.message || 'Error al iniciar sesión con Google.');
+}
+
+async function signInWithProvider(targetProvider: GoogleAuthProvider): Promise<{ user: User; accessToken: string } | null> {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, targetProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('No se recibió el token de acceso de Google. Intenta autorizar nuevamente.');
+    }
+    cachedAccessToken = credential.accessToken;
+    cachedUser = result.user;
+    return { user: result.user, accessToken: cachedAccessToken };
+  } catch (error: any) {
+    console.error('Google sign in error:', error);
+    throw mapFirebaseAuthError(error);
+  } finally {
+    isSigningIn = false;
+  }
+}
 
 export const initChatAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
   return onAuthStateChanged(auth, async (user: User | null) => {
+    cachedUser = user;
     if (user) {
       if (cachedAccessToken) {
         if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
@@ -43,30 +82,25 @@ export const initChatAuth = (
 };
 
 export const chatGoogleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Failed to get access token from Firebase Auth');
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
-  } catch (error: any) {
-    console.error('Chat sign in error:', error);
-    throw error;
-  } finally {
-    isSigningIn = false;
-  }
+  return signInWithProvider(chatProvider);
+};
+
+export const gmailGoogleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
+  return signInWithProvider(gmailProvider);
 };
 
 export const getChatAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };
 
+export const getChatCurrentUser = (): User | null => {
+  return cachedUser || auth.currentUser;
+};
+
 export const chatLogout = async () => {
   await auth.signOut();
   cachedAccessToken = null;
+  cachedUser = null;
 };
 
 export interface ChatSpace {

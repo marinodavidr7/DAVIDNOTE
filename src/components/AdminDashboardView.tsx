@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Menu,
   Wifi,
@@ -25,10 +25,12 @@ import {
   Edit2,
   Home,
   Zap,
-  CheckCircle
+  CheckCircle,
+  Mail
 } from 'lucide-react';
 import { store } from '../services/storeService';
 import { timeSyncService } from '../services/timeSyncService';
+import { evaluarRecordatorioQuincenal } from '../services/gmailReportService';
 import {
   ClienteCalculado,
   Movimiento,
@@ -77,6 +79,7 @@ export interface AdminDashboardViewProps {
   onOpenColmadoSettings: () => void;
   onOpenSheetsConfig: () => void;
   onOpenNotificationModal: () => void;
+  onOpenQuincenalEmailModal?: (period?: 'actual' | 'anterior') => void;
   setActiveReceipt: (mov: Movimiento) => void;
   onEditMovimiento?: (mov: Movimiento) => void;
   setCurrentView: (view: any) => void;
@@ -109,6 +112,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onOpenColmadoSettings,
   onOpenSheetsConfig,
   onOpenNotificationModal,
+  onOpenQuincenalEmailModal,
   setActiveReceipt,
   onEditMovimiento,
   setCurrentView,
@@ -123,6 +127,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   // Historial Tab State
   const [adminHistorialFiltro, setAdminHistorialFiltro] = useState<'todos' | 'Fiado' | 'Abono'>('todos');
   const [adminDateRange, setAdminDateRange] = useState<DateRange>({ startDate: '', endDate: '' });
+
+  // Banner recordatorio de reporte quincenal
+  const [dismissQuincenalBanner, setDismissQuincenalBanner] = useState(false);
+  const [recordatorioQuincenal, setRecordatorioQuincenal] = useState(() => evaluarRecordatorioQuincenal());
+
+  useEffect(() => {
+    const refresh = () => setRecordatorioQuincenal(evaluarRecordatorioQuincenal());
+    window.addEventListener('colmado_reporte_quincenal_updated', refresh);
+    return () => window.removeEventListener('colmado_reporte_quincenal_updated', refresh);
+  }, []);
 
   const filteredClientes = useMemo(() => {
     let list = adminClientes;
@@ -292,6 +306,46 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   >
                     Restablecer
                   </button>
+                </div>
+              )}
+
+              {/* Recordatorio de Reporte Quincenal por Correo */}
+              {recordatorioQuincenal.pendiente && !dismissQuincenalBanner && onOpenQuincenalEmailModal && (
+                <div className="bg-blue-50 border border-blue-200 rounded-2xl p-3 sm:p-3.5 flex items-center justify-between gap-3 text-blue-950 text-xs shadow-2xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                      <Mail className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="font-bold block text-xs text-blue-950 truncate">
+                        Cierre quincenal listo para enviar por correo
+                      </span>
+                      <span className="text-[11px] text-blue-800 block truncate">
+                        {recordatorioQuincenal.motivo} ({recordatorioQuincenal.periodo.nombre})
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        vibrate(10);
+                        onOpenQuincenalEmailModal(recordatorioQuincenal.tipoSugerido);
+                      }}
+                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-[11px] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Revisar y Enviar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDismissQuincenalBanner(true)}
+                      className="w-7 h-7 rounded-lg hover:bg-blue-200/60 flex items-center justify-center text-blue-700 transition cursor-pointer"
+                      title="Ocultar por hoy"
+                      aria-label="Ocultar aviso de reporte quincenal"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               )}
 

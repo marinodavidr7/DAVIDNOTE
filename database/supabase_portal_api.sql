@@ -91,6 +91,7 @@ begin
   perform public.pin_registrar(v_tel, true);
 
   select coalesce(jsonb_agg(jsonb_build_object(
+           'id', m.id,
            'codigo', m.codigo,
            'tipo', m.tipo,
            'monto', m.monto,
