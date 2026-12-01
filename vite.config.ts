@@ -184,6 +184,7 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       ...(isNative ? [] : [VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg', 'og-image.png'],
         manifest: {
           id: '/',
@@ -218,11 +219,43 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 11 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,wasm}'],
+          globIgnores: [
+            'assets/aistudio/**',
+            'assets/products/**',
+            'assets/pdf-vendor-*.js',
+            'assets/excel-vendor-*.js',
+            'assets/firebase-vendor-*.js',
+            'assets/html2canvas-*.js',
+          ],
+          runtimeCaching: [
+            {
+              urlPattern: /\/assets\/products\/.*\.(?:png|jpg|jpeg|webp|svg)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'colmapp-product-images',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 30 * 24 * 60 * 60,
+                },
+              },
+            },
+            {
+              urlPattern: /\/assets\/.*\.js$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'colmapp-lazy-chunks',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 30 * 24 * 60 * 60,
+                },
+              },
+            },
+          ],
           importScripts: ['/sw-push-handler.js'],
         },
         devOptions: {
@@ -234,7 +267,55 @@ export default defineConfig(({ mode }) => {
       alias: {
         '@': path.resolve(import.meta.dirname || '.', '.'),
       },
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'react-is'],
+    },
+    build: {
+      rolldownOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (
+              id.includes('/node_modules/react/') ||
+              id.includes('/node_modules/react-dom/') ||
+              id.includes('/node_modules/react-is/') ||
+              id.includes('/node_modules/scheduler/')
+            ) {
+              return 'react-vendor';
+            }
+            if (id.includes('/node_modules/@supabase/')) {
+              return 'supabase-vendor';
+            }
+            if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-')) {
+              return 'charts-vendor';
+            }
+            if (id.includes('/node_modules/jspdf')) {
+              return 'pdf-vendor';
+            }
+            if (id.includes('/node_modules/xlsx/')) {
+              return 'excel-vendor';
+            }
+            if (id.includes('/node_modules/firebase/') || id.includes('/node_modules/@firebase/')) {
+              return 'firebase-vendor';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-is',
+        'lucide-react',
+        'boopface',
+        '@supabase/supabase-js',
+        '@capacitor/core',
+        '@capacitor/app',
+      ],
     },
     server: {
       allowedHosts: true,

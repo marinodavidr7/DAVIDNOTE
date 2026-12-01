@@ -2,7 +2,6 @@ import React, { useState, useMemo } from 'react';
 import { ArrowDownLeft, Calendar, FileText, Search, Download, CheckCircle2, Receipt, ShieldCheck } from 'lucide-react';
 import { Movimiento } from '../types';
 import { formatoMoneda, obtenerFechaLocalIso } from '../utils/paymentCycle';
-import { generarReporteAbonosClientePDF } from '../utils/pdfGenerator';
 
 interface ClientAbonosTableProps {
   movimientos: Movimiento[];
@@ -46,7 +45,8 @@ export const ClientAbonosTable: React.FC<ClientAbonosTableProps> = ({
 
   const ultimoAbono = todosAbonos[0] || null;
 
-  const handleDescargarPDF = () => {
+  const handleDescargarPDF = async () => {
+    const { generarReporteAbonosClientePDF } = await import('../utils/pdfGenerator');
     generarReporteAbonosClientePDF(todosAbonos, {
       nombreCliente: clienteNombre,
       telefonoCliente: clienteTelefono

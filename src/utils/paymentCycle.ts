@@ -22,21 +22,35 @@ export function parsearFechaSegura(valor?: string | Date | null): Date | null {
   return isNaN(d.getTime()) ? null : d;
 }
 
+let cachedDeviceTimeZone: string | null = null;
+let dtfComponentesCache: Intl.DateTimeFormat | null = null;
+let dtfMonedaCache: Intl.NumberFormat | null = null;
+let dtfFechaCortaCache: Intl.DateTimeFormat | null = null;
+let dtfFechaTextoCache: Intl.DateTimeFormat | null = null;
+let dtfFechaLargaCache: Intl.DateTimeFormat | null = null;
+let dtfHoraCache: Intl.DateTimeFormat | null = null;
+
+const MAX_FECHA_HORA_CACHE = 3000;
+const fechaHoraCache = new Map<string, { fechaTexto: string; fechaLarga: string; hora: string }>();
+
 /**
  * Obtiene la zona horaria del dispositivo actual de forma segura.
  * Respeta la zona horaria real del usuario (móvil, PC o tablet)
  * y utiliza 'America/Santo_Domingo' como fallback si no estuviera disponible.
  */
 export function obtenerZonaHorariaDispositivo(): string {
+  if (cachedDeviceTimeZone) return cachedDeviceTimeZone;
   try {
     if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (tz && typeof tz === 'string' && tz.trim().length > 0) {
+        cachedDeviceTimeZone = tz;
         return tz;
       }
     }
   } catch {}
-  return 'America/Santo_Domingo';
+  cachedDeviceTimeZone = 'America/Santo_Domingo';
+  return cachedDeviceTimeZone;
 }
 
 /**
@@ -45,14 +59,15 @@ export function obtenerZonaHorariaDispositivo(): string {
  */
 export function obtenerComponentesFechaRD(fecha: Date = new Date()): { anio: number; mes: number; dia: number } {
   try {
-    const tz = obtenerZonaHorariaDispositivo();
-    const dtf = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric'
-    });
-    const parts = dtf.formatToParts(fecha);
+    if (!dtfComponentesCache) {
+      dtfComponentesCache = new Intl.DateTimeFormat('en-US', {
+        timeZone: obtenerZonaHorariaDispositivo(),
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric'
+      });
+    }
+    const parts = dtfComponentesCache.formatToParts(fecha);
     let anio = fecha.getFullYear();
     let mes = fecha.getMonth();
     let dia = fecha.getDate();
@@ -147,34 +162,73 @@ export function calcularEstadoPago(saldo: number, ultimoAbono: Date | null, dias
 }
 
 export function formatoMoneda(monto: number): string {
-  return 'RD$ ' + Number(monto || 0).toLocaleString('es-DO', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  });
+  if (!dtfMonedaCache) {
+    dtfMonedaCache = new Intl.NumberFormat('es-DO', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+  }
+  return 'RD$ ' + dtfMonedaCache.format(Number(monto || 0));
 }
 
 export function formatearFechaCorta(isoString?: string | null): string {
   if (!isoString) return '—';
   const f = parsearFechaSegura(isoString);
   if (!f) return '—';
-  const tz = obtenerZonaHorariaDispositivo();
-  return f.toLocaleDateString('es-DO', {
-    day: 'numeric',
-    month: 'short',
-    timeZone: tz
-  });
+  if (!dtfFechaCortaCache) {
+    dtfFechaCortaCache = new Intl.DateTimeFormat('es-DO', {
+      day: 'numeric',
+      month: 'short',
+      timeZone: obtenerZonaHorariaDispositivo()
+    });
+  }
+  return dtfFechaCortaCache.format(f);
 }
 
 export function formatearFechaHora(isoString?: string | null): { fechaTexto: string; fechaLarga: string; hora: string } {
   if (!isoString) return { fechaTexto: '—', fechaLarga: '—', hora: '—' };
+  const cached = fechaHoraCache.get(isoString);
+  if (cached) return cached;
+
   const fecha = parsearFechaSegura(isoString);
   if (!fecha) return { fechaTexto: '—', fechaLarga: '—', hora: '—' };
   const tz = obtenerZonaHorariaDispositivo();
-  return {
-    fechaTexto: fecha.toLocaleDateString('es-DO', { day: '2-digit', month: 'short', year: 'numeric', timeZone: tz }),
-    fechaLarga: fecha.toLocaleDateString('es-DO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: tz }),
-    hora: fecha.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: tz })
+  if (!dtfFechaTextoCache) {
+    dtfFechaTextoCache = new Intl.DateTimeFormat('es-DO', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: tz
+    });
+  }
+  if (!dtfFechaLargaCache) {
+    dtfFechaLargaCache = new Intl.DateTimeFormat('es-DO', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: tz
+    });
+  }
+  if (!dtfHoraCache) {
+    dtfHoraCache = new Intl.DateTimeFormat('es-DO', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: tz
+    });
+  }
+  const result = {
+    fechaTexto: dtfFechaTextoCache.format(fecha),
+    fechaLarga: dtfFechaLargaCache.format(fecha),
+    hora: dtfHoraCache.format(fecha)
   };
+  if (fechaHoraCache.size >= MAX_FECHA_HORA_CACHE) {
+    const firstKey = fechaHoraCache.keys().next().value;
+    if (firstKey !== undefined) fechaHoraCache.delete(firstKey);
+  }
+  fechaHoraCache.set(isoString, result);
+  return result;
 }
 
 export function esDiaDePagoHoy(diasPago?: string, hoy: Date = new Date()): boolean {

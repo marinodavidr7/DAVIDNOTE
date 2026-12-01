@@ -25,6 +25,7 @@ export interface SimulacionAbono {
   resultados: Record<number, SimulacionAbonoItem>;
   countCompletos: number;
   parcialItem: { idMov: number; aplicado: number; quedaPendiente: number } | null;
+  totalPendienteRestante?: number;
   montoNum: number;
 }
 
@@ -167,8 +168,13 @@ export const AdminAbonoView: React.FC<AdminAbonoViewProps> = ({
                     )}
                     {simulacion.parcialItem && (
                       <p>
-                        Fiado #{simulacion.parcialItem.idMov}: abona {formatoMoneda(simulacion.parcialItem.aplicado)} y
-                        queda pendiente {formatoMoneda(simulacion.parcialItem.quedaPendiente)}.
+                        Fiado #{simulacion.parcialItem.idMov}: cubre {formatoMoneda(simulacion.parcialItem.aplicado)} y{' '}
+                        {formatoMoneda(simulacion.parcialItem.quedaPendiente)} pasa al pendiente consolidado.
+                      </p>
+                    )}
+                    {(simulacion.totalPendienteRestante ?? restante) > 0 && (
+                      <p className="font-bold text-amber-900">
+                        Total restante ({formatoMoneda(simulacion.totalPendienteRestante ?? restante)}) se registrará en un solo movimiento “Pendiente de la quincena anterior” después del abono.
                       </p>
                     )}
                   </div>
@@ -397,13 +403,13 @@ export const AdminAbonoView: React.FC<AdminAbonoViewProps> = ({
                                     </span>
                                   </div>
                                   <div className="text-[10px] font-medium text-amber-700">
-                                    * Quedarán {formatoMoneda(sim.quedaPendiente)} pendientes que saldrán en la otra cuenta
+                                    * Los {formatoMoneda(sim.quedaPendiente)} se sumarán a “Pendiente de la quincena anterior”
                                   </div>
                                 </div>
                               )}
                               {sim.estado === 'SIN_CUBRIR' && (
-                                <span className="text-[10px] font-semibold text-slate-400">
-                                  Sin cubrir con este abono (resta {formatoMoneda(sim.deudaPendiente)})
+                                <span className="text-[10px] font-semibold text-amber-700">
+                                  Se consolidará en “Pendiente de la quincena anterior” ({formatoMoneda(sim.deudaPendiente)})
                                 </span>
                               )}
                             </div>

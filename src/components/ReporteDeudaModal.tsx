@@ -26,7 +26,6 @@ import {
   obtenerMesesDisponibles,
   OpcionesReporteDeuda
 } from '../utils/reporteDeuda';
-import { generarReporteDeudaMensualPDF } from '../utils/pdfGenerator';
 import { WhatsAppIcon } from './WhatsAppButton';
 
 export interface ReporteDeudaModalProps {
@@ -87,10 +86,11 @@ export const ReporteDeudaModal: React.FC<ReporteDeudaModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleDescargarPDF = () => {
+  const handleDescargarPDF = async () => {
     vibrate(15);
     setGenerandoPdf(true);
     try {
+      const { generarReporteDeudaMensualPDF } = await import('../utils/pdfGenerator');
       generarReporteDeudaMensualPDF(resumen, datosColmado);
       showToast('PDF Generado', `Reporte de ${resumen.mesNombre} descargado con éxito`, 'success');
     } catch {

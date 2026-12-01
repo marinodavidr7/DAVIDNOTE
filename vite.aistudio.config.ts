@@ -11,6 +11,7 @@ export default defineConfig({
     alias: {
       '@': path.resolve(import.meta.dirname || '.', '.'),
     },
+    dedupe: ['react', 'react-dom', 'react-is'],
   },
   build: {
     outDir: 'dist-aistudio',

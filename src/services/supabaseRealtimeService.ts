@@ -1,5 +1,6 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
+import { notificationService } from './notificationService';
 
 const TABLES = [
   'clientes',
@@ -119,17 +120,6 @@ function initBroadcastChannel() {
         if (typeof localStorage === 'undefined') return;
         const savedClientId = localStorage.getItem('colmado_current_client_id');
         if (savedClientId && String(savedClientId) === String(payload.clienteId)) {
-          // Registrar inmediatamente el idMov para que la sincronización posterior de la tabla no la duplique
-          if (payload.idMov) {
-            try {
-              const storageKey = `colmado_notified_movs_${payload.clienteId}`;
-              const raw = localStorage.getItem(storageKey);
-              const set = raw ? new Set(JSON.parse(raw)) : new Set();
-              set.add(payload.idMov);
-              localStorage.setItem(storageKey, JSON.stringify(Array.from(set)));
-            } catch {}
-          }
-
           // Nunca datos sensibles en el payload: texto genérico; el detalle se ve al abrir la app.
           const titulo = payload.tipo === 'abono'
             ? '💵 Abono Registrado'
@@ -137,20 +127,29 @@ function initBroadcastChannel() {
               ? '⚠️ Límite de Crédito'
               : '🛍️ Nuevo Consumo';
           const cuerpo = 'Se registró un movimiento en tu cuenta. Abre la app para ver el detalle.';
-          import('./notificationService')
-            .then(({ notificationService }) => {
-              notificationService.sendNotification({
-                tipo: payload.tipo || 'consumo',
-                titulo,
-                cuerpo,
-                targetRol: 'cliente',
-                clienteId: payload.clienteId,
-                tag: payload.idMov ? `${payload.tipo || 'mov'}-${payload.clienteId}-${payload.idMov}` : undefined
-              });
-            })
-            .catch(() => {
-              // Si el módulo de notificaciones no carga, no es un error crítico.
-            });
+          // Registrar inmediatamente idMov y uuid para que la sincronización posterior de la tabla no lo duplique
+          notificationService.markMovimientoNotificado({
+            scope: 'cliente',
+            clienteId: Number(payload.clienteId),
+            idMov: payload.idMov,
+            uuid: payload.uuid
+          });
+          void notificationService.sendNotification({
+            tipo: payload.tipo || 'consumo',
+            titulo,
+            cuerpo,
+            targetRol: 'cliente',
+            clienteId: Number(payload.clienteId),
+            tag: payload.uuid
+              ? `${payload.tipo || 'mov'}-${payload.clienteId}-${payload.uuid}`
+              : payload.idMov
+                ? `${payload.tipo || 'mov'}-${payload.clienteId}-${payload.idMov}`
+                : undefined,
+            data: {
+              idMov: payload.idMov,
+              uuid: payload.uuid
+            }
+          });
         }
       }
     );
@@ -257,6 +256,7 @@ export function broadcastNotificacionCliente(payload: {
   clienteId: number;
   tipo: 'consumo' | 'abono' | 'limite-credito';
   idMov?: number;
+  uuid?: string;
 }) {
   if (!isSupabaseConfigured) return;
   try {
@@ -272,6 +272,7 @@ export function broadcastNotificacionCliente(payload: {
           clienteId: payload.clienteId,
           tipo: payload.tipo,
           idMov: payload.idMov,
+          uuid: payload.uuid,
           emitidoEn: Date.now()
         }
       })

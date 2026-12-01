@@ -6,7 +6,7 @@ import {
   setCachedClientEmail,
   resolveCachedClientEmail
 } from '../utils/clientEmailCache';
-import { obtenerQuincenaParaReporte } from './gmailReportService';
+import { obtenerQuincenaParaReporte } from '../utils/quincenalReportMeta';
 import { notificationService } from './notificationService';
 import { store } from './storeService';
 

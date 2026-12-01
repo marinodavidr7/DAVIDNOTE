@@ -11,6 +11,8 @@ interface AdminFormShellProps {
   headerAction?: ReactNode;
   children: ReactNode;
   aside: ReactNode;
+  belowGrid?: ReactNode;
+  wide?: boolean;
 }
 
 const TONES: Record<FormTone, { header: string; subtitle: string; badge: string }> = {
@@ -43,7 +45,9 @@ export const AdminFormShell: React.FC<AdminFormShellProps> = ({
   onVolver,
   headerAction,
   children,
-  aside
+  aside,
+  belowGrid,
+  wide = false
 }) => {
   const colors = TONES[tone];
 
@@ -72,20 +76,20 @@ export const AdminFormShell: React.FC<AdminFormShellProps> = ({
       </header>
 
       {/* Header desktop */}
-      <header className="sticky top-0 z-20 hidden items-center justify-between gap-6 border-b border-slate-200 bg-white/90 px-8 py-5 backdrop-blur lg:flex">
+      <header className="sticky top-0 z-20 hidden items-center justify-between gap-6 border-b border-slate-200 bg-white/95 px-6 py-4 backdrop-blur lg:flex lg:px-8">
         <div className="flex min-w-0 items-center gap-4">
           <button
             type="button"
             onClick={onVolver}
-            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-2xl bg-slate-100 text-slate-700 transition hover:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2 active:scale-95"
+            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-2xl bg-slate-100 text-slate-700 transition hover:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2 active:scale-95"
             title="Volver al panel"
             aria-label="Volver al panel"
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div className="min-w-0">
-            <h1 className="truncate text-2xl font-black tracking-tight text-slate-900">{title}</h1>
-            <p className="truncate text-sm font-medium text-slate-500">{subtitle}</p>
+            <h1 className="truncate text-xl font-black tracking-tight text-slate-900 xl:text-2xl">{title}</h1>
+            <p className="truncate text-xs font-medium text-slate-500 xl:text-sm">{subtitle}</p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-3">
@@ -96,11 +100,22 @@ export const AdminFormShell: React.FC<AdminFormShellProps> = ({
         </div>
       </header>
 
-      <div className="mx-auto w-full max-w-6xl px-4 pb-28 pt-[calc(5rem+env(safe-area-inset-top))] sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start xl:gap-8">
+      <div
+        className={`mx-auto w-full px-4 pb-28 pt-[calc(5rem+env(safe-area-inset-top))] sm:px-6 lg:px-8 lg:pb-8 lg:pt-6 ${
+          wide ? 'max-w-[1680px]' : 'max-w-6xl'
+        }`}
+      >
+        <div
+          className={`grid grid-cols-1 gap-5 xl:items-start xl:gap-6 ${
+            wide
+              ? 'xl:grid-cols-[minmax(0,1fr)_370px] 2xl:grid-cols-[minmax(0,1fr)_400px]'
+              : 'xl:grid-cols-[minmax(0,1fr)_360px] xl:gap-8'
+          }`}
+        >
           <div className="min-w-0">{children}</div>
-          <aside className="hidden space-y-4 xl:sticky xl:top-24 xl:block">{aside}</aside>
+          <aside className="hidden space-y-4 xl:sticky xl:top-20 xl:block">{aside}</aside>
         </div>
+        {belowGrid && <div className="mt-5">{belowGrid}</div>}
       </div>
     </div>
   );

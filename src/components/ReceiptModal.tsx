@@ -2,7 +2,6 @@ import React from 'react';
 import { X, ShoppingBag, ArrowDownLeft, Calendar, Clock, User, UserCheck, MessageSquare, Hash, Download, FileText, Wrench, Receipt } from 'lucide-react';
 import { Movimiento, extraerReciboDeMovimiento } from '../types';
 import { formatoMoneda } from '../utils/paymentCycle';
-import { generarReciboPDF } from '../utils/pdfGenerator';
 import { WhatsAppIcon } from './WhatsAppButton';
 import { store } from '../services/storeService';
 import { normalizarTelefonoWhatsApp } from '../utils/whatsapp';
@@ -39,7 +38,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ movimiento, onClose,
   const direccionComercio = datosColmado.direccion?.trim() || 'República Dominicana';
   const telefonoComercio = datosColmado.telefono?.trim() || datosColmado.whatsapp?.trim() || '';
 
-  const handleDescargarPDF = () => {
+  const handleDescargarPDF = async () => {
+    const { generarReciboPDF } = await import('../utils/pdfGenerator');
     generarReciboPDF(movimiento);
   };
 
@@ -125,7 +125,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ movimiento, onClose,
               </div>
               <span className="text-[12px] font-black uppercase tracking-wider text-white/85 truncate">
                 {esFiado
-                  ? reciboPos.esVentaPos
+                  ? /^(?:pendiente de la quincena anterior|saldo pendiente tras abono)/i.test((movimiento.observaciones || '').trim())
+                    ? 'PENDIENTE DE LA QUINCENA ANTERIOR'
+                    : reciboPos.esVentaPos
                     ? `RECIBO DE COMPRA ${reciboPos.ticketNumero ? `· #${reciboPos.ticketNumero}` : ''}`
                     : 'COMPROBANTE DE COMPRA A CRÉDITO'
                   : 'RECIBO DE ABONO'}

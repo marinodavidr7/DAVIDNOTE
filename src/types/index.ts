@@ -69,6 +69,7 @@ export function generarNumeroCuentaCliente(clienteIdOrIndex: number, isDemo = fa
 
 export interface Autorizado {
   id: number;
+  uuid?: string;
   idCliente: number;
   nombre: string;
   parentesco: string;
@@ -310,6 +311,10 @@ export function esFiadoReal(mov: Movimiento): boolean {
  */
 export function getMovementTitle(mov: Movimiento): string {
   if (mov.tipo === 'Fiado') {
+    const obs = (mov.observaciones || '').trim();
+    if (/^pendiente de la quincena anterior/i.test(obs)) {
+      return 'Pendiente de la quincena anterior';
+    }
     if (esCompraContado(mov)) {
       return 'Compra al contado';
     }

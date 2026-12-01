@@ -22,10 +22,6 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
   onClose,
   onSuccess
 }) => {
-  if (!isOpen || store.tienePortalActivo() || !store.canAdminManageRecords()) {
-    return null;
-  }
-
   const clientes = store.getClientesRaw();
   const [selectedClientId, setSelectedClientId] = useState<number>(() => {
     if (movimientoToEdit) return movimientoToEdit.idCliente;
@@ -49,6 +45,7 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
 
   // Inicializar campos según modo
   useEffect(() => {
+    if (!isOpen) return;
     if (mode === 'editar' && movimientoToEdit) {
       setSelectedClientId(movimientoToEdit.idCliente);
       setTipo(movimientoToEdit.tipo);
@@ -105,7 +102,9 @@ export const DeveloperMovementModal: React.FC<DeveloperMovementModalProps> = ({
     setErrorMsg(null);
   }, [isOpen, mode, movimientoToEdit, initialClienteId]);
 
-  if (!isOpen) return null;
+  if (!isOpen || store.tienePortalActivo() || !store.canAdminManageRecords()) {
+    return null;
+  }
 
   const clientSelected = clientes.find(c => c.id === Number(selectedClientId));
   const autorizados = clientSelected ? store.getAutorizadosDeCliente(clientSelected.id) : [];

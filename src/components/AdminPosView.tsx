@@ -2747,6 +2747,7 @@ export const AdminPosView: React.FC<AdminPosViewProps> = ({
               nuevoSaldo: (clientToCharge.saldo || 0) + grandTotal,
               limite: clientToCharge.limite || 0,
               idMov: res.idMov,
+              uuid: res.uuid,
             })
             .catch(() => {});
         } else {

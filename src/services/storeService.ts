@@ -12,7 +12,8 @@ import {
   DatosColmado,
   generarNumeroCuentaCliente,
   esFiadoReal,
-  esCompraContado
+  esCompraContado,
+  extraerReciboDeMovimiento
 } from '../types';
 import {
   calcularEstadoPago,
@@ -468,6 +469,15 @@ class StoreService {
   private realAuditoria: AuditoriaLog[] = [];
   private realUsuarios: Usuario[] = [];
   private realDatosColmado: DatosColmado = getInitialDatosColmado();
+  private recentlyCreatedMovUuids = new Map<string, number>();
+  private recentlyDeletedMovUuids = new Map<string, number>();
+  private recentlyUpdatedMovs = new Map<
+    string,
+    { monto: number; observaciones: string; pagado: boolean; montoPagado: number; saldoPendiente: number; at: number }
+  >();
+  private hasSavedDemoOnce: boolean = false;
+  private lastPosVentasRawSynced: string | null = null;
+  private lastPosMovCount: number = -1;
 
   private demoClientes: Cliente[] = [];
   private demoAutorizados: Autorizado[] = [];
@@ -635,9 +645,14 @@ class StoreService {
           this.loadDataFromSupabase().catch(() => {});
         }, 500);
       }
-      // Auto background sync con Supabase cada 60 segundos
+      // Auto background sync con Supabase cada 60 segundos (solo visible y fuera de demo/portal)
       setInterval(() => {
-        if (navigator.onLine && !this.demoMode) {
+        if (
+          navigator.onLine &&
+          !this.demoMode &&
+          !this.tienePortalActivo() &&
+          (typeof document === 'undefined' || !document.hidden)
+        ) {
           this.loadDataFromSupabase().catch(() => {});
         }
       }, 60000);
@@ -741,21 +756,84 @@ class StoreService {
         !(normalizarComparacion(localAut.parentesco) === 'titular' && clientesConTitularRemoto.has(Number(localAut.idCliente)))
     );
 
-    // Solo preservar movimientos creados offline (sin UUID remoto) que aún no han sido sincronizados con Supabase.
-    // Si un movimiento ya tenía UUID y ya no viene en Supabase, significa que fue eliminado y no debe resucitar.
+    // Preservar movimientos creados offline (sin UUID) o cuyo UUID sigue pendiente/en tránsito hacia Supabase.
+    // Si un movimiento ya tenía UUID confirmado en remoto y fue eliminado luego, no debe resucitar.
+    const remoteMovUuids = new Set(movimientos.map(m => m.uuid).filter((u): u is string => Boolean(u)));
+    for (const remoteUuid of remoteMovUuids) {
+      this.recentlyCreatedMovUuids.delete(remoteUuid);
+    }
+    const offlineQueuedUuids = new Set<string>();
+    try {
+      const rawQueue = typeof localStorage !== 'undefined' ? localStorage.getItem('colmado_supabase_offline_movs') : null;
+      if (rawQueue) {
+        const parsedQueue = JSON.parse(rawQueue);
+        if (Array.isArray(parsedQueue)) {
+          for (const item of parsedQueue) {
+            if (item?.mov?.uuid) offlineQueuedUuids.add(String(item.mov.uuid));
+          }
+        }
+      }
+    } catch {}
+    const nowMs = Date.now();
     const remoteMovKeys = new Set(movimientos.map(m => `${m.idCliente}|${m.monto}|${m.fechaHora}`));
     const localesPendientesMov = this.realMovimientos.filter(lm => {
-      if (lm.uuid) return false;
+      if (!idsValidos.has(Number(lm.idCliente))) return false;
+      if (lm.uuid && remoteMovUuids.has(lm.uuid)) return false;
       if (remoteMovKeys.has(`${lm.idCliente}|${lm.monto}|${lm.fechaHora}`)) return false;
-      return idsValidos.has(Number(lm.idCliente));
+      if (!lm.uuid) return true;
+      if (offlineQueuedUuids.has(lm.uuid)) return true;
+      const createdAt = this.recentlyCreatedMovUuids.get(lm.uuid);
+      return typeof createdAt === 'number' && nowMs - createdAt < 30000;
     });
 
-    this.realMovimientos = [...movimientos.filter(mov => idsValidos.has(Number(mov.idCliente))), ...localesPendientesMov];
+    const offlineDeleteUuids = new Set<string>();
+    try {
+      const rawDelQueue = typeof localStorage !== 'undefined' ? localStorage.getItem('colmado_supabase_offline_mov_deletes') : null;
+      if (rawDelQueue) {
+        const parsedDel = JSON.parse(rawDelQueue);
+        if (Array.isArray(parsedDel)) {
+          for (const item of parsedDel) {
+            if (item?.uuid) offlineDeleteUuids.add(String(item.uuid));
+          }
+        }
+      }
+    } catch {}
 
-    // Recalcular saldo de cada cliente para garantizar que concuerde al 100% con los movimientos reales
-    for (const cli of this.realClientes) {
-      this.recalcularSaldoCliente(cli.id);
-    }
+    const remoteMovsNormalizados = movimientos
+      .filter(mov => {
+        if (!idsValidos.has(Number(mov.idCliente))) return false;
+        if (mov.uuid) {
+          if (offlineDeleteUuids.has(mov.uuid)) return false;
+          const deletedAt = this.recentlyDeletedMovUuids.get(mov.uuid);
+          if (typeof deletedAt === 'number') {
+            if (nowMs - deletedAt < 30000) return false;
+            this.recentlyDeletedMovUuids.delete(mov.uuid);
+          }
+        }
+        return true;
+      })
+      .map(mov => {
+        if (!mov.uuid) return mov;
+        const pendingPatch = this.recentlyUpdatedMovs.get(mov.uuid);
+        if (!pendingPatch) return mov;
+        if (Math.abs(mov.monto - pendingPatch.monto) < 0.01 || nowMs - pendingPatch.at > 20000) {
+          this.recentlyUpdatedMovs.delete(mov.uuid);
+          return mov;
+        }
+        return {
+          ...mov,
+          monto: pendingPatch.monto,
+          observaciones: pendingPatch.observaciones,
+          pagado: pendingPatch.pagado,
+          montoPagado: pendingPatch.montoPagado,
+          saldoPendiente: pendingPatch.saldoPendiente
+        };
+      });
+
+    this.realMovimientos = [...remoteMovsNormalizados, ...localesPendientesMov];
+
+    // Recalcular saldo de cada cliente en un solo barrido O(C + M)
+    this.recalcularSaldosYUltimosAbonosBatch(this.realClientes);
 
     // Filtrar deletedClientIds preservando exclusión si el cliente aún no se borró en Supabase
     const remoteIds = new Set(clientesLimpios.map(cli => Number(cli.id)));
@@ -768,7 +846,7 @@ class StoreService {
     }
 
     if (!this.demoMode) {
-      this.realClientes.forEach(cli => this.getAutorizadosDeCliente(cli.id));
+      this.asegurarTitularesBatch(this.realClientes);
     }
 
     this.save();
@@ -1013,10 +1091,8 @@ class StoreService {
           this.realMovimientos = getInitialMovimientos();
         }
 
-        // Recalcular saldo exacto para todos los clientes en base a sus movimientos
-        for (const cli of this.realClientes) {
-          this.recalcularSaldoCliente(cli.id);
-        }
+        // Recalcular saldo exacto para todos los clientes en un solo barrido O(C + M)
+        this.recalcularSaldosYUltimosAbonosBatch(this.realClientes);
 
         // Corregir fechas futuras anómalas causadas por el antiguo desfase artificial de +16h
         const ahoraReal = Date.now();
@@ -1198,12 +1274,15 @@ class StoreService {
       localStorage.setItem(STORAGE_KEY_PREFIX + 'deleted_client_phones', JSON.stringify(this.deletedClientPhones));
       localStorage.setItem(STORAGE_KEY_PREFIX + 'deleted_client_accounts', JSON.stringify(this.deletedClientAccounts));
 
-      localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'clientes', JSON.stringify(this.demoClientes));
-      localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'autorizados', JSON.stringify(this.demoAutorizados));
-      localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'movimientos', JSON.stringify(this.demoMovimientos));
-      localStorage.removeItem(DEMO_STORAGE_KEY_PREFIX + 'auditoria');
-      localStorage.removeItem(DEMO_STORAGE_KEY_PREFIX + 'usuarios');
-      localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'datos_colmado', JSON.stringify(this.demoDatosColmado));
+      if (this.demoMode || !this.hasSavedDemoOnce) {
+        localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'clientes', JSON.stringify(this.demoClientes));
+        localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'autorizados', JSON.stringify(this.demoAutorizados));
+        localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'movimientos', JSON.stringify(this.demoMovimientos));
+        localStorage.removeItem(DEMO_STORAGE_KEY_PREFIX + 'auditoria');
+        localStorage.removeItem(DEMO_STORAGE_KEY_PREFIX + 'usuarios');
+        localStorage.setItem(DEMO_STORAGE_KEY_PREFIX + 'datos_colmado', JSON.stringify(this.demoDatosColmado));
+        this.hasSavedDemoOnce = true;
+      }
     } catch (e: any) {
       console.warn('Error saving to localStorage:', e);
       if (typeof window !== 'undefined') {
@@ -2477,6 +2556,14 @@ class StoreService {
       });
 
       if (!error) {
+        if (data && (data as any).bloqueado_intentos) {
+          this.portalCredenciales = null;
+          this.registrarLog('Desconocido', 'Cliente', 'Login Cliente Bloqueado por Intentos', `Tel: ${telefono}`);
+          return {
+            encontrado: false,
+            mensaje: (data as any).message || 'Demasiados intentos fallidos. Espera 15 minutos o solicita al colmado que actualice tu PIN.'
+          };
+        }
         const cliente = data ? this.aplicarPortal(data) : null;
         if (!cliente) {
           this.portalCredenciales = null;
@@ -2541,9 +2628,12 @@ class StoreService {
       ? this.clientes
       : this.clientes.filter(c => !this.isClientDeleted(c.id, c.telefono, c.numeroCuenta));
 
+    const saldosYAbonos = this.recalcularSaldosYUltimosAbonosBatch(clientesValidos);
+    const ultimoAbonoMap = saldosYAbonos.ultimoAbonoMap;
+
     const listaCalculada: ClienteCalculado[] = clientesValidos.map(c => {
-      const saldoExacto = this.recalcularSaldoCliente(c.id);
-      const ultimoAbono = getUltimoAbonoCliente(c.id, this.movimientos);
+      const saldoExacto = c.saldo;
+      const ultimoAbono = ultimoAbonoMap.get(Number(c.id)) ?? null;
       const estadoPago = calcularEstadoPago(saldoExacto, ultimoAbono, c.diasPago, hoy);
       const proximoPago = calcularProximoPago(c.diasPago, hoy);
       const ultimoEsperado = calcularUltimoPagoEsperado(c.diasPago, hoy);
@@ -2589,8 +2679,32 @@ class StoreService {
     const clientesValidos = this.tieneBaseSincronizada()
       ? this.clientes
       : this.clientes.filter(c => !this.isClientDeleted(c.id, c.telefono, c.numeroCuenta));
+
+    const ultimoAbonoMap = new Map<number, Date>();
+    for (const m of this.movimientos) {
+      if (m.tipo === 'Abono') {
+        const cid = Number(m.idCliente);
+        const f = parsearFechaSegura(m.fechaHora);
+        if (f) {
+          const prev = ultimoAbonoMap.get(cid);
+          if (!prev || f > prev) ultimoAbonoMap.set(cid, f);
+        }
+      }
+    }
+
+    const autPorCliente = new Map<number, Autorizado[]>();
+    for (const a of this.autorizados) {
+      const cid = Number(a.idCliente);
+      let arr = autPorCliente.get(cid);
+      if (!arr) {
+        arr = [];
+        autPorCliente.set(cid, arr);
+      }
+      arr.push(a);
+    }
+
     const listaClientes = clientesValidos.map(c => {
-      const ultimoAbono = getUltimoAbonoCliente(c.id, this.movimientos);
+      const ultimoAbono = ultimoAbonoMap.get(Number(c.id)) ?? null;
       return {
         id: c.id,
         nombre: c.nombre,
@@ -2606,7 +2720,9 @@ class StoreService {
 
     const autorizadosMap: Record<number, { id: number; nombre: string; parentesco: string }[]> = {};
     for (const c of clientesValidos) {
-      const list = this.getAutorizadosDeCliente(c.id);
+      const rawList = autPorCliente.get(Number(c.id));
+      const tieneTitularExacto = rawList?.some(a => normalizarComparacion(a.parentesco) === 'titular');
+      const list = rawList && tieneTitularExacto ? rawList : this.getAutorizadosDeCliente(c.id);
       if (list.length > 0) {
         autorizadosMap[c.id] = list.map(a => ({ id: a.id, nombre: a.nombre, parentesco: a.parentesco }));
       } else {
@@ -2633,9 +2749,10 @@ class StoreService {
   public getClientesCalculados(): ClienteCalculado[] {
     const hoy = new Date();
     const pool = this.getClientesRaw();
+    const { ultimoAbonoMap } = this.recalcularSaldosYUltimosAbonosBatch(pool);
     return pool.map(c => {
-      const saldoExacto = this.recalcularSaldoCliente(c.id);
-      const ultimoAbono = getUltimoAbonoCliente(c.id, this.movimientos);
+      const saldoExacto = c.saldo;
+      const ultimoAbono = ultimoAbonoMap.get(Number(c.id)) ?? null;
       const estadoPago = calcularEstadoPago(saldoExacto, ultimoAbono, c.diasPago, hoy);
       const proximoPago = calcularProximoPago(c.diasPago, hoy);
       const ultimoEsperado = calcularUltimoPagoEsperado(c.diasPago, hoy);
@@ -2670,6 +2787,7 @@ class StoreService {
   ): Promise<{
     success: boolean;
     idMov?: number;
+    uuid?: string;
     limiteSuperado?: boolean;
     message?: string;
     total?: number;
@@ -2761,6 +2879,9 @@ class StoreService {
         : {})
     };
 
+    if (nuevoMov.uuid) {
+      this.recentlyCreatedMovUuids.set(nuevoMov.uuid, Date.now());
+    }
     this.movimientos.push(nuevoMov);
     this.registrarLog('Colmadero', 'Admin', 'Registrar Fiado', `Cliente: ${c.nombre}, Retirado por: ${autorizadoNombreSnapshot} (${autorizadoParentescoSnapshot}), Monto: $${montoNum}`);
     this.save();
@@ -2779,8 +2900,140 @@ class StoreService {
     return {
       success: true,
       idMov: nextMovId,
+      uuid: nuevoMov.uuid,
       total: montoNum,
       fecha: timeSyncService.nowLocaleString()
+    };
+  }
+
+  // REGISTRAR VARIOS FIADOS EN LOTE (Modo Ráfaga: Lista seguida)
+  public async registrarFiadosLote(
+    idCliente: number,
+    idAutorizado: number,
+    items: Array<{ monto: number; observaciones?: string }>
+  ): Promise<{
+    success: boolean;
+    movimientos?: Movimiento[];
+    count?: number;
+    limiteSuperado?: boolean;
+    message?: string;
+    total?: number;
+    nombreCliente?: string;
+    telefonoCliente?: string;
+    limite?: number;
+    saldoActual?: number;
+    disponible?: number;
+    montoIntentado?: number;
+  }> {
+    const c = this.clientes.find(cli => cli.id === Number(idCliente));
+    if (!c) return { success: false, message: 'Cliente no encontrado' };
+
+    if (c.bloqueada) {
+      return { success: false, message: 'La cuenta de este cliente está bloqueada por el administrador. No se pueden registrar nuevos fiados.' };
+    }
+
+    const itemsLimpios = items
+      .map(it => ({
+        monto: Math.round((parseFloat(String(it.monto)) || 0) * 100) / 100,
+        observaciones: (it.observaciones || '').trim()
+      }))
+      .filter(it => !isNaN(it.monto) && it.monto > 0);
+
+    if (itemsLimpios.length === 0) {
+      return { success: false, message: 'Agrega al menos un monto válido mayor a 0' };
+    }
+
+    const totalSum = Math.round(itemsLimpios.reduce((acc, it) => acc + it.monto, 0) * 100) / 100;
+
+    if (c.limite > 0 && c.saldo + totalSum > c.limite) {
+      return {
+        success: false,
+        limiteSuperado: true,
+        message: 'El lote de fiados supera el límite de crédito del cliente',
+        nombreCliente: c.nombre,
+        telefonoCliente: c.telefono,
+        limite: c.limite,
+        saldoActual: c.saldo,
+        disponible: Math.max(0, c.limite - c.saldo),
+        montoIntentado: totalSum
+      };
+    }
+
+    const autorizadoValido = this.autorizados.find(
+      a => Number(a.id) === Number(idAutorizado) && Number(a.idCliente) === Number(idCliente)
+    );
+    let idAutorizadoSeguro: number;
+    let autorizadoNombreSnapshot: string;
+    let autorizadoParentescoSnapshot: string;
+
+    if (autorizadoValido) {
+      idAutorizadoSeguro = Number(autorizadoValido.id);
+      autorizadoNombreSnapshot = autorizadoValido.nombre;
+      autorizadoParentescoSnapshot = autorizadoValido.parentesco || 'Autorizado';
+    } else {
+      const listaAut = this.getAutorizadosDeCliente(Number(idCliente));
+      const titularAut = listaAut.find(a => (a.parentesco || '').toLowerCase() === 'titular') || listaAut[0];
+      idAutorizadoSeguro = titularAut?.id ?? 0;
+      autorizadoNombreSnapshot = titularAut?.nombre || c.nombre;
+      autorizadoParentescoSnapshot = titularAut?.parentesco || 'Titular';
+    }
+
+    let nextMovId = this.movimientos.length > 0 ? Math.max(...this.movimientos.map(m => m.idMov)) + 1 : 1;
+    const baseTimeMs = timeSyncService.now().getTime();
+    const nowCreatedMs = Date.now();
+    const nuevosMovs: Movimiento[] = itemsLimpios.map((item, idx) => {
+      const fechaHoraFinal = new Date(baseTimeMs + idx).toISOString();
+      const dates = formatearFechaHora(fechaHoraFinal);
+      const uuid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined;
+      if (uuid) {
+        this.recentlyCreatedMovUuids.set(uuid, nowCreatedMs);
+      }
+      const mov: Movimiento = {
+        idMov: nextMovId++,
+        uuid,
+        idCliente: Number(idCliente),
+        idAutorizado: idAutorizadoSeguro,
+        tipo: 'Fiado',
+        monto: item.monto,
+        fechaHora: fechaHoraFinal,
+        observaciones: item.observaciones,
+        pagado: false,
+        montoPagado: 0,
+        saldoPendiente: item.monto,
+        nombreCliente: c.nombre,
+        autorizadoNombre: autorizadoNombreSnapshot,
+        autorizadoParentesco: autorizadoParentescoSnapshot,
+        fechaTexto: dates.fechaTexto,
+        fechaLarga: dates.fechaLarga,
+        hora: dates.hora
+      };
+      return mov;
+    });
+
+    c.saldo = Math.round((c.saldo + totalSum) * 100) / 100;
+    this.movimientos.push(...nuevosMovs);
+    this.registrarLog(
+      'Colmadero',
+      'Admin',
+      'Registrar Fiados en Lote (Modo Ráfaga)',
+      `Cliente: ${c.nombre}, Retirado por: ${autorizadoNombreSnapshot} (${autorizadoParentescoSnapshot}), Cantidad: ${nuevosMovs.length}, Total: $${totalSum}`
+    );
+    this.save();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
+    // Sincronizar todos los fiados en UNA sola petición batch a Supabase
+    import('./supabaseSyncService')
+      .then(m => m.supabaseSync.syncMovimientosBatchToSupabase(nuevosMovs, c.telefono, c.numeroCuenta))
+      .catch(() => {});
+
+    return {
+      success: true,
+      movimientos: nuevosMovs,
+      count: nuevosMovs.length,
+      total: totalSum
     };
   }
 
@@ -3090,6 +3343,92 @@ class StoreService {
     return { revisados: lista.length, corregidos, errores, origen: 'local' };
   }
 
+  private recalcularSaldosYUltimosAbonosBatch(
+    clientesList: Cliente[]
+  ): { ultimoAbonoMap: Map<number, Date | null> } {
+    const ultimoAbonoMap = new Map<number, Date | null>();
+    if (clientesList.length === 0) return { ultimoAbonoMap };
+
+    const byId = new Map<number, Cliente>();
+    const byUuid = new Map<string, Cliente>();
+    const byNombre = new Map<string, Cliente>();
+    const buckets = new Map<number, Movimiento[]>();
+
+    for (const c of clientesList) {
+      const cid = Number(c.id);
+      byId.set(cid, c);
+      if (c.uuid) byUuid.set(c.uuid, c);
+      const normNombre = normalizarComparacion(c.nombre);
+      if (normNombre && !byNombre.has(normNombre)) byNombre.set(normNombre, c);
+      buckets.set(cid, []);
+    }
+
+    for (const m of this.movimientos) {
+      const mid = Number(m.idCliente);
+      let target = byId.get(mid);
+      if (!target && (m as any).cliente_id) {
+        target = byUuid.get(String((m as any).cliente_id));
+      }
+      if (!target && m.nombreCliente) {
+        target = byNombre.get(normalizarComparacion(m.nombreCliente));
+      }
+      if (!target) continue;
+
+      const cid = Number(target.id);
+      buckets.get(cid)!.push(m);
+
+      if (m.tipo === 'Abono') {
+        const f = parsearFechaSegura(m.fechaHora);
+        if (f) {
+          const prev = ultimoAbonoMap.get(cid);
+          if (!prev || f > prev) ultimoAbonoMap.set(cid, f);
+        }
+      }
+    }
+
+    for (const c of clientesList) {
+      const cid = Number(c.id);
+      const movs = buckets.get(cid)!;
+      if (movs.length > 1) {
+        movs.sort((a, b) => new Date(a.fechaHora).getTime() - new Date(b.fechaHora).getTime());
+      }
+      c.saldo = aplicarFifoMovimientos(movs);
+    }
+
+    return { ultimoAbonoMap };
+  }
+
+  private asegurarTitularesBatch(clientesList: Cliente[]): void {
+    const clientesConTitular = new Set<number>();
+    let maxAutId = 0;
+    for (const a of this.realAutorizados) {
+      if (a.id > maxAutId) maxAutId = a.id;
+      if (normalizarComparacion(a.parentesco) === 'titular') {
+        clientesConTitular.add(Number(a.idCliente));
+      }
+    }
+    for (const cli of clientesList) {
+      const cid = Number(cli.id);
+      if (!clientesConTitular.has(cid)) {
+        const existing = this.realAutorizados.filter(a => Number(a.idCliente) === cid);
+        const byName = existing.find(a => normalizarComparacion(a.nombre) === normalizarComparacion(cli.nombre));
+        if (byName) {
+          byName.parentesco = 'Titular';
+        } else {
+          maxAutId += 1;
+          this.realAutorizados.push({
+            id: maxAutId,
+            idCliente: cid,
+            nombre: cli.nombre,
+            parentesco: 'Titular',
+            telefono: cli.telefono
+          });
+        }
+        clientesConTitular.add(cid);
+      }
+    }
+  }
+
   public recalcularSaldoCliente(idCliente: number): number {
     const c = this.clientes.find(cli =>
       Number(cli.id) === Number(idCliente) ||
@@ -3338,8 +3677,13 @@ class StoreService {
   ): Promise<{
     success: boolean;
     idMov?: number;
+    uuid?: string;
     message?: string;
     nuevoSaldo?: number;
+    movPendiente?: Movimiento;
+    pendienteMovId?: number;
+    pendienteUuid?: string;
+    pendienteMonto?: number;
     detalleAplicacion?: {
       idMov: number;
       montoOriginal: number;
@@ -3353,21 +3697,22 @@ class StoreService {
 
     const montoNum = parseFloat(String(monto));
     if (isNaN(montoNum) || montoNum <= 0) return { success: false, message: 'Monto inválido' };
-    if (montoNum > c.saldo) return { success: false, message: `El abono supera la deuda (RD$ ${c.saldo.toFixed(2)})` };
+    const deudaAntes = c.saldo;
+    if (montoNum > deudaAntes) return { success: false, message: `El abono supera la deuda (RD$ ${deudaAntes.toFixed(2)})` };
 
-    c.saldo = Math.max(0, Math.round((c.saldo - montoNum) * 100) / 100);
+    c.saldo = Math.max(0, Math.round((deudaAntes - montoNum) * 100) / 100);
     const nextMovId = this.movimientos.length > 0 ? Math.max(...this.movimientos.map(m => m.idMov)) + 1 : 1;
 
-    // Obtener todos los fiados pendientes del cliente, ordenados cronológicamente (los más antiguos primero)
+    // Obtener todos los fiados de crédito pendientes del cliente, ordenados cronológicamente (los más antiguos primero)
     const todosFiadosPendientes = this.movimientos
-      .filter(m => m.idCliente === Number(idCliente) && m.tipo === 'Fiado' && !m.pagado && (m.saldoPendiente === undefined || m.saldoPendiente > 0))
+      .filter(m => m.idCliente === Number(idCliente) && esFiadoReal(m) && !m.pagado && (m.saldoPendiente === undefined || m.saldoPendiente > 0))
       .sort((a, b) => new Date(a.fechaHora).getTime() - new Date(b.fechaHora).getTime() || a.idMov - b.idMov);
 
     let fiadosAProcesar: Movimiento[] = [];
     if (fiadosPagadosIds.length > 0) {
       // Priorizar los fiados seleccionados expresamente por el usuario
       const seleccionados = fiadosPagadosIds
-        .map(id => this.movimientos.find(m => m.idMov === id && m.idCliente === Number(idCliente) && m.tipo === 'Fiado'))
+        .map(id => this.movimientos.find(m => m.idMov === id && m.idCliente === Number(idCliente) && esFiadoReal(m)))
         .filter((m): m is Movimiento => !!m && !m.pagado);
 
       // Si sobra abono tras los seleccionados, continuar con los pendientes restantes
@@ -3377,10 +3722,12 @@ class StoreService {
       fiadosAProcesar = todosFiadosPendientes;
     }
 
-    const fechaHoraFinal = timeSyncService.nowIso();
-    const dates = formatearFechaHora(fechaHoraFinal);
+    const ahoraMs = new Date(timeSyncService.nowIso()).getTime();
+    const baseMs = Number.isFinite(ahoraMs) ? ahoraMs : Date.now();
+    let maxKeptFechaMs = 0;
 
     let restante = montoNum;
+    let totalPendienteConsolidado = 0;
     const targetFiadosIds: number[] = [];
     const detalleAplicacion: {
       idMov: number;
@@ -3390,9 +3737,21 @@ class StoreService {
       pagadoCompleto: boolean;
     }[] = [];
 
-    for (const f of fiadosAProcesar) {
-      if (restante <= 0) break;
+    const fiadosActualizados: Array<{
+      mov: Movimiento;
+      previo: {
+        monto: number;
+        observaciones: string;
+        pagado?: boolean;
+        montoPagado?: number;
+        saldoPendiente?: number;
+      };
+    }> = [];
+    const idsAEliminarLocal = new Set<number>();
+    const uuidsAEliminar: string[] = [];
 
+    for (const f of fiadosAProcesar) {
+      const fMs = new Date(f.fechaHora).getTime();
       const pendActual = typeof f.saldoPendiente === 'number'
         ? f.saldoPendiente
         : (f.pagado ? 0 : f.monto);
@@ -3403,8 +3762,9 @@ class StoreService {
         continue;
       }
 
-      if (restante >= pendActual) {
-        // PAGO COMPLETO
+      if (restante > 0 && restante >= pendActual) {
+        // PAGO COMPLETO de este fiado
+        if (Number.isFinite(fMs)) maxKeptFechaMs = Math.max(maxKeptFechaMs, fMs);
         const aplicado = pendActual;
         f.montoPagado = Math.round(((f.montoPagado || (f.monto - pendActual)) + aplicado) * 100) / 100;
         f.saldoPendiente = 0;
@@ -3418,60 +3778,213 @@ class StoreService {
           saldoPendiente: 0,
           pagadoCompleto: true
         });
-      } else {
-        // PAGO PARCIAL: el fiado original conserva el saldo pendiente restante.
+      } else if (restante > 0) {
+        // PAGO PARCIAL: cerrar este fiado por lo abonado y sumar el restante al movimiento único consolidado
+        if (Number.isFinite(fMs)) maxKeptFechaMs = Math.max(maxKeptFechaMs, fMs);
         const aplicado = restante;
         const pendRestante = Math.round((pendActual - aplicado) * 100) / 100;
+        const montoAnteriorFiado = f.monto;
+        const nuevoMontoOriginal = Math.max(0.01, Math.round((montoAnteriorFiado - pendRestante) * 100) / 100);
 
-        f.montoPagado = Math.round(((f.montoPagado || (f.monto - pendActual)) + aplicado) * 100) / 100;
-        f.saldoPendiente = pendRestante;
-        f.pagado = false;
+        const previo = {
+          monto: f.monto,
+          observaciones: f.observaciones || '',
+          pagado: f.pagado,
+          montoPagado: f.montoPagado,
+          saldoPendiente: f.saldoPendiente
+        };
 
+        const reciboPos = extraerReciboDeMovimiento(f);
+        const obsLimpiaPrev = (f.observaciones || '')
+          .replace(/\s*\(Abonado RD\$[^)]*quincena anterior\)/gi, '')
+          .replace(/\s*\(Abonado RD\$[^)]*pasó a nuevo movimiento\)/gi, '')
+          .trim();
+        const detalleOriginal = reciboPos.esVentaPos
+          ? (reciboPos.ticketNumero ? `Compra POS #${reciboPos.ticketNumero}` : 'Compra POS')
+          : obsLimpiaPrev;
+
+        const notaCierre = `Abonado RD$ ${aplicado.toFixed(2)} de RD$ ${montoAnteriorFiado.toFixed(2)}; restante RD$ ${pendRestante.toFixed(2)} pasó a Pendiente de la quincena anterior`;
+        f.monto = nuevoMontoOriginal;
+        f.montoPagado = nuevoMontoOriginal;
+        f.saldoPendiente = 0;
+        f.pagado = true;
+        f.observaciones = detalleOriginal ? `${detalleOriginal} (${notaCierre})` : notaCierre;
+
+        if (f.uuid) {
+          this.recentlyUpdatedMovs.set(f.uuid, {
+            monto: f.monto,
+            observaciones: f.observaciones,
+            pagado: true,
+            montoPagado: f.monto,
+            saldoPendiente: 0,
+            at: Date.now()
+          });
+        }
+        fiadosActualizados.push({ mov: f, previo });
+
+        totalPendienteConsolidado = Math.round((totalPendienteConsolidado + pendRestante) * 100) / 100;
         restante = 0;
         targetFiadosIds.push(f.idMov);
         detalleAplicacion.push({
           idMov: f.idMov,
-          montoOriginal: f.monto,
+          montoOriginal: montoAnteriorFiado,
           aplicado,
           saldoPendiente: pendRestante,
           pagadoCompleto: false
         });
-        break;
+      } else {
+        // FIADO RESTANTE SIN CUBRIR: consolidar su saldo pendiente en el único movimiento "Pendiente de la quincena anterior"
+        const pagadoPrevio = Math.max(0, Math.round((f.monto - pendActual) * 100) / 100);
+        totalPendienteConsolidado = Math.round((totalPendienteConsolidado + pendActual) * 100) / 100;
+
+        if (pagadoPrevio >= 0.01) {
+          if (Number.isFinite(fMs)) maxKeptFechaMs = Math.max(maxKeptFechaMs, fMs);
+          const previo = {
+            monto: f.monto,
+            observaciones: f.observaciones || '',
+            pagado: f.pagado,
+            montoPagado: f.montoPagado,
+            saldoPendiente: f.saldoPendiente
+          };
+          const notaCierre = `Abonado previamente RD$ ${pagadoPrevio.toFixed(2)}; restante RD$ ${pendActual.toFixed(2)} pasó a Pendiente de la quincena anterior`;
+          const obsBase = (f.observaciones || '').trim();
+          f.monto = pagadoPrevio;
+          f.montoPagado = pagadoPrevio;
+          f.saldoPendiente = 0;
+          f.pagado = true;
+          f.observaciones = obsBase ? `${obsBase} (${notaCierre})` : notaCierre;
+
+          if (f.uuid) {
+            this.recentlyUpdatedMovs.set(f.uuid, {
+              monto: f.monto,
+              observaciones: f.observaciones,
+              pagado: true,
+              montoPagado: f.monto,
+              saldoPendiente: 0,
+              at: Date.now()
+            });
+          }
+          fiadosActualizados.push({ mov: f, previo });
+        } else {
+          idsAEliminarLocal.add(f.idMov);
+          if (f.uuid) {
+            uuidsAEliminar.push(f.uuid);
+            this.recentlyDeletedMovUuids.set(f.uuid, Date.now());
+          }
+        }
       }
     }
+
+    if (idsAEliminarLocal.size > 0) {
+      this.movimientos = this.movimientos.filter(m => !idsAEliminarLocal.has(m.idMov));
+    }
+
+    const pendienteMs = Math.max(baseMs, maxKeptFechaMs + 10);
+    const abonoMs = pendienteMs + 10;
+    const fechaHoraPendiente = new Date(pendienteMs).toISOString();
+    const datesPendiente = formatearFechaHora(fechaHoraPendiente);
+    const fechaHoraFinal = new Date(abonoMs).toISOString();
+    const dates = formatearFechaHora(fechaHoraFinal);
+
+    const totalPendienteFinal = Math.round(totalPendienteConsolidado * 100) / 100;
+    let movPendiente: Movimiento | null = null;
+    if (totalPendienteFinal > 0) {
+      movPendiente = {
+        idMov: nextMovId + 1,
+        uuid: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
+        idCliente: Number(idCliente),
+        idAutorizado: null,
+        autorizadoNombre: c.nombre,
+        autorizadoParentesco: 'Titular',
+        tipo: 'Fiado',
+        monto: totalPendienteFinal,
+        fechaHora: fechaHoraPendiente,
+        observaciones: `Pendiente de la quincena anterior (debía RD$ ${deudaAntes.toFixed(2)}, abonó RD$ ${montoNum.toFixed(2)})`,
+        pagado: false,
+        montoPagado: 0,
+        saldoPendiente: totalPendienteFinal,
+        fechaTexto: datesPendiente.fechaTexto,
+        fechaLarga: datesPendiente.fechaLarga,
+        hora: datesPendiente.hora
+      };
+    }
+
+    const obsAbonoFinal = observaciones?.trim()
+      ? (movPendiente
+          ? `${observaciones.trim()} (Quedó pendiente RD$ ${movPendiente.monto.toFixed(2)} de la quincena anterior)`
+          : observaciones.trim())
+      : (movPendiente
+          ? `Abono parcial (pendiente RD$ ${movPendiente.monto.toFixed(2)} de la quincena anterior)`
+          : 'Pago recibido');
 
     const nuevoMov: Movimiento = {
       idMov: nextMovId,
       uuid: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
       idCliente: Number(idCliente),
       idAutorizado: null,
+      autorizadoNombre: 'Colmado',
+      autorizadoParentesco: '-',
       tipo: 'Abono',
       monto: montoNum,
       fechaHora: fechaHoraFinal,
-      observaciones: observaciones || 'Pago recibido',
+      observaciones: obsAbonoFinal,
       fiadosPagadosIds: targetFiadosIds,
       fechaTexto: dates.fechaTexto,
       fechaLarga: dates.fechaLarga,
       hora: dates.hora
     };
 
+    if (nuevoMov.uuid) {
+      this.recentlyCreatedMovUuids.set(nuevoMov.uuid, Date.now());
+    }
     this.movimientos.push(nuevoMov);
+
+    if (movPendiente) {
+      if (movPendiente.uuid) {
+        this.recentlyCreatedMovUuids.set(movPendiente.uuid, Date.now());
+      }
+      this.movimientos.push(movPendiente);
+    }
+
+    // Recalcular localmente para asegurar saldo exacto y estado pagado uniforme
+    this.recalcularSaldoCliente(c.id);
+
     this.registrarLog(
       'Colmadero',
       'Admin',
       'Registrar Abono',
-      `Cliente: ${c.nombre}, Monto: $${montoNum}${targetFiadosIds.length > 0 ? ` (Fiados: #${targetFiadosIds.join(', #')})` : ''}`
+      `Cliente: ${c.nombre}, Monto: $${montoNum}${targetFiadosIds.length > 0 ? ` (Fiados: #${targetFiadosIds.join(', #')})` : ''}${movPendiente ? ` · Pendiente total $${movPendiente.monto.toFixed(2)} en nuevo mov #${movPendiente.idMov}` : ''}`
     );
     this.save();
 
-    this.callRemoteApi('registrarAbono', { idCliente, monto: montoNum, observaciones, fiadosPagadosIds: targetFiadosIds }).catch(() => {});
+    this.callRemoteApi('registrarAbono', { idCliente, monto: montoNum, observaciones: obsAbonoFinal, fiadosPagadosIds: targetFiadosIds }).catch(() => {});
 
     // Sincronizar con Supabase en segundo plano
     import('./supabaseSyncService')
-      .then(m => m.supabaseSync.syncMovimientoToSupabase(nuevoMov, c.telefono, c.numeroCuenta, c.saldo))
+      .then(m =>
+        m.supabaseSync.syncAbonoConPendienteToSupabase({
+          abonoMov: nuevoMov,
+          fiadosActualizados,
+          uuidsAEliminar,
+          movPendiente,
+          clienteTelefono: c.telefono,
+          clienteNumeroCuenta: c.numeroCuenta,
+          nuevoSaldo: c.saldo
+        })
+      )
       .catch(() => {});
 
-    return { success: true, idMov: nextMovId, nuevoSaldo: c.saldo, detalleAplicacion };
+    return {
+      success: true,
+      idMov: nextMovId,
+      uuid: nuevoMov.uuid,
+      nuevoSaldo: c.saldo,
+      movPendiente: movPendiente || undefined,
+      pendienteMovId: movPendiente?.idMov,
+      pendienteUuid: movPendiente?.uuid,
+      pendienteMonto: movPendiente?.monto,
+      detalleAplicacion
+    };
   }
 
   // CREAR CLIENTE
@@ -3692,11 +4205,24 @@ class StoreService {
       return { success: false, message: `Ya existe otro cliente (${telExistente.nombre}) con el teléfono ${telLimpio}` };
     }
 
+    const pinNuevo = datos.pin !== undefined ? datos.pin.trim() : '';
+    if (pinNuevo && !/^\d{4}$/.test(pinNuevo)) {
+      return { success: false, message: 'El PIN debe tener exactamente 4 dígitos numéricos.' };
+    }
+
+    if (pinNuevo && !this.demoMode && isSupabaseConfigured && typeof navigator !== 'undefined' && !navigator.onLine) {
+      return {
+        success: false,
+        message: 'Sin conexión a internet. Conéctate para cambiar el PIN del cliente en el servidor.'
+      };
+    }
+
     this.deletedClientPhones = this.deletedClientPhones.filter(p => p !== telLimpio);
     this.deletedClientIds = this.deletedClientIds.filter(id => id !== Number(idCliente));
 
     const anteriorNombre = c.nombre;
     const anteriorTelefono = c.telefono;
+    const anteriorPin = c.pin;
     c.nombre = nombreLimpio;
     c.apodo = datos.apodo && datos.apodo.trim() ? datos.apodo.trim() : undefined;
     c.telefono = telLimpio;
@@ -3709,8 +4235,8 @@ class StoreService {
     c.limite = !isNaN(parsedLimite) && parsedLimite >= 0 ? parsedLimite : (c.limite ?? 5000);
     c.diasPago = parseDiasPago(datos.diasPago || '15,30').join(',');
 
-    if (datos.pin && datos.pin.trim().length === 4 && !isNaN(Number(datos.pin.trim()))) {
-      c.pin = datos.pin.trim();
+    if (pinNuevo) {
+      c.pin = pinNuevo;
     }
 
     // Actualizar nombre y teléfono del Titular en la lista de personas autorizadas y purgar duplicados residuales
@@ -3736,11 +4262,45 @@ class StoreService {
       }
     }
 
+    // Sincronizar con Supabase de forma atómica antes de confirmar cuando hay cambio de PIN
+    if (!this.demoMode && isSupabaseConfigured) {
+      try {
+        const { supabaseSync } = await import('./supabaseSyncService');
+        const syncRes = await supabaseSync.syncClienteToSupabaseDetallado(
+          c,
+          undefined,
+          pinNuevo || undefined,
+          anteriorTelefono
+        );
+        if (!syncRes.success && pinNuevo) {
+          c.pin = anteriorPin;
+          this.save();
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+          }
+          return {
+            success: false,
+            message: syncRes.message || 'No se pudo actualizar el PIN del cliente en el servidor.'
+          };
+        }
+      } catch (err: any) {
+        console.warn('Error sincronizando edición de cliente en Supabase:', err);
+        if (pinNuevo) {
+          c.pin = anteriorPin;
+          this.save();
+          return {
+            success: false,
+            message: err?.message || 'Error al actualizar el PIN del cliente en el servidor.'
+          };
+        }
+      }
+    }
+
     this.registrarLog(
       this.getActiveAdminUser().nombre,
       'Admin',
       'Editar Cliente',
-      `Actualizado cliente #${c.id}: ${c.nombre} (antes: ${anteriorNombre}), Apodo: ${c.apodo || 'Sin apodo'}, Tel: ${c.telefono} (antes: ${anteriorTelefono}), Límite: $${c.limite}`
+      `Actualizado cliente #${c.id}: ${c.nombre} (antes: ${anteriorNombre}), Apodo: ${c.apodo || 'Sin apodo'}, Tel: ${c.telefono} (antes: ${anteriorTelefono}), Límite: $${c.limite}${pinNuevo ? ', PIN actualizado' : ''}`
     );
     this.save();
 
@@ -3749,16 +4309,6 @@ class StoreService {
     }
 
     this.callRemoteApi('editarCliente', { idCliente, ...datos }).catch(() => {});
-
-    // Sincronizar con Supabase de forma atómica antes de retornar
-    if (!this.demoMode) {
-      try {
-        const { supabaseSync } = await import('./supabaseSyncService');
-        await supabaseSync.syncClienteToSupabase(c, undefined, datos.pin, anteriorTelefono);
-      } catch (err) {
-        console.warn('Error sincronizando edición de cliente en Supabase:', err);
-      }
-    }
 
     return { success: true, cliente: c };
   }
@@ -3968,15 +4518,46 @@ class StoreService {
     const c = this.clientes.find(cli => cli.id === Number(idCliente));
     if (!c) return { success: false, message: 'Cliente no encontrado' };
 
+    if (!this.demoMode && isSupabaseConfigured && typeof navigator !== 'undefined' && !navigator.onLine) {
+      return {
+        success: false,
+        message: 'Sin conexión a internet. Conéctate para cambiar el PIN del cliente en el servidor.'
+      };
+    }
+
     const pin = Math.floor(1000 + Math.random() * 9000).toString();
+
+    if (!this.demoMode && isSupabaseConfigured) {
+      try {
+        const { supabaseSync } = await import('./supabaseSyncService');
+        const syncRes = await supabaseSync.syncPinClienteDetallado({
+          telefono: c.telefono,
+          pin,
+          supabaseClientId: c.uuid
+        });
+        if (!syncRes.success) {
+          return {
+            success: false,
+            message: syncRes.message || 'No se pudo actualizar el PIN del cliente en el servidor.'
+          };
+        }
+      } catch (err: any) {
+        return {
+          success: false,
+          message: err?.message || 'Error al actualizar el PIN del cliente en el servidor.'
+        };
+      }
+    }
+
     c.pin = pin;
-    this.registrarLog('Colmadero', 'Admin', 'Generar PIN', `Cliente: ${c.nombre}`);
+    this.registrarLog(this.getActiveAdminUser().nombre, 'Admin', 'Generar PIN', `Cliente: ${c.nombre}`);
     this.save();
 
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
+    }
+
     this.callRemoteApi('generarPINCliente', { idCliente }).catch(() => {});
-    import('./supabaseSyncService')
-      .then(m => m.supabaseSync.syncPinClienteToSupabase(c.telefono, pin))
-      .catch(() => {});
 
     return { success: true, pin, nombre: c.nombre };
   }
@@ -3990,49 +4571,65 @@ class StoreService {
     if (!c) return { success: false, message: 'Cliente no encontrado' };
 
     // El PIN actual es obligatorio: lo valida el servidor (nunca el cliente).
-    if (!pinActual || !String(pinActual).trim()) {
+    const cleanActual = String(pinActual || '').trim();
+    if (!cleanActual) {
       return { success: false, message: 'Ingresa el PIN actual para cambiarlo' };
     }
-    if (c.pin && c.pin.trim() && c.pin.trim() !== String(pinActual).trim()) {
+    if (cleanPin === cleanActual) {
+      return { success: false, message: 'El nuevo PIN debe ser diferente al PIN actual' };
+    }
+    if (c.pin && c.pin.trim() && c.pin.trim() !== cleanActual) {
       return { success: false, message: 'El PIN actual ingresado es incorrecto' };
     }
 
-    let pinSincronizadoEnSupabase = false;
-    if (!this.demoMode && isSupabaseConfigured && pinActual !== undefined && pinActual.trim()) {
+    if (!this.demoMode && isSupabaseConfigured) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return {
+          success: false,
+          message: 'Sin conexión a internet. Conéctate para cambiar tu PIN en el servidor.'
+        };
+      }
       try {
+        const cleanTel = c.telefono.replace(/[^0-9]/g, '');
         const { data, error } = await supabase.rpc('portal_cambiar_pin', {
-          p_telefono: c.telefono.replace(/[^0-9]/g, ''),
-          p_pin_actual: pinActual.trim(),
+          p_telefono: cleanTel,
+          p_pin_actual: cleanActual,
           p_pin_nuevo: cleanPin
         });
-        if (!error && data === false) {
+        if (error) {
+          console.warn('Error cambiando el PIN en Supabase:', error.message);
+          return {
+            success: false,
+            message: error.message || 'No se pudo actualizar el PIN en el servidor.'
+          };
+        }
+        if (data !== true) {
           return { success: false, message: 'El PIN actual no coincide con el registrado en el servidor.' };
         }
-        pinSincronizadoEnSupabase = !error && data === true;
-        if (pinSincronizadoEnSupabase && this.portalCredenciales &&
-            this.portalCredenciales.telefono === c.telefono.replace(/[^0-9]/g, '')) {
+        if (this.portalCredenciales && this.portalCredenciales.telefono === cleanTel) {
           this.portalCredenciales.pin = cleanPin;
           if (this.getPersistedPortalSession()) {
             this.savePortalSession(this.portalCredenciales.telefono, cleanPin);
           }
         }
-      } catch (err) {
-        console.warn('No se pudo actualizar el PIN en Supabase; se guardará localmente:', err);
+      } catch (err: any) {
+        console.warn('Error cambiando el PIN en Supabase:', err);
+        return {
+          success: false,
+          message: err?.message || 'No se pudo actualizar el PIN en el servidor. Intenta nuevamente.'
+        };
       }
     }
 
-    const pinAnterior = c.pin;
     c.pin = cleanPin;
     this.registrarLog(c.nombre, 'Cliente', 'Cambio de PIN', `El cliente ${c.nombre} (#${c.id}) actualizó su PIN de seguridad`);
     this.save();
 
-    this.callRemoteApi('actualizarPinCliente', { idCliente, pin: cleanPin }).catch(() => {});
-
-    if (!this.demoMode && !pinSincronizadoEnSupabase) {
-      import('./supabaseSyncService')
-        .then(m => m.supabaseSync.syncPinClienteToSupabase(c.telefono, cleanPin, pinAnterior))
-        .catch(() => {});
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('colmado_store_updated'));
     }
+
+    this.callRemoteApi('actualizarPinCliente', { idCliente, pin: cleanPin }).catch(() => {});
 
     return { success: true, pin: cleanPin };
   }
@@ -4278,9 +4875,20 @@ class StoreService {
     if (typeof localStorage === 'undefined') return;
     try {
       const raw = localStorage.getItem('mdr_ventas_history_tsx');
-      if (!raw) return;
+      if (!raw) {
+        this.lastPosVentasRawSynced = null;
+        this.lastPosMovCount = this.movimientos.length;
+        return;
+      }
+      if (raw === this.lastPosVentasRawSynced && this.movimientos.length === this.lastPosMovCount) {
+        return;
+      }
       const ventas = JSON.parse(raw);
-      if (!Array.isArray(ventas) || ventas.length === 0) return;
+      if (!Array.isArray(ventas) || ventas.length === 0) {
+        this.lastPosVentasRawSynced = raw;
+        this.lastPosMovCount = this.movimientos.length;
+        return;
+      }
 
       let huboCambios = false;
       for (const v of ventas) {
@@ -4363,6 +4971,8 @@ class StoreService {
       if (huboCambios) {
         this.save();
       }
+      this.lastPosVentasRawSynced = raw;
+      this.lastPosMovCount = this.movimientos.length;
     } catch {}
   }
 

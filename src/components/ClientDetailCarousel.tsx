@@ -353,6 +353,11 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                   ) : (
                     movimientosOrdenados.map(m => {
                       const esFiado = m.tipo === 'Fiado';
+                      const esPendienteQuincena =
+                        esFiado &&
+                        /^(?:pendiente de la quincena anterior|saldo pendiente tras abono)/i.test(
+                          (m.observaciones || '').trim()
+                        );
                       return (
                         <div
                           key={m.idMov}
@@ -369,7 +374,9 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                             </div>
                             <div className="min-w-0">
                               <h4 className="text-sm font-semibold text-[#333] mb-0.5 truncate">
-                                {m.tipo}{m.autorizadoNombre ? ` - ${m.autorizadoNombre}` : ''}
+                                {esPendienteQuincena
+                                  ? 'Pendiente de la quincena anterior'
+                                  : `${m.tipo}${m.autorizadoNombre ? ` - ${m.autorizadoNombre}` : ''}`}
                               </h4>
                               <p className="text-[11px] text-[#999]">
                                 {m.fechaTexto || obtenerFechaLocalIso(m.fechaHora)} • {m.hora || ''}
@@ -377,7 +384,7 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                             </div>
                           </div>
                           <div
-                            className={`text-sm font-bold whitespace-nowrap ml-2 ${
+                            className={`text-sm font-bold whitespace-nowrap ml-2 tabular-nums ${
                               esFiado ? 'text-[#e53935]' : 'text-[#00c853]'
                             }`}
                           >
@@ -415,6 +422,11 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                       ) : (
                         movimientosOrdenados.map(m => {
                           const esFiado = m.tipo === 'Fiado';
+                          const esPendienteQuincena =
+                            esFiado &&
+                            /^(?:pendiente de la quincena anterior|saldo pendiente tras abono)/i.test(
+                              (m.observaciones || '').trim()
+                            );
                           return (
                             <tr
                               key={m.idMov}
@@ -434,18 +446,18 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                                   }`}
                                 >
                                   {esFiado ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />}
-                                  <span>{m.tipo.toUpperCase()}</span>
+                                  <span>{esPendienteQuincena ? 'PENDIENTE ANTERIOR' : m.tipo.toUpperCase()}</span>
                                 </span>
                               </td>
                               <td
-                                className={`p-2.5 border-r border-[#e0e0e0] font-bold whitespace-nowrap ${
+                                className={`p-2.5 border-r border-[#e0e0e0] font-bold whitespace-nowrap tabular-nums ${
                                   esFiado ? 'text-[#d32f2f]' : 'text-[#2e7d32]'
                                 }`}
                               >
                                 {esFiado ? `-RD$ ${m.monto.toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : `+RD$ ${m.monto.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`}
                               </td>
                               <td className="p-2.5 border-r border-[#e0e0e0] text-[#333] whitespace-nowrap">
-                                {m.autorizadoNombre || 'Titular'}
+                                {esPendienteQuincena ? 'Saldo anterior' : (m.autorizadoNombre || 'Titular')}
                               </td>
                               <td className="p-2.5 border-r border-[#e0e0e0] text-[#333]">
                                 {m.observaciones || '—'}
@@ -454,11 +466,13 @@ export const ClientDetailCarousel: React.FC<ClientDetailCarouselProps> = ({
                                 <span
                                   className={`inline-block px-2 py-1 rounded-full text-[10px] font-bold uppercase ${
                                     esFiado
-                                      ? 'bg-[#fff8e1] text-[#f57f17] border border-[#ffecb3]'
+                                      ? m.pagado
+                                        ? 'bg-[#e8f5e9] text-[#2e7d32] border border-[#c8e6c9]'
+                                        : 'bg-[#fff8e1] text-[#f57f17] border border-[#ffecb3]'
                                       : 'bg-[#f5f5f5] text-[#616161] border border-[#e0e0e0]'
                                   }`}
                                 >
-                                  {esFiado ? 'PENDIENTE' : 'APLICADO'}
+                                  {esFiado ? (m.pagado ? 'PAGADO' : 'PENDIENTE') : 'APLICADO'}
                                 </span>
                               </td>
                             </tr>

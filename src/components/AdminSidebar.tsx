@@ -26,7 +26,7 @@ import {
 import { store } from '../services/storeService';
 import { notificationService } from '../services/notificationService';
 import { isRealtimeConnected } from '../services/supabaseRealtimeService';
-import { evaluarRecordatorioQuincenal } from '../services/gmailReportService';
+import { evaluarRecordatorioQuincenal } from '../utils/quincenalReportMeta';
 import { DatosColmado, Usuario } from '../types';
 
 export type AdminTab = 'inicio' | 'clientes' | 'historial' | 'auditoria';

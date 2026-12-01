@@ -36,11 +36,6 @@ import {
   esCompraContado
 } from '../types';
 import { formatoMoneda, esDiaDePagoHoy, clienteAbonoHoy, clienteAbonoEstaSemana, obtenerFechaLocalIso } from '../utils/paymentCycle';
-import {
-  generarHistorialCompletoClientePDF,
-  generarGastosQuincenaPDF
-} from '../utils/pdfGenerator';
-import { descargarTarjetaVipImagen } from '../utils/vipCardImage';
 import { ClientVipCard } from './ClientVipCard';
 import { ClientAbonosTable } from './ClientAbonosTable';
 import { ClientMovementsSpreadsheet } from './ClientMovementsSpreadsheet';
@@ -176,6 +171,7 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
   const handleDescargarTarjetaVip = async (cliente: ClienteCalculado) => {
     vibrate(15);
     try {
+      const { descargarTarjetaVipImagen } = await import('../utils/vipCardImage');
       await descargarTarjetaVipImagen(cliente, datosColmado);
       showToast('Tarjeta VIP', `Imagen de ${cliente.nombre} descargada`, 'success');
     } catch {
@@ -601,13 +597,15 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
             onResetPin={() => onResetPin(selectedClientDetail)}
             onToggleBlock={() => { void onToggleBlock(selectedClientDetail); }}
             onDownloadVipCard={() => { void handleDescargarTarjetaVip(selectedClientDetail); }}
-            onDownloadFullHistoryPdf={() => {
+            onDownloadFullHistoryPdf={async () => {
               vibrate(10);
+              const { generarHistorialCompletoClientePDF } = await import('../utils/pdfGenerator');
               generarHistorialCompletoClientePDF(selectedClientDetail, selectedClientHistory);
               showToast('Historial en PDF', `Descargando historial de ${selectedClientDetail.nombre}...`, 'success');
             }}
-            onDownloadQuincenaPdf={() => {
+            onDownloadQuincenaPdf={async () => {
               vibrate(10);
+              const { generarGastosQuincenaPDF } = await import('../utils/pdfGenerator');
               generarGastosQuincenaPDF(selectedClientHistory, {
                 nombreCliente: selectedClientDetail.nombre,
                 telefonoCliente: selectedClientDetail.telefono
@@ -961,8 +959,9 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
                       {/* Botones PDF */}
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           vibrate(10);
+                          const { generarHistorialCompletoClientePDF } = await import('../utils/pdfGenerator');
                           generarHistorialCompletoClientePDF(selectedClientDetail, selectedClientHistory);
                           showToast('Historial en PDF', `Descargando historial de ${selectedClientDetail.nombre}...`, 'success');
                         }}
@@ -975,8 +974,9 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
 
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           vibrate(10);
+                          const { generarGastosQuincenaPDF } = await import('../utils/pdfGenerator');
                           generarGastosQuincenaPDF(selectedClientHistory, {
                             nombreCliente: selectedClientDetail.nombre,
                             telefonoCliente: selectedClientDetail.telefono
@@ -1151,6 +1151,11 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
                       selectedClientHistoryFiltrada.map(m => {
                         const esFiado = m.tipo === 'Fiado';
                         const esPagado = esFiado && m.pagado;
+                        const esPendienteQuincena =
+                          esFiado &&
+                          /^(?:pendiente de la quincena anterior|saldo pendiente tras abono)/i.test(
+                            (m.observaciones || '').trim()
+                          );
                         const isAnterior = selectedClientDateFiltro ? obtenerFechaLocalIso(m.fechaHora) < selectedClientDateFiltro : false;
                         const reciboPos = extraerReciboDeMovimiento(m);
                         const resumenProductos =
@@ -1187,7 +1192,13 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
                                   }`}
                                 >
                                   <span>
-                                    {esPagado
+                                    {esPendienteQuincena
+                                      ? esPagado
+                                        ? 'Pendiente de la quincena anterior (Pagado)'
+                                        : (m.montoPagado || 0) > 0
+                                        ? 'Pendiente de la quincena anterior (Pago Parcial)'
+                                        : 'Pendiente de la quincena anterior'
+                                      : esPagado
                                       ? reciboPos.esVentaPos
                                         ? `Compra POS (${reciboPos.metodoPago || 'Pagado'})`
                                         : 'Fiado (Pagado)'
@@ -1196,7 +1207,7 @@ export const AdminDetalleClienteView: React.FC<AdminDetalleClienteViewProps> = (
                                       : reciboPos.esVentaPos
                                       ? 'Compra POS (Crédito)'
                                       : m.tipo}
-                                    {esFiado && !esPagado && m.autorizadoNombre !== '-' && ` · ${m.autorizadoNombre}`}
+                                    {esFiado && !esPagado && !esPendienteQuincena && m.autorizadoNombre !== '-' && ` · ${m.autorizadoNombre}`}
                                   </span>
                                   {reciboPos.ticketNumero && (
                                     <span className="text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded-md font-mono font-black not-italic">

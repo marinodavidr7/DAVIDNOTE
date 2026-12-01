@@ -237,7 +237,7 @@ export const ClientMovementsSpreadsheet: React.FC<ClientMovementsSpreadsheetProp
                         (m.montoPagado || 0) > 0 ? (
                           <span
                             className="inline-flex items-center gap-1 text-[9px] font-black text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md"
-                            title={`Abonado: RD$ ${m.montoPagado} · Pendiente para la otra cuenta: RD$ ${m.saldoPendiente}`}
+                            title={`Abonado: RD$ ${m.montoPagado} · Pendiente: RD$ ${m.saldoPendiente}`}
                           >
                             PAGO {formatoMoneda(m.montoPagado || 0)} / PENDIENTE {formatoMoneda(m.saldoPendiente || 0)}
                           </span>

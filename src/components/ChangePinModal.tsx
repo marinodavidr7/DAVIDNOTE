@@ -47,7 +47,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
       return;
     }
 
-    if (nuevoPin === cliente.pin) {
+    if (nuevoPin === pinActual.trim() || (cliente.pin && nuevoPin === cliente.pin)) {
       setError('El nuevo PIN debe ser diferente al actual');
       return;
     }

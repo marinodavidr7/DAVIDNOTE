@@ -52,10 +52,6 @@ import {
   getMovementTitle
 } from '../types';
 import { formatearFechaCorta, obtenerFechaLocalIso } from '../utils/paymentCycle';
-import {
-  generarReporteHistorialPDF,
-  generarGastosQuincenaPDF
-} from '../utils/pdfGenerator';
 import { normalizarTelefonoWhatsApp } from '../utils/whatsapp';
 import { NotificationBellButton } from './NotificationBellButton';
 import { NotificationPermissionBanner } from './NotificationPermissionBanner';
@@ -921,13 +917,14 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           vibrate(15);
                           const fiados = filteredClientMovimientos.filter(m => m.tipo === 'Fiado');
                           if (fiados.length === 0) {
                             showToast('Sin gastos', 'No hay compras registradas en el periodo', 'warning');
                             return;
                           }
+                          const { generarGastosQuincenaPDF } = await import('../utils/pdfGenerator');
                           generarGastosQuincenaPDF(filteredClientMovimientos, {
                             nombreCliente: currentClient.nombre,
                             telefonoCliente: currentClient.telefono
@@ -942,12 +939,13 @@ export const ClientDashboardView: React.FC<ClientDashboardViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           vibrate(15);
                           if (filteredClientMovimientos.length === 0) {
                             showToast('Sin movimientos', 'No hay registros para exportar', 'warning');
                             return;
                           }
+                          const { generarReporteHistorialPDF } = await import('../utils/pdfGenerator');
                           generarReporteHistorialPDF(filteredClientMovimientos, clientHistorialFiltro, currentClient.saldo);
                           showToast('PDF Generado', `Descargando reporte...`, 'success');
                         }}

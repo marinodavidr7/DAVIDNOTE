@@ -70,7 +70,8 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
       return;
     }
 
-    if (pin && pin.length !== 4) {
+    const cleanPin = pin.trim();
+    if (cleanPin && !/^\d{4}$/.test(cleanPin)) {
       setError('El PIN debe tener exactamente 4 dígitos numéricos.');
       return;
     }
@@ -297,11 +298,11 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
                 maxLength={4}
                 value={pin}
                 onChange={e => setPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
-                placeholder="0000"
+                placeholder="•••• (sin cambios)"
                 className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-200 rounded-2xl text-center text-xl tracking-widest font-black text-slate-900 focus:bg-white focus:border-blue-600 focus:outline-hidden transition"
               />
               <p className="text-[11px] text-slate-400 mt-1 text-center">
-                Clave de 4 dígitos para que el cliente ingrese a su portal personal.
+                Déjalo vacío para mantener el PIN actual, o escribe 4 dígitos para reemplazarlo.
               </p>
             </div>
           </div>

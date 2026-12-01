@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, Suspense, lazy } from 'react';
 import {
   Menu,
   Wifi,
@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { store } from '../services/storeService';
 import { timeSyncService } from '../services/timeSyncService';
-import { evaluarRecordatorioQuincenal } from '../services/gmailReportService';
+import { evaluarRecordatorioQuincenal } from '../utils/quincenalReportMeta';
 import {
   ClienteCalculado,
   Movimiento,
@@ -38,17 +38,11 @@ import {
   generarNumeroCuentaCliente
 } from '../types';
 import { formatoMoneda, esDiaDePagoHoy, clienteAbonoHoy, clienteAbonoEstaSemana, obtenerFechaLocalIso } from '../utils/paymentCycle';
-import {
-  generarReciboPDF,
-  generarReporteHistorialPDF,
-  generarGastosQuincenaPDF,
-  generarHistorialCompletoClientePDF,
-  generarResumenMensualPDF
-} from '../utils/pdfGenerator';
 import { NotificationBellButton } from './NotificationBellButton';
 import { NotificationPermissionBanner } from './NotificationPermissionBanner';
-import { TopDebtorsChart } from './TopDebtorsChart';
 import { WhatsAppIconButton } from './WhatsAppButton';
+
+const TopDebtorsChart = lazy(() => import('./TopDebtorsChart').then(m => ({ default: m.TopDebtorsChart })));
 import { ClientSearchScanner } from './ClientSearchScanner';
 import { DateRangePicker, DateRange } from './DateRangePicker';
 
@@ -561,10 +555,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             />
                             <button
                               type="button"
-                              onClick={(e) => {
+                              onClick={async (e) => {
                                 e.stopPropagation();
                                 vibrate(15);
                                 const movs = store.getHistorialAdmin().filter(m => m.idCliente === c.id);
+                                const { generarHistorialCompletoClientePDF } = await import('../utils/pdfGenerator');
                                 generarHistorialCompletoClientePDF(c, movs);
                                 showToast('Historial en PDF', `Descargando historial detallado de ${c.nombre}...`, 'success');
                               }}
@@ -584,7 +579,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
               {/* Reportes/charts */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 min-w-0">
-                <TopDebtorsChart clientes={adminClientes} onSelectClient={openClientDetail} />
+                <Suspense fallback={<div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm h-72 animate-pulse" />}>
+                  <TopDebtorsChart clientes={adminClientes} onSelectClient={openClientDetail} />
+                </Suspense>
 
                 {/* Resumen de Cartera y Cobranzas */}
                 <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm flex flex-col justify-between">
@@ -1063,10 +1060,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
                           <button
                             type="button"
-                            onClick={(e) => {
+                            onClick={async (e) => {
                               e.stopPropagation();
                               vibrate(15);
                               const movs = store.getHistorialAdmin().filter(m => m.idCliente === c.id);
+                              const { generarHistorialCompletoClientePDF } = await import('../utils/pdfGenerator');
                               generarHistorialCompletoClientePDF(c, movs);
                               showToast('Historial en PDF', `Descargando historial detallado de ${c.nombre}...`, 'success');
                             }}
@@ -1151,8 +1149,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     vibrate(15);
+                    const { generarResumenMensualPDF } = await import('../utils/pdfGenerator');
                     generarResumenMensualPDF(adminHistorial);
                     showToast('Resumen Mensual', 'Descargando resumen detallado de todo el mes actual listo para impresión...', 'success');
                   }}
@@ -1166,13 +1165,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       vibrate(15);
                       const fiados = filteredAdminHistorial.filter(m => m.tipo === 'Fiado');
                       if (fiados.length === 0) {
                         showToast('Sin gastos', 'No hay compras/fiados registrados en el periodo seleccionado', 'warning');
                         return;
                       }
+                      const { generarGastosQuincenaPDF } = await import('../utils/pdfGenerator');
                       generarGastosQuincenaPDF(filteredAdminHistorial);
                       showToast('PDF Quincena', 'Descargando reporte de gastos del periodo...', 'success');
                     }}
@@ -1185,12 +1185,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       vibrate(15);
                       if (filteredAdminHistorial.length === 0) {
                         showToast('Sin movimientos', 'No hay registros para exportar', 'warning');
                         return;
                       }
+                      const { generarReporteHistorialPDF } = await import('../utils/pdfGenerator');
                       generarReporteHistorialPDF(filteredAdminHistorial, adminHistorialFiltro, adminTotalCobrar);
                       showToast('Reporte PDF', `Descargando reporte de ${filteredAdminHistorial.length} movimientos...`, 'success');
                     }}
@@ -1264,9 +1265,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <div className="text-xs text-slate-400 mt-0.5">
                               {m.fechaTexto} · {m.hora}
                             </div>
-                            {esFiado && m.autorizadoNombre && m.autorizadoNombre !== '-' && (
+                            {esFiado && /^(?:pendiente de la quincena anterior|saldo pendiente tras abono)/i.test((m.observaciones || '').trim()) ? (
+                              <div className="text-[11px] text-amber-700 font-semibold">Pendiente de la quincena anterior</div>
+                            ) : esFiado && m.autorizadoNombre && m.autorizadoNombre !== '-' ? (
                               <div className="text-[11px] text-blue-600 font-medium">Por: {m.autorizadoNombre}</div>
-                            )}
+                            ) : null}
                           </div>
                         </div>
                         <div className="flex items-center gap-2.5 shrink-0">
@@ -1296,9 +1299,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           )}
                           <button
                             type="button"
-                            onClick={(e) => {
+                            onClick={async (e) => {
                               e.stopPropagation();
                               vibrate(10);
+                              const { generarReciboPDF } = await import('../utils/pdfGenerator');
                               generarReciboPDF(m);
                               showToast('Recibo PDF', `Descargando comprobante #${m.idMov}...`, 'success');
                             }}

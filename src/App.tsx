@@ -38,7 +38,6 @@ import { notificationService } from './services/notificationService';
 import { timeSyncService } from './services/timeSyncService';
 import { startNfcRead, type NfcReader } from './services/nfcService';
 import { usePWAInstall } from './hooks/usePWAInstall';
-import { descargarTarjetaVipImagen } from './utils/vipCardImage';
 import {
   ejecutarAperturaWhatsApp,
   ejecutarAperturaWhatsAppConsumo,
@@ -544,6 +543,7 @@ export default function App() {
   const handleDescargarTarjetaVip = async (cliente: ClienteCalculado) => {
     vibrate(15);
     try {
+      const { descargarTarjetaVipImagen } = await import('./utils/vipCardImage');
       await descargarTarjetaVipImagen(cliente, datosColmado);
       showToast('Tarjeta VIP', `Imagen de ${cliente.nombre} descargada`, 'success');
     } catch {
@@ -567,22 +567,17 @@ export default function App() {
 
     // Detectar consumos o abonos nuevos para notificar al cliente en su propio dispositivo (solo recientes)
     try {
-      const storageKey = `colmado_notified_movs_${cli.uuid || cli.id}`;
-      const rawNotified = localStorage.getItem(storageKey);
-      const notifiedSet = new Set<number>(rawNotified ? JSON.parse(rawNotified) : []);
-
-      if (!rawNotified) {
+      if (!notificationService.hasInitializedMovs('cliente', cli.id)) {
         // Primera carga en este dispositivo: inicializar con movimientos actuales para no alertar de compras históricas
-        for (const m of movs) {
-          notifiedSet.add(m.idMov);
-        }
-        localStorage.setItem(storageKey, JSON.stringify(Array.from(notifiedSet).slice(-500)));
+        notificationService.markMovimientosConocidos('cliente', cli.id, movs);
       } else {
         const ahora = Date.now();
         const MAX_AGE_MS = 5 * 60 * 1000; // Solo alertar si el consumo ocurrió en los últimos 5 minutos
 
         const nuevos = movs.filter(m => {
-          if (notifiedSet.has(m.idMov)) return false;
+          if (notificationService.isMovimientoNotificado({ scope: 'cliente', clienteId: cli.id, idMov: m.idMov, uuid: m.uuid })) {
+            return false;
+          }
           const fechaMov = new Date(m.fechaHora).getTime();
           if (isNaN(fechaMov)) return false;
           const antiguedad = ahora - fechaMov;
@@ -590,16 +585,16 @@ export default function App() {
         });
 
         // Registrar todos los movimientos conocidos para que no se alerten después
-        for (const m of movs) {
-          notifiedSet.add(m.idMov);
-        }
-        localStorage.setItem(storageKey, JSON.stringify(Array.from(notifiedSet).slice(-500)));
+        notificationService.markMovimientosConocidos('cliente', cli.id, movs);
 
         if (nuevos.length > 0) {
           for (const m of nuevos) {
             const authObj = auts.find(a => a.id === m.idAutorizado);
             const quien = authObj ? `${authObj.nombre} (${authObj.parentesco})` : (m.autorizadoNombre || cli.nombre);
+            const tagSuffix = m.uuid || m.idMov;
             if (m.tipo === 'Fiado') {
+              const esPendienteDeAbono = /^(?:pendiente de la quincena anterior|saldo pendiente tras abono)/i.test((m.observaciones || '').trim());
+              if (esPendienteDeAbono) continue;
               void notificationService.sendNotification({
                 tipo: 'consumo',
                 titulo: '🛍️ Nuevo Consumo Registrado',
@@ -608,8 +603,8 @@ export default function App() {
                 clienteId: cli.id,
                 clienteNombre: cli.nombre,
                 monto: m.monto,
-                tag: `consumo-${cli.id}-${m.idMov}`,
-                data: { idMov: m.idMov, fechaHora: m.fechaHora },
+                tag: `consumo-${cli.id}-${tagSuffix}`,
+                data: { idMov: m.idMov, uuid: m.uuid, fechaHora: m.fechaHora },
                 url: '/#client-dashboard'
               });
             } else if (m.tipo === 'Abono') {
@@ -621,8 +616,8 @@ export default function App() {
                 clienteId: cli.id,
                 clienteNombre: cli.nombre,
                 monto: m.monto,
-                tag: `abono-${cli.id}-${m.idMov}`,
-                data: { idMov: m.idMov, fechaHora: m.fechaHora },
+                tag: `abono-${cli.id}-${tagSuffix}`,
+                data: { idMov: m.idMov, uuid: m.uuid, fechaHora: m.fechaHora },
                 url: '/#client-dashboard'
               });
             }
@@ -707,7 +702,7 @@ export default function App() {
   const [formFiadoObs, setFormFiadoObs] = useState('');
   const [modoRafagaFiado, setModoRafagaFiado] = useState(false);
   const [contadorRafagaFiado, setContadorRafagaFiado] = useState(0);
-  const [ultimoFiadoRafaga, setUltimoFiadoRafaga] = useState<{ clienteNombre: string; monto: number } | null>(null);
+  const [ultimoFiadoRafaga, setUltimoFiadoRafaga] = useState<{ clienteNombre: string; monto: number; cantidad?: number } | null>(null);
   const [limpiarClienteAlGuardar, setLimpiarClienteAlGuardar] = useState(false);
   const [posInitialClienteId, setPosInitialClienteId] = useState<number | null>(null);
   const [formAbonoCliente, setFormAbonoCliente] = useState('');
@@ -979,23 +974,18 @@ export default function App() {
 
       // Detectar nuevos consumos y abonos en tiempo real (exclusivamente consumos RECIENTES, nunca viejos)
       try {
-        const storageKey = 'colmado_notified_movs_admin';
-        const rawNotified = localStorage.getItem(storageKey);
-        const notifiedSet = new Set<number>(rawNotified ? JSON.parse(rawNotified) : []);
-
-        if (!rawNotified) {
+        if (!notificationService.hasInitializedMovs('admin')) {
           // Primera carga: registrar todos los movimientos existentes como conocidos
           // para NUNCA alertar sobre consumos o abonos viejos / históricos
-          for (const m of allMovs) {
-            notifiedSet.add(m.idMov);
-          }
-          localStorage.setItem(storageKey, JSON.stringify(Array.from(notifiedSet).slice(-1000)));
+          notificationService.markMovimientosConocidos('admin', undefined, allMovs);
         } else {
           const ahora = Date.now();
           const MAX_AGE_MS = 5 * 60 * 1000; // Solo alertar si el consumo ocurrió en los últimos 5 minutos
 
           const nuevos = allMovs.filter(m => {
-            if (notifiedSet.has(m.idMov)) return false;
+            if (notificationService.isMovimientoNotificado({ scope: 'admin', clienteId: m.idCliente, idMov: m.idMov, uuid: m.uuid })) {
+              return false;
+            }
             // Validar que no sea un consumo viejo/histórico
             const fechaMov = new Date(m.fechaHora).getTime();
             if (isNaN(fechaMov)) return false;
@@ -1004,16 +994,15 @@ export default function App() {
           });
 
           // Registrar todos los movimientos conocidos para no re-evaluarlos
-          for (const m of allMovs) {
-            notifiedSet.add(m.idMov);
-          }
-          localStorage.setItem(storageKey, JSON.stringify(Array.from(notifiedSet).slice(-1000)));
+          notificationService.markMovimientosConocidos('admin', undefined, allMovs);
 
           if (nuevos.length > 0) {
             for (const m of nuevos) {
               const cli = data.clientes.find(c => c.id === m.idCliente);
               const clienteNombre = cli?.nombre || m.nombreCliente || 'Cliente';
               if (m.tipo === 'Fiado') {
+                const esPendienteDeAbono = /^(?:pendiente de la quincena anterior|saldo pendiente tras abono)/i.test((m.observaciones || '').trim());
+                if (esPendienteDeAbono) continue;
                 void notificationService.notifyConsumoCliente({
                   clienteId: m.idCliente,
                   clienteNombre,
@@ -1022,6 +1011,7 @@ export default function App() {
                   nuevoSaldo: cli?.saldo || 0,
                   limite: cli?.limite || 0,
                   idMov: m.idMov,
+                  uuid: m.uuid,
                   fechaHora: m.fechaHora,
                   skipBroadcast: true
                 });
@@ -1032,6 +1022,7 @@ export default function App() {
                   monto: m.monto,
                   nuevoSaldo: cli?.saldo || 0,
                   idMov: m.idMov,
+                  uuid: m.uuid,
                   fechaHora: m.fechaHora,
                   skipBroadcast: true
                 });
@@ -1065,40 +1056,29 @@ export default function App() {
     }
   };
 
-  // Sincronización en vivo con Supabase
+  // Sincronización en vivo con Supabase (el sondeo de 60s ya lo gestiona storeService)
   useEffect(() => {
-    refreshAdminDashboard();
+    void refreshAdminDashboard();
 
     const handleStoreUpdate = () => {
       setDatosColmado(store.getDatosColmado());
-      refreshAdminDashboard();
+      void refreshAdminDashboard();
     };
     window.addEventListener('colmado_store_updated', handleStoreUpdate);
 
-    const pollingInterval = setInterval(async () => {
-      if (typeof navigator !== 'undefined' && navigator.onLine && !store.isDemoSession()) {
-        try {
-          await store.loadDataFromSupabase();
-          await refreshAdminDashboard();
-        } catch (e) {
-          console.warn('Error en sincronización de Supabase:', e);
-        }
-      }
-    }, 60000);
-
     return () => {
       window.removeEventListener('colmado_store_updated', handleStoreUpdate);
-      clearInterval(pollingInterval);
     };
-  }, [selectedClientDetail?.id]);
+  }, []);
 
   // Carga y Realtime de Supabase: Supabase es la fuente de verdad.
   useEffect(() => {
     let cancelado = false;
+    let lastFocusSyncAt = 0;
 
     const iniciarSupabase = async () => {
       try {
-        if (!store.isDemoSession()) {
+        if (!store.isDemoSession() && !store.tienePortalActivo()) {
           // Hidratación instantánea desde IndexedDB si local está vacío
           if (store.getClientesRaw().length === 0) {
             const hidratado = await store.hydrateFromCache();
@@ -1106,15 +1086,11 @@ export default function App() {
               await refreshAdminDashboard();
             }
           }
-          // Refresco en segundo plano desde Supabase
+          // Refresco en segundo plano desde Supabase (emite colmado_store_updated si hay cambios)
           await store.loadDataFromSupabase();
           if (!cancelado) {
-            await refreshAdminDashboard();
             startSupabaseRealtime(() => {
-              void (async () => {
-                await store.loadDataFromSupabase();
-                await refreshAdminDashboard();
-              })();
+              void store.loadDataFromSupabase();
             });
           }
         }
@@ -1126,12 +1102,13 @@ export default function App() {
     void iniciarSupabase();
 
     const onFocus = () => {
-      if (!store.isDemoSession()) {
-        void (async () => {
-          await store.loadDataFromSupabase();
-          await refreshAdminDashboard();
-        })();
-      }
+      if (store.isDemoSession() || store.tienePortalActivo()) return;
+      const view = currentViewRef.current;
+      if (!view.startsWith('admin-') || view === 'admin-login') return;
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 12000) return;
+      lastFocusSyncAt = now;
+      void store.loadDataFromSupabase();
     };
     window.addEventListener('focus', onFocus);
 
@@ -1730,7 +1707,7 @@ export default function App() {
         nativeNfcReader?.stop();
       } catch {}
     };
-  }, [currentView, currentClient?.id, currentAdminUser?.uuid, adminClientes.length]);
+  }, [currentView, currentClient?.id, currentAdminUser?.uuid]);
 
   const ejecutarRegistroFiado = async (
     idC: number,
@@ -1756,7 +1733,7 @@ export default function App() {
         const nuevoSaldo = (clientObj?.saldo || 0) + monto;
         const limite = clientObj?.limite || 0;
 
-        // 1. Alerta Push al cliente y al colmadero notificando el consumo registrado
+        // Alerta única al cliente y al colmadero notificando el consumo registrado (incluye aviso si alcanzó el límite)
         notificationService.notifyConsumoCliente({
           clienteId: idC,
           clienteNombre: clientObj?.nombre || 'Cliente',
@@ -1764,29 +1741,9 @@ export default function App() {
           quienCompro,
           nuevoSaldo,
           limite,
-          idMov: res.idMov
+          idMov: res.idMov,
+          uuid: res.uuid
         }).catch(() => {});
-
-        if (res.idMov) {
-          try {
-            const storageKey = 'colmado_notified_movs_admin';
-            const raw = localStorage.getItem(storageKey);
-            const set = raw ? new Set(JSON.parse(raw)) : new Set();
-            set.add(res.idMov);
-            localStorage.setItem(storageKey, JSON.stringify(Array.from(set).slice(-250)));
-          } catch {}
-        }
-
-        // 2. Alerta Push al administrador si el cliente alcanza su límite de crédito
-        if (limite > 0 && nuevoSaldo >= limite) {
-          notificationService.notifyLimiteCreditoAlcanzado({
-            clienteId: idC,
-            clienteNombre: clientObj?.nombre || 'Cliente',
-            saldo: nuevoSaldo,
-            limite,
-            bloqueado: false
-          }).catch(() => {});
-        }
 
         setFormFiadoMonto('');
         setFormFiadoObs('');
@@ -1866,6 +1823,104 @@ export default function App() {
     await ejecutarRegistroFiado(idC, idA, monto, formFiadoObs);
   };
 
+  // Submit Fiados en Lote (Modo Ráfaga: Lista seguida)
+  const handleGuardarFiadoLote = async (
+    items: Array<{ monto: number; observaciones: string }>
+  ): Promise<{ success: boolean }> => {
+    vibrate(20);
+    const idC = Number(formFiadoCliente);
+    const idA = Number(formFiadoAutorizado);
+    if (!idC || !idA) {
+      showToast('Campos requeridos', 'Selecciona cliente y autorizado', 'warning');
+      return { success: false };
+    }
+    if (!items || items.length === 0) {
+      showToast('Sin montos', 'Escribe al menos un monto válido mayor a 0', 'warning');
+      return { success: false };
+    }
+
+    const auths = store.getAutorizadosDeCliente(idC);
+    if (!auths.some(a => a.id === idA)) {
+      showToast('Autorizado inválido', 'Elige quién vino a comprar para este cliente', 'warning');
+      return { success: false };
+    }
+
+    setIsSubmitting(true);
+    try {
+      const res = await store.registrarFiadosLote(idC, idA, items);
+      if (res.success) {
+        const clientObj = adminClientes.find(c => c.id === idC);
+        const authObj = auths.find(a => a.id === idA);
+        const quienCompro = authObj ? `${authObj.nombre} (${authObj.parentesco})` : (clientObj?.nombre || 'Cliente');
+        const totalLote = res.total || items.reduce((a, b) => a + b.monto, 0);
+        const nuevoSaldo = (clientObj?.saldo || 0) + totalLote;
+        const limite = clientObj?.limite || 0;
+        const movs = res.movimientos || [];
+
+        if (movs.length > 0) {
+          notificationService.markMovimientosConocidos('admin', undefined, movs);
+          const ultimoMov = movs[movs.length - 1];
+          notificationService.notifyConsumoCliente({
+            clienteId: idC,
+            clienteNombre: clientObj?.nombre || 'Cliente',
+            monto: totalLote,
+            quienCompro: movs.length > 1 ? `${quienCompro} (${movs.length} fiados)` : quienCompro,
+            nuevoSaldo,
+            limite,
+            idMov: ultimoMov?.idMov,
+            uuid: ultimoMov?.uuid
+          }).catch(() => {});
+        }
+
+        setFormFiadoMonto('');
+        setFormFiadoObs('');
+        const cantidadGuardada = res.count || items.length;
+        setContadorRafagaFiado(prev => prev + cantidadGuardada);
+        setUltimoFiadoRafaga({
+          clienteNombre: clientObj?.nombre || 'Cliente',
+          monto: totalLote,
+          cantidad: cantidadGuardada
+        });
+        if (limpiarClienteAlGuardar) {
+          setFormFiadoCliente('');
+          setFormFiadoAutorizado('');
+        }
+        showToast(
+          `⚡ ${cantidadGuardada} fiado${cantidadGuardada === 1 ? '' : 's'} guardado${cantidadGuardada === 1 ? '' : 's'}`,
+          `Total ${formatoMoneda(totalLote)} a ${clientObj?.nombre || 'Cliente'}. Listo para el siguiente.`,
+          'success'
+        );
+        return { success: true };
+      }
+
+      if (res.limiteSuperado) {
+        notificationService.notifyLimiteCreditoAlcanzado({
+          clienteId: idC,
+          clienteNombre: res.nombreCliente || 'Cliente',
+          saldo: res.saldoActual || 0,
+          limite: res.limite || 0,
+          montoIntentado: res.montoIntentado || 0,
+          bloqueado: true
+        }).catch(() => {});
+
+        setLimitExceededData({
+          nombreCliente: res.nombreCliente || 'Cliente',
+          telefonoCliente: res.telefonoCliente || '',
+          limite: res.limite || 0,
+          saldoActual: res.saldoActual || 0,
+          disponible: res.disponible || 0,
+          montoIntentado: res.montoIntentado || 0
+        });
+        return { success: false };
+      }
+
+      showToast('Error', res.message || 'No se pudieron registrar los fiados', 'error');
+      return { success: false };
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   // Submit Abono
   const handleGuardarAbono = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1881,27 +1936,24 @@ export default function App() {
     try {
       const res = await store.registrarAbono(idC, monto, formAbonoObs, selectedFiadosPagados);
       if (res.success) {
-        showToast('Abono registrado', `Nuevo saldo: ${formatoMoneda(res.nuevoSaldo || 0)}`, 'success');
+        if (res.movPendiente) {
+          notificationService.markMovimientosConocidos('admin', undefined, [res.movPendiente]);
+        }
+        const mensajeToast = res.pendienteMonto && res.pendienteMonto > 0
+          ? `Nuevo saldo: ${formatoMoneda(res.nuevoSaldo || 0)}. Pendiente de la quincena anterior: ${formatoMoneda(res.pendienteMonto)}.`
+          : `Nuevo saldo: ${formatoMoneda(res.nuevoSaldo || 0)}`;
+        showToast('Abono registrado', mensajeToast, 'success');
 
-        // Notificación Push al cliente y al colmadero confirmando el abono
+        // Notificación Push única al cliente y al colmadero confirmando el abono
         const clientObj = adminClientes.find(c => c.id === idC);
         notificationService.notifyAbonoCliente({
           clienteId: idC,
           clienteNombre: clientObj?.nombre || 'Cliente',
           monto,
           nuevoSaldo: res.nuevoSaldo || 0,
-          idMov: res.idMov
+          idMov: res.idMov,
+          uuid: res.uuid
         }).catch(() => {});
-
-        if (res.idMov) {
-          try {
-            const storageKey = 'colmado_notified_movs_admin';
-            const raw = localStorage.getItem(storageKey);
-            const set = raw ? new Set(JSON.parse(raw)) : new Set();
-            set.add(res.idMov);
-            localStorage.setItem(storageKey, JSON.stringify(Array.from(set).slice(-250)));
-          } catch {}
-        }
 
         setFormAbonoMonto('');
         setFormAbonoObs('');
@@ -2047,6 +2099,8 @@ export default function App() {
     if (res.success) {
       showToast('Nuevo PIN Generado', `El PIN para ${c.nombre} es: ${res.pin}`, 'success');
       await refreshAdminDashboard();
+    } else {
+      showToast('Error al cambiar PIN', res.message || 'No se pudo actualizar el PIN del cliente', 'error');
     }
   };
 
@@ -2382,6 +2436,7 @@ export default function App() {
     }> = {};
 
     let countCompletos = 0;
+    let totalPendienteRestante = 0;
     let parcialItem: { idMov: number; aplicado: number; quedaPendiente: number } | null = null;
 
     for (const f of listaObjetivo) {
@@ -2395,6 +2450,7 @@ export default function App() {
           quedaPendiente: deuda,
           estado: 'SIN_CUBRIR'
         };
+        totalPendienteRestante = Math.round((totalPendienteRestante + deuda) * 100) / 100;
         continue;
       }
 
@@ -2418,6 +2474,7 @@ export default function App() {
           quedaPendiente: queda,
           estado: 'PAGO_PARCIAL'
         };
+        totalPendienteRestante = Math.round((totalPendienteRestante + queda) * 100) / 100;
         parcialItem = { idMov: f.idMov, aplicado, quedaPendiente: queda };
         restante = 0;
       }
@@ -2427,6 +2484,7 @@ export default function App() {
       resultados,
       countCompletos,
       parcialItem,
+      totalPendienteRestante,
       montoNum
     };
   }, [formAbonoMonto, fiadosPendientesAbono, selectedFiadosPagados]);
@@ -2824,6 +2882,7 @@ export default function App() {
             observaciones={formFiadoObs}
             onObservacionesChange={setFormFiadoObs}
             onSubmit={handleGuardarFiado}
+            onSubmitLote={handleGuardarFiadoLote}
             isSubmitting={isSubmitting}
             onVolver={handleVolverDeFormulario}
             modoRafaga={modoRafagaFiado}
@@ -2834,6 +2893,7 @@ export default function App() {
             onLimpiarClienteAlGuardarChange={setLimpiarClienteAlGuardar}
             vibrate={vibrate}
             showToast={showToast}
+            historial={adminHistorial}
           />
         )}
 

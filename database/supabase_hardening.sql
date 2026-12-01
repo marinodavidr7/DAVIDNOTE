@@ -117,6 +117,32 @@ revoke execute on function public.pin_normalizar(text)         from anon, authen
 revoke execute on function public.pin_bloqueado(text)          from anon, authenticated;
 revoke execute on function public.pin_registrar(text, boolean) from anon, authenticated;
 
+create or replace function public.limpiar_intentos_pin_al_actualizar()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_tel text;
+begin
+  if new.pin_hash is distinct from old.pin_hash and new.pin_hash is not null then
+    v_tel := public.pin_normalizar(new.telefono);
+    if v_tel <> '' then
+      delete from public.pin_intentos
+       where telefono = v_tel
+         and not exito;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_clientes_clear_pin_intentos on public.clientes;
+create trigger trg_clientes_clear_pin_intentos
+  after update of pin_hash on public.clientes
+  for each row execute function public.limpiar_intentos_pin_al_actualizar();
+
 -- 6. RPCs del portal con bloqueo por intentos y una sola verificación bcrypt
 
 create or replace function public.portal_consultar_cliente(

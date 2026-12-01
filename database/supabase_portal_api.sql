@@ -58,6 +58,33 @@ $$;
 revoke execute on function public.portal_cambiar_pin(text, text, text) from public, anon;
 grant execute on function public.portal_cambiar_pin(text, text, text) to anon, authenticated;
 
+-- 1b. Al cambiar o restablecer el PIN del cliente, limpiar intentos fallidos previos
+create or replace function public.limpiar_intentos_pin_al_actualizar()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_tel text;
+begin
+  if new.pin_hash is distinct from old.pin_hash and new.pin_hash is not null then
+    v_tel := public.pin_normalizar(new.telefono);
+    if v_tel <> '' then
+      delete from public.pin_intentos
+       where telefono = v_tel
+         and not exito;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_clientes_clear_pin_intentos on public.clientes;
+create trigger trg_clientes_clear_pin_intentos
+  after update of pin_hash on public.clientes
+  for each row execute function public.limpiar_intentos_pin_al_actualizar();
+
 -- 2. Dashboard del portal (una sola verificación de PIN)
 create or replace function public.portal_dashboard(
   p_telefono text,
@@ -74,7 +101,12 @@ declare
   v_auts    jsonb;
 begin
   if p_pin is null or v_tel = '' then return null; end if;
-  if public.pin_bloqueado(v_tel) then return null; end if;
+  if public.pin_bloqueado(v_tel) then
+    return jsonb_build_object(
+      'bloqueado_intentos', true,
+      'message', 'Demasiados intentos fallidos. Espera 15 minutos o solicita al colmado que actualice tu PIN.'
+    );
+  end if;
 
   select * into v_cliente
     from public.clientes c

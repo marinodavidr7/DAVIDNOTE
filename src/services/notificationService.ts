@@ -1,6 +1,7 @@
 // src/services/notificationService.ts
 // Servicio de Notificaciones Push con Service Worker y registro local para Súper Colmado DAVID
 import { Capacitor } from '@capacitor/core';
+import { broadcastNotificacionCliente } from './supabaseRealtimeService';
 
 export type NotificationType = 'nuevo-registro' | 'limite-credito' | 'consumo' | 'abono' | 'sistema';
 
@@ -39,6 +40,7 @@ export interface ColmadoNotification {
 
 const STORAGE_KEY = 'colmado_notifications_history';
 const PREFS_STORAGE_KEY = 'colmado_notif_preferences';
+const DEDUP_STORAGE_KEY = 'colmado_notif_dedup_v1';
 
 class NotificationService {
   private notifications: ColmadoNotification[] = [];
@@ -46,6 +48,122 @@ class NotificationService {
   private listeners: Set<() => void> = new Set();
   private audioCtx: AudioContext | null = null;
   private recentNotificationKeys: Map<string, number> = new Map();
+
+  private getMovStorageKey(scope: 'admin' | 'cliente', clienteId?: number): string {
+    return scope === 'admin'
+      ? 'colmado_notified_movs_admin'
+      : `colmado_notified_movs_cli_${Number(clienteId || 0)}`;
+  }
+
+  public hasInitializedMovs(scope: 'admin' | 'cliente', clienteId?: number): boolean {
+    try {
+      if (typeof localStorage === 'undefined') return false;
+      return localStorage.getItem(this.getMovStorageKey(scope, clienteId)) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  public isMovimientoNotificado(params: {
+    scope: 'admin' | 'cliente';
+    clienteId?: number;
+    idMov?: number;
+    uuid?: string;
+  }): boolean {
+    try {
+      if (typeof localStorage === 'undefined') return false;
+      const raw = localStorage.getItem(this.getMovStorageKey(params.scope, params.clienteId));
+      if (!raw) return false;
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) return false;
+      const set = new Set<string>(list.map((v) => String(v)));
+      if (params.idMov !== undefined && params.idMov !== null && set.has(String(params.idMov))) {
+        return true;
+      }
+      if (params.uuid && set.has(`uuid:${params.uuid}`)) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  public markMovimientoNotificado(params: {
+    scope: 'admin' | 'cliente';
+    clienteId?: number;
+    idMov?: number;
+    uuid?: string;
+  }): void {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const key = this.getMovStorageKey(params.scope, params.clienteId);
+      const raw = localStorage.getItem(key);
+      const list = raw ? JSON.parse(raw) : [];
+      const set = new Set<string>(Array.isArray(list) ? list.map((v) => String(v)) : []);
+      if (params.idMov !== undefined && params.idMov !== null) {
+        set.add(String(params.idMov));
+      }
+      if (params.uuid) {
+        set.add(`uuid:${params.uuid}`);
+      }
+      localStorage.setItem(key, JSON.stringify(Array.from(set).slice(-1000)));
+    } catch {}
+  }
+
+  public markMovimientosConocidos(
+    scope: 'admin' | 'cliente',
+    clienteId: number | undefined,
+    movs: Array<{ idMov?: number; uuid?: string }>
+  ): void {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const key = this.getMovStorageKey(scope, clienteId);
+      const raw = localStorage.getItem(key);
+      const list = raw ? JSON.parse(raw) : [];
+      const set = new Set<string>(Array.isArray(list) ? list.map((v) => String(v)) : []);
+      for (const m of movs) {
+        if (m.idMov !== undefined && m.idMov !== null) set.add(String(m.idMov));
+        if (m.uuid) set.add(`uuid:${m.uuid}`);
+      }
+      localStorage.setItem(key, JSON.stringify(Array.from(set).slice(-1000)));
+    } catch {}
+  }
+
+  private wasRecentlyEmittedCrossTab(keys: string[], windowMs: number): boolean {
+    const nowTs = Date.now();
+    for (const k of keys) {
+      const memTs = this.recentNotificationKeys.get(k);
+      if (memTs && nowTs - memTs < windowMs) return true;
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(DEDUP_STORAGE_KEY);
+        const mapObj: Record<string, number> = raw ? JSON.parse(raw) : {};
+        for (const k of keys) {
+          const storedTs = Number(mapObj[k] || 0);
+          if (storedTs > 0 && nowTs - storedTs < windowMs) {
+            return true;
+          }
+        }
+        // Registrar claves actuales y podar antiguas (> 10 min)
+        const nextMap: Record<string, number> = {};
+        for (const [k, ts] of Object.entries(mapObj)) {
+          if (nowTs - Number(ts) < 10 * 60 * 1000) {
+            nextMap[k] = Number(ts);
+          }
+        }
+        for (const k of keys) {
+          nextMap[k] = nowTs;
+        }
+        localStorage.setItem(DEDUP_STORAGE_KEY, JSON.stringify(nextMap));
+      }
+    } catch {}
+    for (const k of keys) {
+      this.recentNotificationKeys.set(k, nowTs);
+    }
+    return false;
+  }
 
   constructor() {
     this.loadPreferences();
@@ -319,24 +437,33 @@ class NotificationService {
       }
     }
 
-    // Deduplicación inteligente: descartar notificaciones idénticas dentro de una ventana de 15 segundos
-    const dedupMovId = data?.idMov || data?.m_id || (tag && tag.includes('-') ? tag : null);
-    const dedupKey = dedupMovId
-      ? `${tipo}-${clienteId || 0}-${dedupMovId}`
-      : `${tipo}-${clienteId || 0}-${Math.round((monto || 0) * 100)}-${titulo.trim()}`;
+    // Deduplicación inteligente (en memoria + localStorage entre pestañas):
+    // evita duplicados cuando cambia el idMov temporal tras sincronizar con Supabase o hay varias pestañas abiertas.
+    const dedupKeys: string[] = [];
+    if (data?.uuid) {
+      dedupKeys.push(`uuid:${tipo}:${clienteId || 0}:${data.uuid}`);
+    } else {
+      const dedupMovId = data?.idMov || data?.m_id;
+      if (dedupMovId) {
+        dedupKeys.push(`id:${tipo}:${clienteId || 0}:${dedupMovId}`);
+      }
+      if (tipo === 'consumo' || tipo === 'abono') {
+        dedupKeys.push(`sig:${tipo}:${clienteId || 0}:${Math.round((monto || 0) * 100)}`);
+      } else if (dedupKeys.length === 0) {
+        dedupKeys.push(`msg:${tipo}:${clienteId || 0}:${Math.round((monto || 0) * 100)}:${titulo.trim()}`);
+      }
+    }
 
-    const nowTs = Date.now();
-    const lastEmitted = this.recentNotificationKeys.get(dedupKey);
-    if (lastEmitted && nowTs - lastEmitted < 15000) {
-      // Duplicado exacto recibido en los últimos 15 segundos: descartar silenciosamente
+    const dedupWindowMs = data?.uuid ? 300000 : tipo === 'consumo' || tipo === 'abono' ? 120000 : 15000;
+    if (this.wasRecentlyEmittedCrossTab(dedupKeys, dedupWindowMs)) {
       return true;
     }
-    this.recentNotificationKeys.set(dedupKey, nowTs);
 
-    // Limpiar claves antiguas
-    if (this.recentNotificationKeys.size > 80) {
+    // Limpiar claves antiguas en memoria
+    const nowTs = Date.now();
+    if (this.recentNotificationKeys.size > 100) {
       for (const [k, ts] of this.recentNotificationKeys.entries()) {
-        if (nowTs - ts > 45000) this.recentNotificationKeys.delete(k);
+        if (nowTs - ts > 180000) this.recentNotificationKeys.delete(k);
       }
     }
 
@@ -453,7 +580,7 @@ class NotificationService {
         clienteId,
         timestamp: Date.now()
       },
-      renotify: true
+      renotify: !tag
     };
 
     try {
@@ -567,6 +694,7 @@ class NotificationService {
     nuevoSaldo: number;
     limite: number;
     idMov?: number;
+    uuid?: string;
     fechaHora?: string;
     skipBroadcast?: boolean;
   }) {
@@ -579,31 +707,43 @@ class NotificationService {
       }
     }
 
+    // Marcar inmediatamente como notificado para admin (tanto por idMov como por uuid)
+    this.markMovimientoNotificado({
+      scope: 'admin',
+      clienteId: info.clienteId,
+      idMov: info.idMov,
+      uuid: info.uuid
+    });
+
     const montoFormateado = `RD$ ${info.monto.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const nuevoSaldoFormateado = `RD$ ${info.nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const disponible = info.limite > 0 ? Math.max(0, info.limite - info.nuevoSaldo) : null;
     const disponibleTexto = disponible !== null
       ? ` • Cupo disponible: RD$ ${disponible.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
       : '';
+    const limiteAlcanzadoTexto =
+      info.limite > 0 && info.nuevoSaldo >= info.limite
+        ? ' • ⚠️ Límite de crédito alcanzado'
+        : '';
 
     const quienExtra = info.quienCompro && info.quienCompro !== info.clienteNombre
       ? ` (por ${info.quienCompro})`
       : '';
 
     const titulo = '🛍️ Nuevo Consumo Registrado';
-    const cuerpo = `Se anotó una compra de ${montoFormateado} a ${info.clienteNombre}${quienExtra}. Saldo actual: ${nuevoSaldoFormateado}${disponibleTexto}.`;
+    const cuerpo = `Se anotó una compra de ${montoFormateado} a ${info.clienteNombre}${quienExtra}. Saldo actual: ${nuevoSaldoFormateado}${disponibleTexto}${limiteAlcanzadoTexto}.`;
 
     // Difundir en tiempo real para el dispositivo del cliente conectado solo si no se omite
     if (!info.skipBroadcast) {
-      import('./supabaseRealtimeService')
-        .then(m => m.broadcastNotificacionCliente({
-          clienteId: info.clienteId,
-          tipo: 'consumo',
-          idMov: info.idMov
-        }))
-        .catch(() => {});
+      broadcastNotificacionCliente({
+        clienteId: info.clienteId,
+        tipo: 'consumo',
+        idMov: info.idMov,
+        uuid: info.uuid
+      });
     }
 
+    const tagSuffix = info.uuid || info.idMov || Date.now();
     return this.sendNotification({
       tipo: 'consumo',
       titulo,
@@ -614,12 +754,13 @@ class NotificationService {
       monto: info.monto,
       data: {
         idMov: info.idMov,
+        uuid: info.uuid,
         fechaHora: info.fechaHora,
         nuevoSaldo: info.nuevoSaldo,
         limite: info.limite,
         quienCompro: info.quienCompro
       },
-      tag: info.idMov ? `consumo-${info.clienteId}-${info.idMov}` : `consumo-${info.clienteId}-${Date.now()}`,
+      tag: `consumo-${info.clienteId}-${tagSuffix}`,
       url: '/#admin-historial'
     });
   }
@@ -631,6 +772,7 @@ class NotificationService {
     monto: number;
     nuevoSaldo: number;
     idMov?: number;
+    uuid?: string;
     fechaHora?: string;
     skipBroadcast?: boolean;
   }) {
@@ -643,6 +785,14 @@ class NotificationService {
       }
     }
 
+    // Marcar inmediatamente como notificado para admin (tanto por idMov como por uuid)
+    this.markMovimientoNotificado({
+      scope: 'admin',
+      clienteId: info.clienteId,
+      idMov: info.idMov,
+      uuid: info.uuid
+    });
+
     const montoFormateado = `RD$ ${info.monto.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const nuevoSaldoFormateado = `RD$ ${info.nuevoSaldo.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -651,15 +801,15 @@ class NotificationService {
 
     // Difundir en tiempo real para el dispositivo del cliente conectado solo si no se omite
     if (!info.skipBroadcast) {
-      import('./supabaseRealtimeService')
-        .then(m => m.broadcastNotificacionCliente({
-          clienteId: info.clienteId,
-          tipo: 'abono',
-          idMov: info.idMov
-        }))
-        .catch(() => {});
+      broadcastNotificacionCliente({
+        clienteId: info.clienteId,
+        tipo: 'abono',
+        idMov: info.idMov,
+        uuid: info.uuid
+      });
     }
 
+    const tagSuffix = info.uuid || info.idMov || Date.now();
     return this.sendNotification({
       tipo: 'abono',
       titulo,
@@ -670,9 +820,10 @@ class NotificationService {
       monto: info.monto,
       data: {
         idMov: info.idMov,
+        uuid: info.uuid,
         nuevoSaldo: info.nuevoSaldo
       },
-      tag: info.idMov ? `abono-${info.clienteId}-${info.idMov}` : `abono-${info.clienteId}-${Date.now()}`,
+      tag: `abono-${info.clienteId}-${tagSuffix}`,
       url: '/#admin-historial'
     });
   }

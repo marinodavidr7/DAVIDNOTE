@@ -1,6 +1,6 @@
 import React from 'react';
 import { ShoppingBag, ArrowDownLeft, Receipt } from 'lucide-react';
-import { Movimiento } from '../types';
+import { Movimiento, getMovementTitle } from '../types';
 
 export interface MovimientoRowProps {
   movimiento: Movimiento;
@@ -74,7 +74,7 @@ export const MovimientoRow: React.FC<MovimientoRowProps> = ({
         icon: <ShoppingBag className="w-[18px] h-[18px] text-[#64748B]" />
       };
 
-  const titulo = esAbono ? 'Abono en efectivo' : 'Compra a crédito';
+  const titulo = getMovementTitle(m);
 
   const fechaTexto = formatMovimientoFecha(m.fechaHora, m.fechaTexto);
   const horaTexto = formatMovimientoHora(m.fechaHora, m.hora);

@@ -7,7 +7,6 @@
 //   2. Añade el plugin Google Services en `android/app/build.gradle` (ver README).
 //   3. Cambia NATIVE_PUSH_ENABLED a true y vuelve a compilar el APK.
 import { Capacitor } from '@capacitor/core';
-import { PushNotifications } from '@capacitor/push-notifications';
 import { notificationService, type NotificationType } from './notificationService';
 
 export const NATIVE_PUSH_ENABLED = false;
@@ -25,6 +24,7 @@ export async function initNativePush(): Promise<void> {
   initialized = true;
 
   try {
+    const { PushNotifications } = await import('@capacitor/push-notifications');
     const perm = await PushNotifications.requestPermissions();
     if (perm.receive !== 'granted') return;
 

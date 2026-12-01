@@ -49,6 +49,9 @@ export class SupabaseSyncService {
   private inFlightProductosPromise: Promise<{ items: any[]; parcial: boolean } | null> | null = null;
   private inFlightVentasPromise: Promise<any[] | null> | null = null;
   private inFlightGastosPromise: Promise<any[] | null> | null = null;
+  private remoteClienteUuidCache = new Map<number, string>();
+  private remoteAutorizadoUuidCache = new Map<string, string>();
+  private inFlightMovUuids = new Set<string>();
   private offlineMovQueue: Array<{
     mov: Movimiento;
     telefono?: string;
@@ -77,11 +80,13 @@ export class SupabaseSyncService {
     intentos: number;
     fallido: string;
   }> = [];
+  private offlineMovDeleteQueue: Array<{ uuid: string; clienteIdLocal?: number; timestamp: string }> = [];
   private flushing = false;
 
   private static readonly MAX_INTENTOS_COLA = 10;
   private static readonly QUEUE_MOVS_KEY = 'colmado_supabase_offline_movs';
   private static readonly QUEUE_MOVS_FALLIDOS_KEY = 'colmado_supabase_offline_movs_fallidos';
+  private static readonly QUEUE_MOVS_DELETES_KEY = 'colmado_supabase_offline_mov_deletes';
   private static readonly QUEUE_VENTAS_KEY = 'colmado_supabase_offline_ventas';
   private static readonly QUEUE_VENTAS_FALLIDOS_KEY = 'colmado_supabase_offline_ventas_fallidos';
   private static readonly UUID_TO_CLIENT_ID_KEY = 'colmado_uuid_to_client_local_id';
@@ -132,6 +137,11 @@ export class SupabaseSyncService {
     this.offlineVentasFailed = this.esArreglo(parsedVentasFallidos)
       ? parsedVentasFallidos.filter((item: any) => item && item.venta && typeof item.venta === 'object')
       : [];
+
+    const parsedDeletes = this.leerLocalStorageJSON(SupabaseSyncService.QUEUE_MOVS_DELETES_KEY);
+    this.offlineMovDeleteQueue = this.esArreglo(parsedDeletes)
+      ? parsedDeletes.filter((item: any) => item && typeof item.uuid === 'string' && item.uuid.length === 36)
+      : [];
   }
 
   private saveOfflineQueue() {
@@ -141,9 +151,10 @@ export class SupabaseSyncService {
         localStorage.setItem(SupabaseSyncService.QUEUE_VENTAS_KEY, JSON.stringify(this.offlineVentasQueue));
         localStorage.setItem(SupabaseSyncService.QUEUE_MOVS_FALLIDOS_KEY, JSON.stringify(this.offlineMovFailed));
         localStorage.setItem(SupabaseSyncService.QUEUE_VENTAS_FALLIDOS_KEY, JSON.stringify(this.offlineVentasFailed));
+        localStorage.setItem(SupabaseSyncService.QUEUE_MOVS_DELETES_KEY, JSON.stringify(this.offlineMovDeleteQueue));
       }
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('colmado_supabase_queue_changed', { detail: { count: this.offlineMovQueue.length + this.offlineVentasQueue.length } }));
+        window.dispatchEvent(new CustomEvent('colmado_supabase_queue_changed', { detail: { count: this.offlineMovQueue.length + this.offlineVentasQueue.length + this.offlineMovDeleteQueue.length } }));
         window.dispatchEvent(new CustomEvent('colmado_supabase_failed_changed', { detail: { count: this.getFailedOfflineCount() } }));
       }
     } catch (e) {
@@ -183,7 +194,28 @@ export class SupabaseSyncService {
   }
 
   public getPendingOfflineCount(): number {
-    return this.offlineMovQueue.length + this.offlineVentasQueue.length;
+    return this.offlineMovQueue.length + this.offlineVentasQueue.length + this.offlineMovDeleteQueue.length;
+  }
+
+  public getPendingDeleteMovUuids(): Set<string> {
+    return new Set(this.offlineMovDeleteQueue.map(d => d.uuid));
+  }
+
+  public enqueueDeleteMovimientos(uuids: string[], clienteIdLocal?: number) {
+    if (store.isDemoSession() || uuids.length === 0) return;
+    let added = false;
+    for (const uuid of uuids) {
+      if (!uuid || uuid.length !== 36) continue;
+      if (!this.offlineMovDeleteQueue.some(d => d.uuid === uuid)) {
+        this.offlineMovDeleteQueue.push({
+          uuid,
+          clienteIdLocal,
+          timestamp: timeSyncService.nowIso()
+        });
+        added = true;
+      }
+    }
+    if (added) this.saveOfflineQueue();
   }
 
   public getFailedOfflineCount(): number {
@@ -229,6 +261,14 @@ export class SupabaseSyncService {
     this.saveOfflineQueue();
   }
 
+  public getPendingOrInFlightMovUuids(): Set<string> {
+    const out = new Set<string>(this.inFlightMovUuids);
+    for (const item of this.offlineMovQueue) {
+      if (item.mov?.uuid) out.add(item.mov.uuid);
+    }
+    return out;
+  }
+
   public enqueueMovimiento(mov: Movimiento, telefono?: string, numeroCuenta?: string, nuevoSaldo?: number) {
     if (store.isDemoSession()) return;
     const exists = this.offlineMovQueue.some(item => (item.mov.uuid && item.mov.uuid === mov.uuid) || (item.mov.idMov && item.mov.idMov === mov.idMov));
@@ -250,7 +290,7 @@ export class SupabaseSyncService {
     }
     if (
       !isSupabaseConfigured ||
-      (this.offlineMovQueue.length === 0 && this.offlineVentasQueue.length === 0) ||
+      (this.offlineMovQueue.length === 0 && this.offlineVentasQueue.length === 0 && this.offlineMovDeleteQueue.length === 0) ||
       (typeof navigator !== 'undefined' && !navigator.onLine)
     ) {
       return { processed: 0, failed: 0 };
@@ -259,9 +299,21 @@ export class SupabaseSyncService {
     this.flushing = true;
     const procesadasMov = new Set<string>();
     const procesadasVentas = new Set<string>();
+    const procesadosDeletes = new Set<string>();
     let processed = 0;
 
     try {
+      // 0. Eliminaciones pendientes de movimientos consolidados
+      if (this.offlineMovDeleteQueue.length > 0) {
+        const uuids = this.offlineMovDeleteQueue.map(d => d.uuid);
+        const { error: delErr } = await supabase.from('movimientos').delete().in('id', uuids);
+        if (!delErr) {
+          for (const u of uuids) {
+            procesadosDeletes.add(u);
+            processed++;
+          }
+        }
+      }
       // 1. Movimientos (end-to-end directo a Supabase, con idempotencia por UUID)
       for (const item of [...this.offlineMovQueue]) {
         try {
@@ -316,9 +368,12 @@ export class SupabaseSyncService {
       if (procesadasVentas.size > 0) {
         this.offlineVentasQueue = this.offlineVentasQueue.filter((item) => !procesadasVentas.has(this.claveItemVenta(item)));
       }
+      if (procesadosDeletes.size > 0) {
+        this.offlineMovDeleteQueue = this.offlineMovDeleteQueue.filter((d) => !procesadosDeletes.has(d.uuid));
+      }
 
       this.saveOfflineQueue();
-      return { processed, failed: this.offlineMovQueue.length + this.offlineVentasQueue.length + this.getFailedOfflineCount() };
+      return { processed, failed: this.offlineMovQueue.length + this.offlineVentasQueue.length + this.offlineMovDeleteQueue.length + this.getFailedOfflineCount() };
     } finally {
       this.flushing = false;
     }
@@ -1139,8 +1194,13 @@ export class SupabaseSyncService {
           // Cliente existente en remoto y pin conocido en local: pedir la inicialización
           // (no-op si ya existe). El INSERT nuevo ya envía el pin (lo hashea el trigger).
           if (existingId && /^\d{4}$/.test(String(cli.pin || ''))) {
-            const pinOk = await this.syncPinClienteToSupabase(cli.telefono, String(cli.pin));
-            if (!pinOk) detalles.errores.push(`Cliente ${cli.nombre}: PIN no sincronizado`);
+            const pinRes = await this.syncPinClienteDetallado({
+              telefono: cli.telefono,
+              pin: String(cli.pin),
+              supabaseClientId: existingId,
+              soloSiVacio: true
+            });
+            if (!pinRes.success) detalles.errores.push(`Cliente ${cli.nombre}: ${pinRes.message || 'PIN no sincronizado'}`);
           }
 
           // Subir cuentas/tarjetas (tabla cuentas)
@@ -1326,9 +1386,26 @@ export class SupabaseSyncService {
     pin?: string,
     anteriorTelefono?: string
   ): Promise<boolean> {
-    if (!isSupabaseConfigured || store.isDemoSession()) return false;
+    const res = await this.syncClienteToSupabaseDetallado(cliente, autorizados, pin, anteriorTelefono);
+    return res.success;
+  }
+
+  /**
+   * Variante detallada de syncClienteToSupabase que retorna el motivo de error si falla.
+   */
+  public async syncClienteToSupabaseDetallado(
+    cliente: Cliente,
+    autorizados?: { nombre: string; parentesco: string; telefono?: string; bloqueado?: boolean }[],
+    pin?: string,
+    anteriorTelefono?: string
+  ): Promise<{ success: boolean; message?: string }> {
+    if (!isSupabaseConfigured || store.isDemoSession()) {
+      return { success: false, message: 'Supabase no configurado o sesión en modo demo.' };
+    }
     try {
-      if (!cliente.telefono) return false;
+      if (!cliente.telefono) {
+        return { success: false, message: 'El cliente no tiene teléfono válido.' };
+      }
       const cleanPin = String(pin || '').trim();
       const pinValido = /^\d{4}$/.test(cleanPin);
       const diasArray = (cliente.diasPago || '15,30')
@@ -1350,7 +1427,7 @@ export class SupabaseSyncService {
         });
         if (hallado.error) {
           console.warn('[Sync] Búsqueda ambigua del cliente remoto:', hallado.error);
-          return false;
+          return { success: false, message: hallado.error };
         }
         if (hallado.id) {
           supabaseCliId = hallado.id;
@@ -1377,7 +1454,7 @@ export class SupabaseSyncService {
 
         if (updateError) {
           console.warn('[Sync] Advertencia al actualizar cliente en Supabase:', updateError.message);
-          return false;
+          return { success: false, message: updateError.message };
         }
 
         // Actualizar datos del Titular en la tabla autorizados de Supabase
@@ -1395,7 +1472,17 @@ export class SupabaseSyncService {
         }
 
         if (pinValido) {
-          await this.syncPinClienteToSupabase(cleanTel, cleanPin);
+          const pinRes = await this.syncPinClienteDetallado({
+            telefono: cleanTel,
+            pin: cleanPin,
+            supabaseClientId: supabaseCliId
+          });
+          if (!pinRes.success) {
+            return {
+              success: false,
+              message: pinRes.message || 'No se pudo actualizar el PIN del cliente en el servidor.'
+            };
+          }
         }
       } else {
         // El saldo no se envía: lo calcula el trigger de movimientos en remoto.
@@ -1417,7 +1504,7 @@ export class SupabaseSyncService {
 
         if (error || !inserted) {
           console.warn('[Sync] Error insertando cliente en Supabase:', error?.message);
-          return false;
+          return { success: false, message: error?.message || 'Error insertando cliente en Supabase' };
         }
         supabaseCliId = inserted.id;
         cliente.uuid = inserted.id;
@@ -1444,34 +1531,44 @@ export class SupabaseSyncService {
           }
         }
       }
-      return true;
-    } catch (e) {
+      return { success: true };
+    } catch (e: any) {
       console.warn('Error sincronizando cliente individual a Supabase:', e);
-      return false;
+      return { success: false, message: e?.message || 'Error sincronizando cliente en Supabase' };
     }
   }
 
   /**
-   * Actualiza el PIN del cliente en Supabase. Se envía en texto plano sobre HTTPS
-   * y el trigger `trg_clientes_hash_pin` lo convierte a bcrypt en pin_hash.
-   * Requiere una sesión de personal autenticada (RLS).
+   * Actualiza el PIN del cliente en Supabase.
+   * - Si se envía `pinActual`, usa el RPC `portal_cambiar_pin` (flujo del portal cliente).
+   * - Si `soloSiVacio` es true, usa `portal_inicializar_pin` (carga masiva sin sobrescribir).
+   * - En edición/reseteo administrativo, actualiza `pin_hash` en `public.clientes` para que
+   *   `trg_clientes_field_permissions` valide el rol Admin y `trg_clientes_hash_pin` lo cifre con bcrypt.
    */
-  public async syncPinClienteToSupabase(
-    telefono: string,
-    pin: string,
-    pinActual?: string
-  ): Promise<boolean> {
-    if (!isSupabaseConfigured || store.isDemoSession()) return false;
+  public async syncPinClienteDetallado(params: {
+    telefono: string;
+    pin: string;
+    pinActual?: string;
+    supabaseClientId?: string | null;
+    soloSiVacio?: boolean;
+  }): Promise<{ success: boolean; message?: string }> {
+    if (!isSupabaseConfigured || store.isDemoSession()) {
+      return { success: false, message: 'Supabase no configurado o sesión en modo demo.' };
+    }
     try {
-      const cleanPin = String(pin || '').trim();
-      if (!/^\d{4}$/.test(cleanPin)) return false;
+      const cleanPin = String(params.pin || '').trim();
+      if (!/^\d{4}$/.test(cleanPin)) {
+        return { success: false, message: 'El PIN debe tener exactamente 4 dígitos numéricos.' };
+      }
 
-      const cleanTel = String(telefono || '').replace(/[^0-9]/g, '');
-      if (!cleanTel) return false;
+      const cleanTel = String(params.telefono || '').replace(/[^0-9]/g, '');
 
       // Cambio de PIN con el PIN actual conocido (RPC del portal)
-      const actualPin = String(pinActual || '').trim();
+      const actualPin = String(params.pinActual || '').trim();
       if (/^\d{4}$/.test(actualPin)) {
+        if (!cleanTel) {
+          return { success: false, message: 'El teléfono del cliente es obligatorio para cambiar el PIN.' };
+        }
         const { data, error } = await supabase.rpc('portal_cambiar_pin', {
           p_telefono: cleanTel,
           p_pin_actual: actualPin,
@@ -1479,27 +1576,91 @@ export class SupabaseSyncService {
         });
         if (error) {
           console.warn('No se pudo cambiar el PIN en Supabase:', error.message);
-          return false;
+          return { success: false, message: error.message };
         }
-        return data === true;
+        if (data !== true) {
+          return { success: false, message: 'El PIN actual no coincide con el registrado en el servidor.' };
+        }
+        return { success: true };
       }
 
-      // Inicializa el PIN (solo si está vacío) mediante RPC SECURITY DEFINER.
-      // Nunca se lee pin_hash en el navegador. Si ya existía un PIN, el RPC es un
-      // no-op y se considera éxito (nada que hacer); si el RPC falla, se reporta false.
-      const { error } = await supabase.rpc('portal_inicializar_pin', {
-        p_telefono: cleanTel,
-        p_pin: cleanPin
-      });
-      if (error) {
-        console.warn('No se pudo inicializar el PIN en Supabase:', error.message);
-        return false;
+      // Inicialización exclusiva para clientes sin PIN (solo carga masiva)
+      if (params.soloSiVacio) {
+        if (!cleanTel) {
+          return { success: false, message: 'El teléfono del cliente es obligatorio.' };
+        }
+        const { error } = await supabase.rpc('portal_inicializar_pin', {
+          p_telefono: cleanTel,
+          p_pin: cleanPin
+        });
+        if (error) {
+          console.warn('No se pudo inicializar el PIN en Supabase:', error.message);
+          return { success: false, message: error.message };
+        }
+        return { success: true };
       }
-      return true;
-    } catch (e) {
+
+      // Edición o reseteo por Admin: sobrescribe pin_hash directamente (trigger lo hashea a bcrypt)
+      let targetId: string | null = params.supabaseClientId || null;
+      if (!targetId && cleanTel) {
+        const hallado = await this.buscarClienteRemoto({ telefono: cleanTel });
+        if (hallado.error) {
+          return { success: false, message: hallado.error };
+        }
+        targetId = hallado.id;
+      }
+
+      if (!targetId) {
+        return {
+          success: false,
+          message: 'No se encontró el cliente en el servidor para actualizar el PIN.'
+        };
+      }
+
+      const { data: updatedRows, error } = await supabase
+        .from('clientes')
+        .update({ pin_hash: cleanPin })
+        .eq('id', targetId)
+        .select('id');
+
+      if (error) {
+        console.warn('No se pudo actualizar el PIN del cliente en Supabase:', error.message);
+        if (error.message.toLowerCase().includes('solo admin puede cambiar el pin')) {
+          return {
+            success: false,
+            message: 'Solo un usuario con rol Admin puede cambiar el PIN de un cliente.'
+          };
+        }
+        return { success: false, message: error.message };
+      }
+
+      if (!updatedRows || updatedRows.length === 0) {
+        return {
+          success: false,
+          message: 'No tienes permisos o sesión activa para actualizar el PIN en el servidor.'
+        };
+      }
+
+      return { success: true };
+    } catch (e: any) {
       console.warn('Error sincronizando PIN a Supabase:', e);
-      return false;
+      return { success: false, message: e?.message || 'Error actualizando el PIN en Supabase.' };
     }
+  }
+
+  public async syncPinClienteToSupabase(
+    telefono: string,
+    pin: string,
+    pinActual?: string,
+    supabaseClientId?: string | null
+  ): Promise<boolean> {
+    const res = await this.syncPinClienteDetallado({
+      telefono,
+      pin,
+      pinActual,
+      supabaseClientId
+    });
+    return res.success;
   }
 
   /**
@@ -1562,6 +1723,54 @@ export class SupabaseSyncService {
     }
   }
 
+  private async resolveClienteAndAutorizadoFast(
+    idCliente: number,
+    idAutorizado: number | null | undefined,
+    autorizadoNombre?: string,
+    clienteTelefono?: string,
+    clienteNumeroCuenta?: string,
+    requiereAutorizado = false
+  ): Promise<{ clienteId: string | null; autorizadoId: string | null; error?: string }> {
+    const numCliId = Number(idCliente);
+    let clienteId = this.uuidDeClienteLocal(numCliId) || this.remoteClienteUuidCache.get(numCliId) || null;
+
+    if (!clienteId) {
+      const hallado = await this.buscarClienteRemoto({
+        telefono: clienteTelefono || null,
+        numeroCuenta: clienteNumeroCuenta || null
+      });
+      if (hallado.error) {
+        return { clienteId: null, autorizadoId: null, error: hallado.error };
+      }
+      clienteId = hallado.id;
+      if (clienteId && numCliId) {
+        this.remoteClienteUuidCache.set(numCliId, clienteId);
+      }
+    }
+
+    if (!clienteId) {
+      return { clienteId: null, autorizadoId: null };
+    }
+
+    let autorizadoId: string | null = null;
+    if (requiereAutorizado) {
+      const autLocal = this.resolveAutorizadoLocal(numCliId, idAutorizado, autorizadoNombre);
+      if (autLocal) {
+        const cacheKey = `${clienteId}|${autLocal.id}|${normalizarComparacion(autLocal.nombre)}`;
+        autorizadoId = autLocal.uuid || this.remoteAutorizadoUuidCache.get(cacheKey) || null;
+        if (!autorizadoId) {
+          autorizadoId = await this.ensureAutorizadoRemoto(clienteId, autLocal);
+          if (autorizadoId) {
+            this.remoteAutorizadoUuidCache.set(cacheKey, autorizadoId);
+            autLocal.uuid = autorizadoId;
+          }
+        }
+      }
+    }
+
+    return { clienteId, autorizadoId };
+  }
+
   /**
    * Guarda un movimiento (fiado o abono) en Supabase en tiempo real
    * y actualiza el saldo del cliente en la base de datos.
@@ -1593,6 +1802,90 @@ export class SupabaseSyncService {
   }
 
   /**
+   * Sincroniza un lote de movimientos del mismo cliente en una sola petición HTTP `upsert`.
+   * Ideal para Modo Ráfaga (Lista seguida) con respuesta casi instantánea.
+   */
+  public async syncMovimientosBatchToSupabase(
+    movs: Movimiento[],
+    clienteTelefono?: string,
+    clienteNumeroCuenta?: string
+  ): Promise<boolean> {
+    if (!isSupabaseConfigured || store.isDemoSession() || movs.length === 0) return false;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      for (const m of movs) {
+        this.enqueueMovimiento(m, clienteTelefono, clienteNumeroCuenta);
+      }
+      return false;
+    }
+
+    for (const m of movs) {
+      if (m.uuid) this.inFlightMovUuids.add(m.uuid);
+    }
+
+    try {
+      const primero = movs[0];
+      const resuelto = await this.resolveClienteAndAutorizadoFast(
+        primero.idCliente,
+        primero.idAutorizado,
+        primero.autorizadoNombre,
+        clienteTelefono,
+        clienteNumeroCuenta,
+        movs.some(m => m.tipo === 'Fiado')
+      );
+
+      if (resuelto.error || !resuelto.clienteId) {
+        for (const m of movs) {
+          this.enqueueMovimiento(m, clienteTelefono, clienteNumeroCuenta);
+        }
+        return false;
+      }
+
+      const payloads = movs.map(mov => {
+        const row: Record<string, any> = {
+          cliente_id: resuelto.clienteId,
+          autorizado_id: mov.tipo === 'Fiado' ? resuelto.autorizadoId : null,
+          tipo: mov.tipo === 'Fiado' ? 'Fiado' : 'Abono',
+          monto: mov.monto,
+          fecha_hora: mov.fechaHora || timeSyncService.nowIso(),
+          observaciones: mov.observaciones || null,
+          pagado: mov.pagado || false,
+          monto_pagado: mov.montoPagado || 0,
+          saldo_pendiente: mov.saldoPendiente !== undefined ? mov.saldoPendiente : mov.monto
+        };
+        if (mov.uuid && mov.uuid.length === 36) {
+          row.id = mov.uuid;
+        }
+        return row;
+      });
+
+      const { error: insErr } = await supabase
+        .from('movimientos')
+        .upsert(payloads, { onConflict: 'id' });
+
+      if (insErr) {
+        console.warn('[SupabaseSync] Error en upsert por lote:', insErr.message);
+        for (const m of movs) {
+          this.enqueueMovimiento(m, clienteTelefono, clienteNumeroCuenta);
+        }
+        return false;
+      }
+
+      return true;
+    } catch (e) {
+      console.warn('[SupabaseSync] Excepción en syncMovimientosBatchToSupabase:', e);
+      for (const m of movs) {
+        this.enqueueMovimiento(m, clienteTelefono, clienteNumeroCuenta);
+      }
+      return false;
+    } finally {
+      for (const m of movs) {
+        if (m.uuid) this.inFlightMovUuids.delete(m.uuid);
+      }
+    }
+  }
+
+  /**
    * Envía directamente un movimiento a Supabase utilizando UUID para idempotencia.
    * Respeta el trigger de base de datos `aplicar_saldo_movimiento` para no desfasar el saldo.
    */
@@ -1603,32 +1896,27 @@ export class SupabaseSyncService {
     _nuevoSaldoIgnorado?: number
   ): Promise<boolean> {
     if (!isSupabaseConfigured) return false;
+    if (mov.uuid) this.inFlightMovUuids.add(mov.uuid);
     try {
-      const hallado = await this.buscarClienteRemoto({
-        telefono: clienteTelefono || null,
-        numeroCuenta: clienteNumeroCuenta || null
-      });
+      const resuelto = await this.resolveClienteAndAutorizadoFast(
+        mov.idCliente,
+        mov.idAutorizado,
+        mov.autorizadoNombre,
+        clienteTelefono,
+        clienteNumeroCuenta,
+        mov.tipo === 'Fiado'
+      );
 
-      if (hallado.error) {
-        console.warn('[SupabaseSync] directSyncMovimiento abortado por búsqueda ambigua:', hallado.error);
+      if (resuelto.error) {
+        console.warn('[SupabaseSync] directSyncMovimiento abortado por búsqueda ambigua:', resuelto.error);
         return false;
       }
-      if (!hallado.id) return false;
-      const existing = { id: hallado.id };
+      if (!resuelto.clienteId) return false;
 
-      // 1. Resolver el autorizado remoto (solo fiados)
-      let autorizadoId: string | null = null;
-      if (mov.tipo === 'Fiado') {
-        const autLocal = this.resolveAutorizadoLocal(mov.idCliente, mov.idAutorizado, mov.autorizadoNombre);
-        if (autLocal) {
-          autorizadoId = await this.ensureAutorizadoRemoto(existing.id, autLocal);
-        }
-      }
-
-      // 2. Insertar el movimiento de forma idempotente con UUID
+      // Insertar el movimiento de forma idempotente con UUID
       const movPayload: Record<string, any> = {
-        cliente_id: existing.id,
-        autorizado_id: autorizadoId,
+        cliente_id: resuelto.clienteId,
+        autorizado_id: mov.tipo === 'Fiado' ? resuelto.autorizadoId : null,
         tipo: mov.tipo === 'Fiado' ? 'Fiado' : 'Abono',
         monto: mov.monto,
         fecha_hora: mov.fechaHora || timeSyncService.nowIso(),
@@ -1656,6 +1944,211 @@ export class SupabaseSyncService {
     } catch (e) {
       console.warn('Error en directSyncMovimiento a Supabase:', e);
       return false;
+    } finally {
+      if (mov.uuid) this.inFlightMovUuids.delete(mov.uuid);
+    }
+  }
+
+  /**
+   * Sincroniza un abono junto con el ajuste de los fiados cubiertos parcialmente,
+   * la eliminación de los fiados consolidados y el nuevo movimiento de saldo pendiente,
+   * manteniendo la integridad del balance en Supabase.
+   */
+  public async syncAbonoConPendienteToSupabase(params: {
+    abonoMov: Movimiento;
+    fiadosActualizados?: Array<{
+      mov: Movimiento;
+      previo: { monto: number; observaciones: string; pagado?: boolean; montoPagado?: number; saldoPendiente?: number };
+    }>;
+    uuidsAEliminar?: string[];
+    movPendiente?: Movimiento | null;
+    clienteTelefono?: string;
+    clienteNumeroCuenta?: string;
+    nuevoSaldo?: number;
+  }): Promise<boolean> {
+    const {
+      abonoMov,
+      fiadosActualizados = [],
+      uuidsAEliminar = [],
+      movPendiente,
+      clienteTelefono,
+      clienteNumeroCuenta,
+      nuevoSaldo
+    } = params;
+
+    if (!isSupabaseConfigured || store.isDemoSession()) return false;
+
+    if (fiadosActualizados.length === 0 && uuidsAEliminar.length === 0 && !movPendiente) {
+      return this.syncMovimientoToSupabase(abonoMov, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+    }
+
+    const encolarTodos = () => {
+      if (uuidsAEliminar.length > 0) {
+        this.enqueueDeleteMovimientos(uuidsAEliminar, abonoMov.idCliente);
+      }
+      for (const item of fiadosActualizados) {
+        this.enqueueMovimiento(item.mov, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+      }
+      this.enqueueMovimiento(abonoMov, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+      if (movPendiente) this.enqueueMovimiento(movPendiente, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      encolarTodos();
+      return false;
+    }
+
+    for (const item of fiadosActualizados) {
+      if (item.mov.uuid) this.inFlightMovUuids.add(item.mov.uuid);
+    }
+    if (abonoMov.uuid) this.inFlightMovUuids.add(abonoMov.uuid);
+    if (movPendiente?.uuid) this.inFlightMovUuids.add(movPendiente.uuid);
+
+    try {
+      const resuelto = await this.resolveClienteAndAutorizadoFast(
+        abonoMov.idCliente,
+        movPendiente?.idAutorizado ?? null,
+        movPendiente?.autorizadoNombre,
+        clienteTelefono,
+        clienteNumeroCuenta,
+        Boolean(movPendiente && movPendiente.idAutorizado)
+      );
+
+      if (resuelto.error || !resuelto.clienteId) {
+        encolarTodos();
+        return false;
+      }
+
+      // 1. Ajustar los fiados cerrados por abono parcial (si los hay)
+      const revertirActualizados = async () => {
+        for (const item of fiadosActualizados) {
+          if (item.mov.uuid && item.mov.uuid.length === 36) {
+            await supabase
+              .from('movimientos')
+              .update({
+                monto: item.previo.monto,
+                observaciones: item.previo.observaciones || null,
+                pagado: Boolean(item.previo.pagado),
+                monto_pagado: item.previo.montoPagado ?? 0,
+                saldo_pendiente: item.previo.saldoPendiente ?? item.previo.monto
+              })
+              .eq('id', item.mov.uuid);
+          }
+        }
+      };
+
+      for (const item of fiadosActualizados) {
+        if (item.mov.uuid && item.mov.uuid.length === 36) {
+          const { error: updErr } = await supabase
+            .from('movimientos')
+            .update({
+              monto: item.mov.monto,
+              observaciones: item.mov.observaciones || null,
+              pagado: true,
+              monto_pagado: item.mov.montoPagado ?? item.mov.monto,
+              saldo_pendiente: 0
+            })
+            .eq('id', item.mov.uuid);
+
+          if (updErr) {
+            console.warn('[SupabaseSync] Error actualizando fiado ajustado:', updErr.message);
+            encolarTodos();
+            return false;
+          }
+        } else {
+          const okFiado = await this.directSyncMovimiento(item.mov, clienteTelefono, clienteNumeroCuenta);
+          if (!okFiado) {
+            encolarTodos();
+            return false;
+          }
+        }
+      }
+
+      // 2. Eliminar de Supabase los fiados sin abono consolidados en "Pendiente de la quincena anterior"
+      const uuidsDelValidos = uuidsAEliminar.filter(u => typeof u === 'string' && u.length === 36);
+      if (uuidsDelValidos.length > 0) {
+        const { error: delErr } = await supabase
+          .from('movimientos')
+          .delete()
+          .in('id', uuidsDelValidos);
+        if (delErr) {
+          console.warn('[SupabaseSync] Error eliminando fiados consolidados:', delErr.message);
+          this.enqueueDeleteMovimientos(uuidsDelValidos, abonoMov.idCliente);
+        }
+      }
+
+      // 3. Insertar el Abono
+      const abonoPayload: Record<string, any> = {
+        cliente_id: resuelto.clienteId,
+        autorizado_id: null,
+        tipo: 'Abono',
+        monto: abonoMov.monto,
+        fecha_hora: abonoMov.fechaHora || timeSyncService.nowIso(),
+        observaciones: abonoMov.observaciones || null,
+        pagado: true,
+        monto_pagado: abonoMov.monto,
+        saldo_pendiente: 0
+      };
+      if (abonoMov.uuid && abonoMov.uuid.length === 36) {
+        abonoPayload.id = abonoMov.uuid;
+      }
+
+      const { error: abonoErr } = await supabase
+        .from('movimientos')
+        .upsert(abonoPayload, { onConflict: 'id' });
+
+      if (abonoErr) {
+        console.warn('[SupabaseSync] Error insertando abono:', abonoErr.message);
+        await revertirActualizados();
+        encolarTodos();
+        return false;
+      }
+
+      // 4. Insertar el movimiento único consolidado ("Pendiente de la quincena anterior")
+      if (movPendiente) {
+        const pendPayload: Record<string, any> = {
+          cliente_id: resuelto.clienteId,
+          autorizado_id: resuelto.autorizadoId ?? null,
+          tipo: 'Fiado',
+          monto: movPendiente.monto,
+          fecha_hora: movPendiente.fechaHora || timeSyncService.nowIso(),
+          observaciones: movPendiente.observaciones || null,
+          pagado: false,
+          monto_pagado: 0,
+          saldo_pendiente: movPendiente.monto
+        };
+        if (movPendiente.uuid && movPendiente.uuid.length === 36) {
+          pendPayload.id = movPendiente.uuid;
+        }
+
+        const { error: pendErr } = await supabase
+          .from('movimientos')
+          .upsert(pendPayload, { onConflict: 'id' });
+
+        if (pendErr) {
+          console.warn('[SupabaseSync] Error insertando movimiento de pendiente:', pendErr.message);
+          await revertirActualizados();
+          for (const item of fiadosActualizados) {
+            this.enqueueMovimiento(item.mov, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+          }
+          this.enqueueMovimiento(movPendiente, clienteTelefono, clienteNumeroCuenta, nuevoSaldo);
+          return false;
+        }
+      }
+
+      // 5. Garantizar saldo y reparto FIFO consistente en servidor
+      await this.recalcularClienteEnSupabase(resuelto.clienteId);
+      return true;
+    } catch (e) {
+      console.warn('[SupabaseSync] Excepción en syncAbonoConPendienteToSupabase:', e);
+      encolarTodos();
+      return false;
+    } finally {
+      for (const item of fiadosActualizados) {
+        if (item.mov.uuid) this.inFlightMovUuids.delete(item.mov.uuid);
+      }
+      if (abonoMov.uuid) this.inFlightMovUuids.delete(abonoMov.uuid);
+      if (movPendiente?.uuid) this.inFlightMovUuids.delete(movPendiente.uuid);
     }
   }
 
@@ -1985,12 +2478,25 @@ export class SupabaseSyncService {
 
         mappedAutorizados.push({
           id: localId,
+          uuid: autorizado.id ? String(autorizado.id) : undefined,
           idCliente: numClientId,
           nombre: autorizado.nombre,
           parentesco: autorizado.parentesco || 'Autorizado',
           telefono: autorizado.telefono || undefined,
           bloqueado: !!autorizado.bloqueado
         });
+      }
+
+      this.remoteClienteUuidCache.clear();
+      for (const mc of mappedClientes) {
+        if (mc.uuid) this.remoteClienteUuidCache.set(Number(mc.id), mc.uuid);
+      }
+      this.remoteAutorizadoUuidCache.clear();
+      for (const ma of mappedAutorizados) {
+        const cliUuid = this.remoteClienteUuidCache.get(Number(ma.idCliente));
+        if (cliUuid && ma.uuid) {
+          this.remoteAutorizadoUuidCache.set(`${cliUuid}|${ma.id}|${normalizarComparacion(ma.nombre)}`, ma.uuid);
+        }
       }
 
       const mappedMovimientos: Movimiento[] = [];

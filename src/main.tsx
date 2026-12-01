@@ -13,6 +13,59 @@ if ('serviceWorker' in navigator && (import.meta.env.DEV || Capacitor.isNativePl
       registration.unregister().catch(() => {});
     }
   }).catch(() => {});
+} else if ('serviceWorker' in navigator && !import.meta.env.DEV && !Capacitor.isNativePlatform()) {
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  let isReloading = false;
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !isReloading) {
+      isReloading = true;
+      window.location.reload();
+    }
+    hadController = true;
+  });
+
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .then((registration) => {
+        const activateWaiting = (worker: ServiceWorker | null) => {
+          if (worker) {
+            try {
+              worker.postMessage({ type: 'SKIP_WAITING' });
+            } catch {}
+          }
+        };
+
+        if (registration.waiting) {
+          activateWaiting(registration.waiting);
+        }
+
+        registration.addEventListener('updatefound', () => {
+          const newWorker = registration.installing;
+          if (!newWorker) return;
+          newWorker.addEventListener('statechange', () => {
+            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+              activateWaiting(newWorker);
+            }
+          });
+        });
+
+        const checkUpdate = () => {
+          registration.update().catch(() => {});
+        };
+
+        checkUpdate();
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            checkUpdate();
+          }
+        });
+        window.addEventListener('focus', checkUpdate);
+        setInterval(checkUpdate, 5 * 60 * 1000);
+      })
+      .catch(() => {});
+  });
 }
 
 // Notificaciones Push nativas (FCM). Inerte hasta activar la bandera y configurar google-services.json.
